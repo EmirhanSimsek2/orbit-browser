@@ -1,0 +1,580 @@
+import {
+  app,
+  BrowserWindow,
+  dialog,
+  ipcMain,
+  Menu,
+  powerMonitor,
+  shell,
+  type IpcMainInvokeEvent,
+} from 'electron';
+import fs from 'node:fs';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+import type {
+  BrowserSettings,
+  CreateWorkspaceInput,
+  UpdateWorkspaceInput,
+  ViewportBounds,
+  WorkspaceAppearance,
+} from '../shared/types';
+import { IPC } from '../shared/ipc';
+import { StorageEngine } from './storage';
+import { BrowserController } from './browserController';
+import { CHROME_USER_AGENT } from './sessionPolicy';
+import {
+  getDetectedBrowserBookmarkPaths,
+  parseBookmarksContent,
+} from './bookmarksImport';
+
+// P0: Enforce single instance so two processes can NEVER corrupt state.json or Chromium profiles
+const gotLock = app.requestSingleInstanceLock();
+if (!gotLock) {
+  app.quit();
+}
+
+// Clean Chrome User-Agent globally so Google Sign-In & OAuth are never blocked
+app.userAgentFallback = CHROME_USER_AGENT;
+
+let mainWindow: BrowserWindow | null = null;
+let storage: StorageEngine | null = null;
+let controller: BrowserController | null = null;
+let allowedRendererPath = '';
+
+function normalizeFilePathForCompare(p: string): string {
+  const resolved = path.resolve(p);
+  return process.platform === 'win32' ? resolved.toLowerCase() : resolved;
+}
+
+function isAllowedRendererUrl(rawUrl: string | undefined): boolean {
+  if (!rawUrl || !allowedRendererPath) return false;
+  try {
+    const parsed = new URL(rawUrl);
+    if (parsed.protocol !== 'file:') return false;
+    return normalizeFilePathForCompare(fileURLToPath(parsed)) === allowedRendererPath;
+  } catch {
+    return false;
+  }
+}
+
+function isTrustedSender(event: IpcMainInvokeEvent): boolean {
+  if (!mainWindow || mainWindow.isDestroyed()) return false;
+  if (event.sender !== mainWindow.webContents) return false;
+  const frameUrl = event.senderFrame?.url || event.sender.getURL();
+  return isAllowedRendererUrl(frameUrl);
+}
+
+function handleSecure<Args extends unknown[], Result>(
+  channel: string,
+  handler: (...args: Args) => Result
+): void {
+  ipcMain.handle(channel, (event, ...args) => {
+    if (!isTrustedSender(event)) {
+      throw new Error(`Untrusted IPC sender blocked on channel ${channel}`);
+    }
+    return handler(...(args as Args));
+  });
+}
+
+function createWindow(): void {
+  // Remove Electron's default application menu (prevents Ctrl+Shift+R UI reload & Ctrl+= UI zoom bugs)
+  Menu.setApplicationMenu(null);
+
+  const dataDir = path.join(app.getPath('userData'), 'orbit-data');
+  storage = new StorageEngine(dataDir, (errorMsg) => {
+    if (mainWindow && !mainWindow.isDestroyed()) {
+      mainWindow.webContents.send(IPC.TOAST_EVENT, errorMsg);
+    }
+  });
+  const initialState = storage.loadState();
+
+  const rendererPath = path.join(__dirname, '../renderer/index.html');
+  allowedRendererPath = normalizeFilePathForCompare(rendererPath);
+
+  mainWindow = new BrowserWindow({
+    width: 1380,
+    height: 860,
+    minWidth: 920,
+    minHeight: 600,
+    frame: false,
+    backgroundColor: '#0f0f0f',
+    title: 'Orbit Browser',
+    icon: path.join(__dirname, '../../assets/orbit.ico'),
+    webPreferences: {
+      preload: path.join(__dirname, '../preload/index.js'),
+      contextIsolation: true,
+      nodeIntegration: false,
+      sandbox: true,
+    },
+  });
+
+  // P0: Lock main UI window so external links/files can NEVER navigate it and gain window.orbit access
+  mainWindow.webContents.on('will-navigate', (event, targetUrl) => {
+    if (!isAllowedRendererUrl(targetUrl)) {
+      event.preventDefault();
+    }
+  });
+  mainWindow.webContents.setWindowOpenHandler(() => ({ action: 'deny' }));
+
+  // Keep UI zoom locked at 100% so WebContentsView bounds never drift
+  mainWindow.webContents.on('did-finish-load', () => {
+    mainWindow?.webContents.setZoomFactor(1.0);
+    mainWindow?.webContents.setVisualZoomLevelLimits(1, 1).catch(() => {});
+  });
+
+  controller = new BrowserController(mainWindow, storage, initialState, {
+    onStateBroadcast: (state) => {
+      if (mainWindow && !mainWindow.isDestroyed()) {
+        mainWindow.webContents.send(IPC.STATE_CHANGED, state);
+      }
+    },
+    onShortcut: (action) => {
+      if (mainWindow && !mainWindow.isDestroyed()) {
+        mainWindow.webContents.send(IPC.SHORTCUT_ACTION, action);
+      }
+    },
+    onToast: (message) => {
+      if (mainWindow && !mainWindow.isDestroyed()) {
+        mainWindow.webContents.send(IPC.TOAST_EVENT, message);
+      }
+    },
+    onFindResult: (result) => {
+      if (mainWindow && !mainWindow.isDestroyed()) {
+        mainWindow.webContents.send(IPC.FIND_RESULT, result);
+      }
+    },
+    onFullscreenChanged: (fullscreen) => {
+      if (mainWindow && !mainWindow.isDestroyed()) {
+        mainWindow.webContents.send(IPC.FULLSCREEN_CHANGED, fullscreen);
+      }
+    },
+    onAuthRequired: (req) => {
+      if (mainWindow && !mainWindow.isDestroyed()) {
+        mainWindow.webContents.send(IPC.AUTH_REQUIRED, req);
+      }
+    },
+  });
+
+  mainWindow.webContents.on('before-input-event', (event, input) => {
+    if (controller?.handleKeyboardInput(input, 'shell')) {
+      event.preventDefault();
+    }
+  });
+
+  mainWindow.on('maximize', () => {
+    mainWindow?.webContents.send(IPC.WINDOW_MAXIMIZED, true);
+  });
+
+  mainWindow.on('unmaximize', () => {
+    mainWindow?.webContents.send(IPC.WINDOW_MAXIMIZED, false);
+  });
+
+  // Mouse side buttons (Back / Forward) on Windows
+  mainWindow.on('app-command', (_event, cmd) => {
+    if (cmd === 'browser-backward') {
+      controller?.goBack();
+    } else if (cmd === 'browser-forward') {
+      controller?.goForward();
+    }
+  });
+
+  mainWindow.on('close', () => {
+    controller?.flushAndSave();
+  });
+
+  // Windows-specific OS shutdown / logoff persistence hook
+  mainWindow.on('session-end', () => {
+    controller?.flushAndSave();
+  });
+
+  mainWindow.on('closed', () => {
+    controller?.dispose();
+    controller = null;
+    mainWindow = null;
+  });
+
+  void mainWindow.loadFile(rendererPath);
+}
+
+function registerIpc(): void {
+  handleSecure(IPC.GET_STATE, () => controller?.getState());
+
+  handleSecure(IPC.SET_VIEWPORT_BOUNDS, (bounds: ViewportBounds) => {
+    controller?.setViewportBounds(bounds);
+  });
+
+  handleSecure(IPC.SET_OVERLAY_OPEN, (open: boolean) => {
+    controller?.setOverlayOpen(Boolean(open));
+  });
+
+  handleSecure(IPC.WINDOW_ACTION, (action: 'minimize' | 'maximize' | 'close') => {
+    if (!mainWindow) return;
+    if (action === 'minimize') mainWindow.minimize();
+    else if (action === 'maximize') {
+      if (mainWindow.isMaximized()) mainWindow.unmaximize();
+      else mainWindow.maximize();
+    } else if (action === 'close') mainWindow.close();
+  });
+
+  handleSecure(IPC.IS_WINDOW_MAXIMIZED, () => mainWindow?.isMaximized() ?? false);
+
+  // Workspaces
+  handleSecure(IPC.CREATE_WORKSPACE, (input: CreateWorkspaceInput) =>
+    controller?.createWorkspace(input)
+  );
+  handleSecure(IPC.CREATE_EPHEMERAL_WORKSPACE, () => controller?.createEphemeralWorkspace());
+  handleSecure(IPC.UPDATE_WORKSPACE, (input: UpdateWorkspaceInput) =>
+    controller?.updateWorkspace(input)
+  );
+  handleSecure(IPC.DELETE_WORKSPACE, (workspaceId: string) =>
+    controller?.deleteWorkspace(workspaceId)
+  );
+  handleSecure(IPC.SWITCH_WORKSPACE, (workspaceId: string) => {
+    controller?.switchWorkspace(workspaceId);
+  });
+  handleSecure(
+    IPC.REORDER_WORKSPACE,
+    (draggedWorkspaceId: string, targetWorkspaceId: string) => {
+      controller?.reorderWorkspace(draggedWorkspaceId, targetWorkspaceId);
+    }
+  );
+  handleSecure(IPC.CLEAR_WORKSPACE_SESSION, (workspaceId: string) =>
+    controller?.clearWorkspaceSession(workspaceId)
+  );
+  handleSecure(IPC.CLEAR_WORKSPACE_PERMISSIONS, (workspaceId: string) => {
+    controller?.clearWorkspacePermissions(workspaceId);
+  });
+
+  // Theme Templates
+  handleSecure(IPC.SAVE_THEME_TEMPLATE, (name: string, appearance: WorkspaceAppearance) =>
+    controller?.saveThemeTemplate(name, appearance) ?? []
+  );
+  handleSecure(IPC.DELETE_THEME_TEMPLATE, (templateId: string) =>
+    controller?.deleteThemeTemplate(templateId) ?? []
+  );
+
+  // Tabs
+  handleSecure(IPC.CREATE_TAB, (workspaceId?: string, url?: string, activate?: boolean) =>
+    controller?.createTab(workspaceId, url, activate ?? true)
+  );
+  handleSecure(IPC.ACTIVATE_TAB, (tabId: string) => {
+    controller?.activateTab(tabId);
+  });
+  handleSecure(IPC.CLOSE_TAB, (tabId: string) => {
+    controller?.closeTab(tabId);
+  });
+  handleSecure(IPC.REOPEN_CLOSED_TAB, () => controller?.reopenClosedTab() ?? null);
+  handleSecure(IPC.TOGGLE_PIN_TAB, (tabId: string) => {
+    controller?.togglePinTab(tabId);
+  });
+  handleSecure(IPC.TOGGLE_ESSENTIAL_TAB, (tabId: string) => {
+    controller?.toggleEssentialTab(tabId);
+  });
+  handleSecure(IPC.DUPLICATE_TAB, (tabId: string) => controller?.duplicateTab(tabId) ?? null);
+  handleSecure(IPC.MOVE_TAB_TO_WORKSPACE, (tabId: string, targetWorkspaceId: string) => {
+    controller?.moveTabToWorkspace(tabId, targetWorkspaceId);
+  });
+  handleSecure(IPC.REORDER_TAB, (draggedTabId: string, targetTabId: string) => {
+    controller?.reorderTab(draggedTabId, targetTabId);
+  });
+  handleSecure(IPC.SLEEP_TAB, (tabId: string) => {
+    controller?.sleepTab(tabId);
+  });
+  handleSecure(IPC.WAKE_TAB, (tabId: string) => {
+    controller?.wakeTab(tabId);
+  });
+  handleSecure(IPC.SLEEP_INACTIVE_TABS, () => controller?.sleepInactiveTabs() ?? 0);
+  handleSecure(IPC.TOGGLE_MUTE_TAB, (tabId: string) => {
+    controller?.toggleMuteTab(tabId);
+  });
+  handleSecure(IPC.SHOW_TAB_CONTEXT_MENU, (tabId: string) => {
+    controller?.showTabContextMenu(tabId);
+  });
+  handleSecure(IPC.SHOW_WORKSPACE_CONTEXT_MENU, (workspaceId: string) => {
+    controller?.showWorkspaceContextMenu(workspaceId);
+  });
+
+  // Tab Folders
+  handleSecure(IPC.CREATE_FOLDER, (workspaceId: string, name: string) =>
+    controller?.createFolder(workspaceId, name)
+  );
+  handleSecure(
+    IPC.UPDATE_FOLDER,
+    (folderId: string, patch: { name?: string; collapsed?: boolean }) => {
+      controller?.updateFolder(folderId, patch);
+    }
+  );
+  handleSecure(IPC.DELETE_FOLDER, (folderId: string) => {
+    controller?.deleteFolder(folderId);
+  });
+  handleSecure(IPC.SET_TAB_FOLDER, (tabId: string, folderId: string | null) => {
+    controller?.setTabFolder(tabId, folderId);
+  });
+
+  // Split View
+  handleSecure(IPC.OPEN_SPLIT_VIEW, (tabIdA: string, tabIdB?: string) => {
+    controller?.openSplitView(tabIdA, tabIdB);
+  });
+  handleSecure(IPC.CLOSE_SPLIT_VIEW, (keepTabId?: string) => {
+    controller?.closeSplitView(keepTabId);
+  });
+  handleSecure(IPC.SET_SPLIT_RATIO, (ratio: number) => {
+    controller?.setSplitRatio(ratio);
+  });
+  handleSecure(IPC.SWAP_SPLIT_PANES, () => {
+    controller?.swapSplitPanes();
+  });
+
+  // History & Closed Tabs
+  handleSecure(IPC.GET_HISTORY, (query?: string, workspaceId?: string) =>
+    controller?.getHistory(query, workspaceId) ?? []
+  );
+  handleSecure(IPC.GET_CLOSED_TABS, () => controller?.getClosedTabs() ?? []);
+  handleSecure(IPC.CLEAR_WORKSPACE_HISTORY, (workspaceId?: string) => {
+    controller?.clearWorkspaceHistory(workspaceId);
+  });
+
+  // Bookmarks & Import
+  handleSecure(
+    IPC.TOGGLE_BOOKMARK,
+    (input?: {
+      url?: string;
+      title?: string;
+      favicon?: string;
+      workspaceId?: string | null;
+      folder?: string;
+    }) => controller?.toggleBookmark(input) ?? { added: false }
+  );
+  handleSecure(IPC.DELETE_BOOKMARK, (bookmarkId: string) => {
+    controller?.deleteBookmark(bookmarkId);
+  });
+  handleSecure(IPC.GET_DETECTED_BOOKMARK_SOURCES, () =>
+    getDetectedBrowserBookmarkPaths().map(({ id, label }) => ({ id, label }))
+  );
+  handleSecure(
+    IPC.IMPORT_BOOKMARKS,
+    async (source: 'file' | 'chrome' | 'edge' | 'brave') => {
+      if (!controller || !mainWindow) {
+        return { ok: false, added: 0, skipped: 0, error: 'Hazır değil' };
+      }
+      try {
+        let filePath = '';
+        if (source === 'file') {
+          const res = await dialog.showOpenDialog(mainWindow, {
+            title: 'Yer İmlerini İçe Aktar (HTML veya Chrome/Edge JSON)',
+            properties: ['openFile'],
+            filters: [
+              { name: 'Yer İmleri (HTML / JSON)', extensions: ['html', 'htm', 'json'] },
+              { name: 'Tüm Dosyalar', extensions: ['*'] },
+            ],
+          });
+          if (res.canceled || !res.filePaths[0]) {
+            return { ok: false, added: 0, skipped: 0 };
+          }
+          filePath = res.filePaths[0];
+        } else {
+          const detected = getDetectedBrowserBookmarkPaths().find((s) => s.id === source);
+          if (!detected) {
+            return {
+              ok: false,
+              added: 0,
+              skipped: 0,
+              error: 'Tarayıcı yer imi dosyası bulunamadı.',
+            };
+          }
+          filePath = detected.filePath;
+        }
+
+        const content = fs.readFileSync(filePath, 'utf-8');
+        const parsed = parseBookmarksContent(content);
+        if (parsed.length === 0) {
+          return {
+            ok: false,
+            added: 0,
+            skipped: 0,
+            error: 'Dosyada geçerli yer imi bulunamadı.',
+          };
+        }
+        const { added, skipped } = controller.importBookmarksFromList(parsed, null);
+        return { ok: true, added, skipped };
+      } catch (err) {
+        return {
+          ok: false,
+          added: 0,
+          skipped: 0,
+          error: err instanceof Error ? err.message : String(err),
+        };
+      }
+    }
+  );
+
+  // HTTP Basic / Proxy Auth
+  handleSecure(
+    IPC.AUTH_RESPONSE,
+    (requestId: string, credentials: { username: string; password: string } | null) => {
+      controller?.resolveAuthRequest(requestId, credentials);
+    }
+  );
+
+  // Navigation, Zoom & Find
+  handleSecure(IPC.NAVIGATE, (input: string, tabId?: string) => {
+    controller?.navigate(input, tabId);
+  });
+  handleSecure(IPC.GO_BACK, (tabId?: string) => {
+    controller?.goBack(tabId);
+  });
+  handleSecure(IPC.GO_FORWARD, (tabId?: string) => {
+    controller?.goForward(tabId);
+  });
+  handleSecure(IPC.RELOAD, (tabId?: string, ignoreCache?: boolean) => {
+    controller?.reload(tabId, Boolean(ignoreCache));
+  });
+  handleSecure(IPC.STOP, (tabId?: string) => {
+    controller?.stop(tabId);
+  });
+  handleSecure(IPC.PRINT, (tabId?: string) => {
+    controller?.printActiveTab(tabId);
+  });
+  handleSecure(IPC.OPEN_DEVTOOLS, (tabId?: string) => {
+    controller?.openDevTools(tabId);
+  });
+  handleSecure(IPC.SET_ZOOM, (action: 'in' | 'out' | 'reset', tabId?: string) =>
+    controller?.setZoom(action, tabId) ?? 1.0
+  );
+  handleSecure(IPC.FIND_IN_PAGE, (text: string, forward?: boolean, findNext?: boolean) => {
+    controller?.findInPage(text, forward ?? true, findNext ?? false);
+  });
+  handleSecure(IPC.STOP_FIND_IN_PAGE, () => {
+    controller?.stopFindInPage();
+  });
+  handleSecure(IPC.GET_SUGGESTIONS, (query: string, workspaceId?: string) =>
+    controller?.getSuggestions(query, workspaceId) ?? []
+  );
+  handleSecure(IPC.CAPTURE_ACTIVE_PAGE, () => controller?.captureActivePage() ?? null);
+
+  // Downloads
+  handleSecure(IPC.OPEN_DOWNLOAD, (id: string) => controller?.openDownload(id));
+  handleSecure(IPC.SHOW_DOWNLOAD_IN_FOLDER, (id: string) => controller?.showDownloadInFolder(id));
+  handleSecure(IPC.CANCEL_DOWNLOAD, (id: string) => controller?.cancelDownload(id));
+  handleSecure(IPC.CLEAR_DOWNLOADS, () => controller?.clearDownloads());
+
+  // Settings, Adblock & Memory
+  handleSecure(IPC.UPDATE_SETTINGS, (patch: Partial<BrowserSettings>) =>
+    controller?.updateSettings(patch)
+  );
+  handleSecure(IPC.TOGGLE_ADBLOCK_SITE, (hostname: string) =>
+    controller?.toggleAdblockSite(hostname) ?? false
+  );
+  handleSecure(IPC.GET_MEMORY_STATS, () => controller?.getMemoryStats());
+
+  // Snapshots & Export/Import
+  handleSecure(IPC.LIST_SNAPSHOTS, () => storage?.listSnapshots() ?? []);
+  handleSecure(IPC.CREATE_SNAPSHOT, (reason?: string) => {
+    if (!storage || !controller) return null;
+    return storage.createSnapshot(controller.toPersistedState(), reason || 'manual');
+  });
+  handleSecure(IPC.RESTORE_SNAPSHOT, async (filename: string) => {
+    if (!storage || !controller || !mainWindow) return false;
+    const confirm = await dialog.showMessageBox(mainWindow, {
+      type: 'question',
+      title: 'Snapshot Geri Yükle',
+      message: 'Seçilen yedek geri yüklensin mi?',
+      detail: 'Mevcut düzeniniz geri yükleme öncesinde otomatik olarak snapshot olarak saklanır.',
+      buttons: ['Geri Yükle', 'İptal'],
+      defaultId: 1,
+      cancelId: 1,
+      noLink: true,
+    });
+    if (confirm.response !== 0) return false;
+
+    const restored = storage.readSnapshot(filename);
+    if (!restored) return false;
+    storage.createSnapshot(controller.toPersistedState(), 'before-restore');
+    controller.replaceState(restored);
+    return true;
+  });
+
+  handleSecure(IPC.EXPORT_BACKUP, async () => {
+    if (!storage || !controller || !mainWindow) return { ok: false };
+    const d = new Date();
+    const defaultName = `orbit-backup-${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}.json`;
+    const res = await dialog.showSaveDialog(mainWindow, {
+      title: 'Orbit Workspace Yedeğini Dışa Aktar',
+      defaultPath: defaultName,
+      filters: [{ name: 'Orbit Backup JSON', extensions: ['json'] }],
+    });
+    if (res.canceled || !res.filePath) return { ok: false };
+    storage.exportToFile(controller.toPersistedState(), res.filePath);
+    return { ok: true, filePath: res.filePath };
+  });
+
+  handleSecure(IPC.IMPORT_BACKUP, async () => {
+    if (!storage || !controller || !mainWindow) return { ok: false, error: 'Hazır değil' };
+    const res = await dialog.showOpenDialog(mainWindow, {
+      title: 'Orbit Workspace Yedeğini İçe Aktar',
+      properties: ['openFile'],
+      filters: [{ name: 'Orbit Backup JSON', extensions: ['json'] }],
+    });
+    if (res.canceled || !res.filePaths[0]) return { ok: false };
+    const imported = storage.importFromFile(res.filePaths[0]);
+    if (!imported) {
+      return { ok: false, error: 'Geçersiz veya bozuk yedek dosyası.' };
+    }
+
+    const confirm = await dialog.showMessageBox(mainWindow, {
+      type: 'question',
+      title: 'Yedeği İçe Aktar',
+      message: `${imported.workspaces.length} workspace ve ${imported.tabs.length} sekme içe aktarılsın mı?`,
+      detail: 'Mevcut düzeniniz içe aktarma öncesinde otomatik olarak snapshot olarak saklanır.',
+      buttons: ['İçe Aktar', 'İptal'],
+      defaultId: 1,
+      cancelId: 1,
+      noLink: true,
+    });
+    if (confirm.response !== 0) return { ok: false };
+
+    storage.createSnapshot(controller.toPersistedState(), 'before-import');
+    controller.replaceState(imported);
+    return { ok: true };
+  });
+
+  handleSecure(IPC.OPEN_BACKUP_FOLDER, async () => {
+    if (storage) {
+      await shell.openPath(storage.dataDir);
+    }
+  });
+}
+
+if (gotLock) {
+  app.on('second-instance', () => {
+    if (!mainWindow) return;
+    if (mainWindow.isMinimized()) mainWindow.restore();
+    mainWindow.focus();
+  });
+
+  app.whenReady().then(() => {
+    registerIpc();
+    createWindow();
+
+    // Flush state reliably on Windows OS shutdown / logoff
+    powerMonitor.on('shutdown', () => {
+      controller?.flushAndSave();
+    });
+
+    app.on('activate', () => {
+      if (BrowserWindow.getAllWindows().length === 0) {
+        createWindow();
+      }
+    });
+  });
+
+  app.on('before-quit', () => {
+    controller?.dispose();
+  });
+
+  app.on('window-all-closed', () => {
+    if (process.platform !== 'darwin') {
+      app.quit();
+    }
+  });
+}

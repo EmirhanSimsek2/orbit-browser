@@ -1,0 +1,396 @@
+export type SearchEngineId = 'google' | 'duckduckgo' | 'bing' | 'perplexity';
+
+export type RitimPaletteId =
+  | 'youtube'
+  | 'forest'
+  | 'ocean'
+  | 'lavender'
+  | 'amber'
+  | 'vscode'
+  | 'night';
+
+export type ThemeMode = 'dark' | 'light' | 'system';
+
+export type AmbientMode = 'mesh' | 'aurora' | 'linear';
+
+export interface AmbientStop {
+  id: string;
+  color: string; // #rrggbb
+  x: number; // 0..100
+  y: number; // 0..100
+  strength?: number; // 0..100
+}
+
+export interface CustomThemeConfig {
+  enabled: boolean;
+  stops: AmbientStop[];
+  ambientMode: AmbientMode;
+  ambientOpacity: number; // 0..100
+  angle: number; // 0..360
+  accent: string | null;
+  accentFromOrb: boolean;
+  bg: string | null;
+  paper: string | null;
+  glassOpacity: number; // 25..95
+  glassBlur: number; // 0..40
+  radius: number; // 8..32
+  grain: number; // 0..100
+}
+
+export interface WorkspaceAppearance {
+  palette: RitimPaletteId;
+  mode: ThemeMode;
+  customTheme: CustomThemeConfig;
+}
+
+export interface SavedThemeTemplate {
+  id: string;
+  name: string;
+  appearance: WorkspaceAppearance;
+  createdAt: number;
+}
+
+export interface WorkspaceShortcut {
+  id: string;
+  title: string;
+  url: string;
+}
+
+export type WorkspaceIconType = 'lucide' | 'emoji';
+
+export interface TabFolder {
+  id: string;
+  workspaceId: string;
+  name: string;
+  collapsed: boolean;
+}
+
+export interface Workspace {
+  id: string;
+  name: string;
+  iconType: WorkspaceIconType;
+  icon: string;
+  iconColor?: string | null; // Optional custom #rrggbb color for Lucide icon (null => theme accent)
+  isolated: boolean; // true => persist:ws-<id>, false => persist:shared-default
+  ephemeral?: boolean; // true => RAM-only partition (never persisted to disk)
+  appearance: WorkspaceAppearance;
+  shortcuts: WorkspaceShortcut[];
+  activeTabId: string | null;
+  splitTabIds?: [string, string] | null; // Optional dual-pane Split View pair
+  splitRatio?: number; // 0.25 .. 0.75 (default 0.5)
+  createdAt: number;
+}
+
+/** Persisted tab fields saved to state.json (no ephemeral loading/error/zoom noise). */
+export interface PersistedTab {
+  id: string;
+  workspaceId: string;
+  title: string;
+  url: string; // "" => built-in New Tab page
+  favicon?: string;
+  pinned: boolean;
+  essential?: boolean; // Visible at top of sidebar across ALL workspaces
+  folderId?: string | null; // Optional collapsible folder inside workspace
+  muted: boolean;
+  lastActiveAt: number;
+}
+
+export interface TabErrorState {
+  kind: 'load-failed' | 'crashed';
+  code?: number;
+  description: string;
+  url: string;
+}
+
+/** Runtime tab state broadcast to renderer (includes ephemeral flags). */
+export interface Tab extends PersistedTab {
+  sleeping: boolean;
+  explicitlySlept?: boolean;
+  loading: boolean;
+  canGoBack: boolean;
+  canGoForward: boolean;
+  audible: boolean;
+  zoomFactor: number;
+  error?: TabErrorState | null;
+}
+
+export interface DownloadItemState {
+  id: string;
+  filename: string;
+  url: string;
+  savePath: string;
+  receivedBytes: number;
+  totalBytes: number;
+  state: 'progressing' | 'completed' | 'cancelled' | 'interrupted';
+  startedAt: number;
+}
+
+export interface FindResultState {
+  activeMatchOrdinal: number;
+  matches: number;
+  finalUpdate: boolean;
+}
+
+export type SuggestionKind = 'tab' | 'bookmark' | 'history' | 'shortcut' | 'search' | 'url';
+
+export interface SuggestionItem {
+  id: string;
+  kind: SuggestionKind;
+  title: string;
+  subtitle?: string;
+  url?: string;
+  query?: string;
+  tabId?: string;
+  favicon?: string;
+}
+
+export interface HistoryItem {
+  url: string;
+  title: string;
+  favicon?: string;
+  visitCount: number;
+  lastVisitedAt: number;
+}
+
+export interface BookmarkItem {
+  id: string;
+  workspaceId: string | null; // null => global across persistent workspaces
+  folder?: string;
+  title: string;
+  url: string;
+  favicon?: string;
+  createdAt: number;
+}
+
+export interface AuthPromptRequest {
+  requestId: string;
+  host: string;
+  port: number;
+  realm: string;
+  scheme: string;
+  isProxy: boolean;
+  url: string;
+}
+
+export interface ClosedTabItem {
+  id: string;
+  workspaceId: string;
+  title: string;
+  url: string;
+  favicon?: string;
+  pinned?: boolean;
+  closedAt: number;
+}
+
+export interface BrowserSettings {
+  sidebarWidth: number;
+  sidebarCollapsed: boolean;
+  sidebarAutoHide: boolean;
+  autoSleepMinutes: number; // 0 = disabled
+  sleepOnWorkspaceSwitch: boolean;
+  searchEngine: SearchEngineId;
+  searchSuggestionsEnabled: boolean;
+  adBlockerEnabled: boolean;
+  adBlockAllowlist: string[]; // hostnames where adblock is paused
+  siteZoomFactors: Record<string, number>; // hostname -> zoomFactor
+}
+
+export interface PersistedBrowserState {
+  version: 2;
+  updatedAt: number;
+  activeWorkspaceId: string;
+  workspaces: Workspace[];
+  folders: TabFolder[];
+  tabs: PersistedTab[];
+  bookmarks?: BookmarkItem[];
+  closedTabs?: ClosedTabItem[];
+  themeTemplates: SavedThemeTemplate[];
+  settings: BrowserSettings;
+}
+
+export interface BrowserState {
+  version: 2;
+  updatedAt: number;
+  activeWorkspaceId: string;
+  workspaces: Workspace[];
+  folders: TabFolder[];
+  tabs: Tab[];
+  bookmarks: BookmarkItem[];
+  themeTemplates: SavedThemeTemplate[];
+  settings: BrowserSettings;
+  downloads: DownloadItemState[];
+  isHtmlFullscreen: boolean;
+  lastSaveError?: string | null;
+}
+
+export interface SnapshotMeta {
+  id: string;
+  filename: string;
+  timestamp: number;
+  reason: string;
+  workspaceCount: number;
+  tabCount: number;
+  sizeBytes: number;
+  pinned?: boolean;
+}
+
+export interface MemoryStats {
+  awakeTabs: number;
+  sleepingTabs: number;
+  totalTabs: number;
+  approxMemoryMB: number;
+}
+
+export interface ViewportBounds {
+  x: number;
+  y: number;
+  width: number;
+  height: number;
+}
+
+export interface CreateWorkspaceInput {
+  name: string;
+  iconType: WorkspaceIconType;
+  icon: string;
+  iconColor?: string | null;
+  isolated: boolean;
+  ephemeral?: boolean;
+  appearance: WorkspaceAppearance;
+}
+
+export interface UpdateWorkspaceInput {
+  id: string;
+  name?: string;
+  iconType?: WorkspaceIconType;
+  icon?: string;
+  iconColor?: string | null;
+  isolated?: boolean;
+  ephemeral?: boolean;
+  appearance?: WorkspaceAppearance;
+  shortcuts?: WorkspaceShortcut[];
+}
+
+export interface OrbitAPI {
+  // State & events
+  getState: () => Promise<BrowserState>;
+  onStateChanged: (cb: (state: BrowserState) => void) => () => void;
+  onShortcutAction: (cb: (action: string) => void) => () => void;
+  onToast: (cb: (message: string) => void) => () => void;
+  onFindResult: (cb: (result: FindResultState) => void) => () => void;
+  onFullscreenChanged: (cb: (fullscreen: boolean) => void) => () => void;
+  onAuthRequired: (cb: (req: AuthPromptRequest) => void) => () => void;
+  respondAuth: (
+    requestId: string,
+    credentials: { username: string; password: string } | null
+  ) => Promise<void>;
+
+  // Layout & Window
+  setViewportBounds: (bounds: ViewportBounds) => Promise<void>;
+  setOverlayOpen: (open: boolean) => Promise<void>;
+  windowAction: (action: 'minimize' | 'maximize' | 'close') => Promise<void>;
+  isWindowMaximized: () => Promise<boolean>;
+  onWindowMaximizedChanged: (cb: (maximized: boolean) => void) => () => void;
+
+  // Workspaces
+  createWorkspace: (input: CreateWorkspaceInput) => Promise<Workspace>;
+  createEphemeralWorkspace: () => Promise<Workspace>;
+  updateWorkspace: (input: UpdateWorkspaceInput) => Promise<Workspace | null>;
+  deleteWorkspace: (workspaceId: string) => Promise<boolean>;
+  switchWorkspace: (workspaceId: string) => Promise<void>;
+  reorderWorkspace: (draggedWorkspaceId: string, targetWorkspaceId: string) => Promise<void>;
+  clearWorkspaceSession: (workspaceId: string) => Promise<void>;
+  clearWorkspacePermissions: (workspaceId: string) => Promise<void>;
+
+  // Saved Theme Templates
+  saveThemeTemplate: (name: string, appearance: WorkspaceAppearance) => Promise<SavedThemeTemplate[]>;
+  deleteThemeTemplate: (templateId: string) => Promise<SavedThemeTemplate[]>;
+
+  // Tabs
+  createTab: (workspaceId?: string, url?: string, activate?: boolean) => Promise<Tab>;
+  activateTab: (tabId: string) => Promise<void>;
+  closeTab: (tabId: string) => Promise<void>;
+  reopenClosedTab: () => Promise<Tab | null>;
+  togglePinTab: (tabId: string) => Promise<void>;
+  toggleEssentialTab: (tabId: string) => Promise<void>;
+  duplicateTab: (tabId: string) => Promise<Tab | null>;
+  moveTabToWorkspace: (tabId: string, targetWorkspaceId: string) => Promise<void>;
+  reorderTab: (draggedTabId: string, targetTabId: string) => Promise<void>;
+  sleepTab: (tabId: string) => Promise<void>;
+  wakeTab: (tabId: string) => Promise<void>;
+  sleepInactiveTabs: () => Promise<number>;
+  toggleMuteTab: (tabId: string) => Promise<void>;
+  showTabContextMenu: (tabId: string) => Promise<void>;
+  showWorkspaceContextMenu: (workspaceId: string) => Promise<void>;
+
+  // Tab Folders
+  createFolder: (workspaceId: string, name: string) => Promise<TabFolder>;
+  updateFolder: (folderId: string, patch: { name?: string; collapsed?: boolean }) => Promise<void>;
+  deleteFolder: (folderId: string) => Promise<void>;
+  setTabFolder: (tabId: string, folderId: string | null) => Promise<void>;
+
+  // Split View
+  openSplitView: (tabIdA: string, tabIdB?: string) => Promise<void>;
+  closeSplitView: (keepTabId?: string) => Promise<void>;
+  setSplitRatio: (ratio: number) => Promise<void>;
+  swapSplitPanes: () => Promise<void>;
+
+  // History & Closed Tabs
+  getHistory: (query?: string, workspaceId?: string) => Promise<HistoryItem[]>;
+  getClosedTabs: () => Promise<ClosedTabItem[]>;
+  clearWorkspaceHistory: (workspaceId?: string) => Promise<void>;
+
+  // Bookmarks & Import
+  toggleBookmark: (input?: {
+    url?: string;
+    title?: string;
+    favicon?: string;
+    workspaceId?: string | null;
+    folder?: string;
+  }) => Promise<{ added: boolean; bookmark?: BookmarkItem }>;
+  deleteBookmark: (bookmarkId: string) => Promise<void>;
+  importBookmarks: (
+    source: 'file' | 'chrome' | 'edge' | 'brave'
+  ) => Promise<{ ok: boolean; added: number; skipped: number; error?: string }>;
+  getDetectedBookmarkSources: () => Promise<
+    Array<{ id: 'chrome' | 'edge' | 'brave'; label: string }>
+  >;
+
+  // Navigation, Zoom & Find
+  navigate: (input: string, tabId?: string) => Promise<void>;
+  goBack: (tabId?: string) => Promise<void>;
+  goForward: (tabId?: string) => Promise<void>;
+  reload: (tabId?: string, ignoreCache?: boolean) => Promise<void>;
+  stop: (tabId?: string) => Promise<void>;
+  print: (tabId?: string) => Promise<void>;
+  openDevTools: (tabId?: string) => Promise<void>;
+  setZoom: (action: 'in' | 'out' | 'reset', tabId?: string) => Promise<number>;
+  findInPage: (text: string, forward?: boolean, findNext?: boolean) => Promise<void>;
+  stopFindInPage: () => Promise<void>;
+  getSuggestions: (query: string, workspaceId?: string) => Promise<SuggestionItem[]>;
+  captureActivePage: () => Promise<string | null>;
+
+  // Downloads
+  openDownload: (downloadId: string) => Promise<void>;
+  showDownloadInFolder: (downloadId: string) => Promise<void>;
+  cancelDownload: (downloadId: string) => Promise<void>;
+  clearDownloads: () => Promise<void>;
+
+  // Settings, Adblock & Memory
+  updateSettings: (patch: Partial<BrowserSettings>) => Promise<BrowserSettings>;
+  toggleAdblockSite: (hostname: string) => Promise<boolean>;
+  getMemoryStats: () => Promise<MemoryStats>;
+
+  // Crash-proof Snapshots & Export/Import
+  listSnapshots: () => Promise<SnapshotMeta[]>;
+  createSnapshot: (reason?: string) => Promise<SnapshotMeta | null>;
+  restoreSnapshot: (filename: string) => Promise<boolean>;
+  exportBackupToFile: () => Promise<{ ok: boolean; filePath?: string }>;
+  importBackupFromFile: () => Promise<{ ok: boolean; error?: string }>;
+  openBackupFolder: () => Promise<void>;
+}
+
+declare global {
+  interface Window {
+    orbit: OrbitAPI;
+  }
+}

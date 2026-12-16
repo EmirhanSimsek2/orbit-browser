@@ -1,0 +1,1778 @@
+import { app, BaseWindow, dialog, net, session, type Input } from 'electron';
+import type {
+  AuthPromptRequest,
+  BookmarkItem,
+  BrowserSettings,
+  BrowserState,
+  ClosedTabItem,
+  CreateWorkspaceInput,
+  FindResultState,
+  HistoryItem,
+  MemoryStats,
+  PersistedBrowserState,
+  PersistedTab,
+  SavedThemeTemplate,
+  SuggestionItem,
+  Tab,
+  TabFolder,
+  UpdateWorkspaceInput,
+  ViewportBounds,
+  Workspace,
+  WorkspaceAppearance,
+} from '../shared/types';
+import {
+  createDefaultAppearance,
+  DEFAULT_SHORTCUTS,
+  isValidHex,
+  MAX_THEME_TEMPLATES,
+  normalizeAppearance,
+} from '../shared/themeModel';
+import { createId, sanitizeSettings, StorageEngine } from './storage';
+import { SessionPolicy } from './sessionPolicy';
+import { ViewManager } from './viewManager';
+import { routeKeyboardInput } from './shortcutRouter';
+import { showTabContextMenuPopup, showWorkspaceContextMenuPopup } from './menuFactory';
+import { extractHostname, resolveUserNavigation, sanitizePageUrl } from './urlUtils';
+import { HistoryStore } from './historyStore';
+import { buildMergedSuggestions, fetchRemoteSearchSuggestions } from './suggestions';
+import { isTabEligibleForAutoSleep } from './tabPolicy';
+
+const ZOOM_STEPS = [0.5, 0.67, 0.75, 0.8, 0.9, 1.0, 1.1, 1.25, 1.5, 1.75, 2.0, 2.5, 3.0];
+
+function hydrateRuntimeTab(t: PersistedTab, wake: boolean, settings: BrowserSettings): Tab {
+  const host = t.url ? extractHostname(t.url) : null;
+  const zoomFactor = host ? (settings.siteZoomFactors[host] ?? 1.0) : 1.0;
+  return {
+    ...t,
+    sleeping: !wake,
+    explicitlySlept: false,
+    loading: false,
+    canGoBack: false,
+    canGoForward: false,
+    audible: false,
+    zoomFactor,
+    error: null,
+  };
+}
+
+export class BrowserController {
+  private window: BaseWindow;
+  private storage: StorageEngine;
+  private history: HistoryStore;
+  private sessionPolicy: SessionPolicy;
+  private viewManager: ViewManager;
+
+  private workspaces: Workspace[];
+  private folders: TabFolder[];
+  private tabs: Tab[];
+  private bookmarks: BookmarkItem[];
+  private activeWorkspaceId: string;
+  private themeTemplates: SavedThemeTemplate[];
+  private settings: BrowserSettings;
+  private updatedAt: number;
+
+  private closedTabStack: Array<ClosedTabItem & { pinned: boolean }> = [];
+
+  private hibernationTimer: NodeJS.Timeout | null = null;
+  private broadcastTimer: NodeJS.Timeout | null = null;
+  private onStateBroadcast: (state: BrowserState) => void;
+  private onShortcut: (action: string) => void;
+  private onToast: (message: string) => void;
+  private onFindResult: (result: FindResultState) => void;
+  private onFullscreenChanged: (fullscreen: boolean) => void;
+  private onAuthRequired: (req: AuthPromptRequest) => void;
+
+  constructor(
+    window: BaseWindow,
+    storage: StorageEngine,
+    initial: PersistedBrowserState,
+    hooks: {
+      onStateBroadcast: (state: BrowserState) => void;
+      onShortcut: (action: string) => void;
+      onToast: (message: string) => void;
+      onFindResult: (result: FindResultState) => void;
+      onFullscreenChanged: (fullscreen: boolean) => void;
+      onAuthRequired: (req: AuthPromptRequest) => void;
+    }
+  ) {
+    this.window = window;
+    this.storage = storage;
+    this.onStateBroadcast = hooks.onStateBroadcast;
+    this.onShortcut = hooks.onShortcut;
+    this.onToast = hooks.onToast;
+    this.onFindResult = hooks.onFindResult;
+    this.onFullscreenChanged = hooks.onFullscreenChanged;
+    this.onAuthRequired = hooks.onAuthRequired;
+
+    this.workspaces = initial.workspaces;
+    this.folders = initial.folders;
+    this.bookmarks = initial.bookmarks ?? [];
+    this.activeWorkspaceId = initial.activeWorkspaceId;
+    this.themeTemplates = initial.themeTemplates;
+    this.settings = initial.settings;
+    this.updatedAt = initial.updatedAt;
+
+    const activeWs = this.workspaces.find((w) => w.id === this.activeWorkspaceId) || this.workspaces[0];
+    const bootWakeIds = new Set<string>();
+    if (activeWs?.activeTabId) bootWakeIds.add(activeWs.activeTabId);
+    if (activeWs?.splitTabIds && activeWs.activeTabId && activeWs.splitTabIds.includes(activeWs.activeTabId)) {
+      bootWakeIds.add(activeWs.splitTabIds[0]);
+      bootWakeIds.add(activeWs.splitTabIds[1]);
+    }
+    this.tabs = initial.tabs.map((t) =>
+      hydrateRuntimeTab(t, bootWakeIds.has(t.id), this.settings)
+    );
+    this.closedTabStack = (initial.closedTabs ?? []).map((c) => ({
+      ...c,
+      pinned: Boolean(c.pinned),
+    }));
+
+    this.history = new HistoryStore(this.storage.dataDir);
+
+    this.sessionPolicy = new SessionPolicy(
+      this.window,
+      this.storage.dataDir,
+      () => this.settings,
+      () => this.scheduleBroadcast()
+    );
+
+    this.viewManager = new ViewManager(this.window, this.sessionPolicy, {
+      getTab: (tabId) => this.tabs.find((t) => t.id === tabId),
+      getTabPartition: (tabId) => {
+        const tab = this.tabs.find((t) => t.id === tabId);
+        const ws =
+          (tab && this.workspaces.find((w) => w.id === tab.workspaceId)) ||
+          this.getActiveWorkspace();
+        return this.getWorkspacePartition(ws);
+      },
+      getSiteZoom: (host) => this.settings.siteZoomFactors[host] ?? 1.0,
+      onKeyboardInput: (input) => this.handleKeyboardInput(input, 'page'),
+      onTabFocused: (tabId) => {
+        const ws = this.getActiveWorkspace();
+        if (ws && ws.activeTabId !== tabId) {
+          const prev = this.getActiveTab();
+          this.stampTabDeactivated(prev);
+          ws.activeTabId = tabId;
+          const next = this.tabs.find((t) => t.id === tabId);
+          if (next) next.lastActiveAt = Date.now();
+          this.scheduleBroadcast();
+        }
+      },
+      onOpenPageUrlInTab: (sourceTabId, url, activate) => {
+        const src = this.tabs.find((t) => t.id === sourceTabId);
+        const wsId = src?.workspaceId || this.activeWorkspaceId;
+        this.createTabFromSafeUrl(wsId, url, activate);
+      },
+      onTabRuntimeChanged: (_tabId, persist) => {
+        if (persist) {
+          this.persist(false);
+        }
+        this.scheduleBroadcast();
+      },
+      onPageVisited: (tabId, url, title, favicon) => {
+        const scope = this.getTabHistoryScope(tabId);
+        if (scope) this.history.recordVisit(scope, url, title, favicon);
+      },
+      onPageMetaUpdated: (tabId, url, patch) => {
+        const scope = this.getTabHistoryScope(tabId);
+        if (scope) this.history.updateMetadata(scope, url, patch);
+      },
+      onTabError: (tabId, error) => {
+        const tab = this.tabs.find((t) => t.id === tabId);
+        if (!tab) return;
+        tab.error = error;
+        this.syncActiveView();
+        this.scheduleBroadcast();
+      },
+      onFindResult: (result) => this.onFindResult(result),
+      onFullscreenChanged: (fs) => {
+        this.onFullscreenChanged(fs);
+        this.scheduleBroadcast();
+      },
+      onAuthRequired: (req) => this.onAuthRequired(req),
+      onToast: (msg) => this.onToast(msg),
+    });
+
+    this.startHibernationWatcher();
+    this.storage.startPeriodicSnapshots(() => this.toPersistedState());
+    this.syncActiveView();
+  }
+
+  getState(): BrowserState {
+    return {
+      version: 2,
+      updatedAt: this.updatedAt,
+      activeWorkspaceId: this.activeWorkspaceId,
+      workspaces: this.workspaces,
+      folders: this.folders,
+      tabs: this.tabs,
+      bookmarks: this.bookmarks,
+      themeTemplates: this.themeTemplates,
+      settings: this.settings,
+      downloads: this.sessionPolicy.getDownloads(),
+      isHtmlFullscreen: this.viewManager.isHtmlFullscreen(),
+      lastSaveError: this.storage.getLastSaveError(),
+    };
+  }
+
+  toPersistedState(): PersistedBrowserState {
+    const persistentWorkspaces = this.workspaces.filter((w) => !w.ephemeral);
+    const persistentWsIds = new Set(persistentWorkspaces.map((w) => w.id));
+    const safeActiveWsId = persistentWsIds.has(this.activeWorkspaceId)
+      ? this.activeWorkspaceId
+      : (persistentWorkspaces[0]?.id ?? this.activeWorkspaceId);
+
+    return {
+      version: 2,
+      updatedAt: this.updatedAt,
+      activeWorkspaceId: safeActiveWsId,
+      workspaces: persistentWorkspaces,
+      folders: this.folders.filter((f) => persistentWsIds.has(f.workspaceId)),
+      tabs: this.tabs
+        .filter((t) => persistentWsIds.has(t.workspaceId))
+        .map((t) => ({
+          id: t.id,
+          workspaceId: t.workspaceId,
+          title: t.title,
+          url: t.url,
+          favicon: t.favicon,
+          pinned: t.pinned,
+          essential: Boolean(t.essential),
+          folderId: t.folderId ?? null,
+          muted: t.muted,
+          lastActiveAt: t.lastActiveAt,
+        })),
+      bookmarks: this.bookmarks,
+      themeTemplates: this.themeTemplates,
+      closedTabs: this.closedTabStack.slice(-40),
+      settings: this.settings,
+    };
+  }
+
+  replaceState(next: PersistedBrowserState): void {
+    this.viewManager.destroyAll();
+    this.workspaces = next.workspaces;
+    this.folders = next.folders;
+    this.bookmarks = next.bookmarks ?? [];
+    this.activeWorkspaceId = next.activeWorkspaceId;
+    this.themeTemplates = next.themeTemplates;
+    this.settings = next.settings;
+    this.closedTabStack = (next.closedTabs ?? []).map((c) => ({
+      ...c,
+      pinned: Boolean(c.pinned),
+    }));
+    this.updatedAt = Date.now();
+
+    const activeWs = this.getActiveWorkspace();
+    this.tabs = next.tabs.map((t) =>
+      hydrateRuntimeTab(t, Boolean(activeWs && t.id === activeWs.activeTabId), this.settings)
+    );
+
+    this.storage.saveStateImmediate(this.toPersistedState());
+    this.syncActiveView();
+    this.broadcastImmediate();
+  }
+
+  private persist(immediate: boolean): void {
+    this.updatedAt = Date.now();
+    const persisted = this.toPersistedState();
+    if (immediate) {
+      this.storage.saveStateImmediate(persisted);
+    } else {
+      this.storage.scheduleSave(persisted);
+    }
+  }
+
+  private scheduleBroadcast(): void {
+    if (this.broadcastTimer) return;
+    this.broadcastTimer = setTimeout(() => {
+      this.broadcastTimer = null;
+      this.onStateBroadcast(this.getState());
+    }, 16);
+  }
+
+  private broadcastImmediate(): void {
+    if (this.broadcastTimer) {
+      clearTimeout(this.broadcastTimer);
+      this.broadcastTimer = null;
+    }
+    this.onStateBroadcast(this.getState());
+  }
+
+  private getWorkspacePartition(ws: Workspace): string {
+    if (ws.ephemeral) {
+      // No `persist:` prefix => RAM-only Electron session cleared on delete/exit
+      return `ephemeral-ws-${ws.id}`;
+    }
+    return ws.isolated ? `persist:ws-${ws.id}` : 'persist:shared-default';
+  }
+
+  private getWorkspaceHistoryScope(ws: Workspace): string | null {
+    if (ws.ephemeral) return null;
+    return ws.isolated ? ws.id : 'shared';
+  }
+
+  private getTabHistoryScope(tabId: string): string | null {
+    const tab = this.tabs.find((t) => t.id === tabId);
+    if (!tab) return null;
+    const ws = this.workspaces.find((w) => w.id === tab.workspaceId);
+    return ws ? this.getWorkspaceHistoryScope(ws) : null;
+  }
+
+  private getActiveWorkspace(): Workspace {
+    return (
+      this.workspaces.find((w) => w.id === this.activeWorkspaceId) || this.workspaces[0]
+    );
+  }
+
+  private getActiveTab(): Tab | null {
+    const ws = this.getActiveWorkspace();
+    if (!ws) return null;
+    return this.tabs.find((t) => t.id === ws.activeTabId) || null;
+  }
+
+  /** Visual order in sidebar: pinned tabs first, then foldered/regular non-essential tabs. */
+  private getVisualWorkspaceTabs(workspaceId: string): Tab[] {
+    const wsTabs = this.tabs.filter((t) => t.workspaceId === workspaceId && !t.essential);
+    return [...wsTabs.filter((t) => t.pinned), ...wsTabs.filter((t) => !t.pinned)];
+  }
+
+  private getActiveSplitPair(ws: Workspace): { left: Tab; right: Tab; ratio: number } | null {
+    if (!ws.splitTabIds || !ws.activeTabId) return null;
+    const [aId, bId] = ws.splitTabIds;
+    if (ws.activeTabId !== aId && ws.activeTabId !== bId) return null;
+    const left = this.tabs.find((t) => t.id === aId);
+    const right = this.tabs.find((t) => t.id === bId);
+    if (!left || !right || left.id === right.id) return null;
+    return { left, right, ratio: ws.splitRatio ?? 0.5 };
+  }
+
+  private stampTabDeactivated(tab: Tab | null): void {
+    if (tab) {
+      tab.lastActiveAt = Date.now();
+    }
+  }
+
+  private createRuntimeTab(
+    workspaceId: string,
+    opts?: { id?: string; url?: string; title?: string; activate?: boolean; now?: number }
+  ): Tab {
+    const safeUrl = opts?.url ?? '';
+    const host = safeUrl ? extractHostname(safeUrl) : null;
+    const activate = opts?.activate ?? true;
+    const now = opts?.now ?? Date.now();
+    return {
+      id: opts?.id ?? createId('tab'),
+      workspaceId,
+      title: opts?.title ?? (host || 'Yeni Sekme'),
+      url: safeUrl,
+      pinned: false,
+      essential: false,
+      folderId: null,
+      sleeping: !activate,
+      explicitlySlept: false,
+      loading: Boolean(safeUrl && activate),
+      canGoBack: false,
+      canGoForward: false,
+      muted: false,
+      audible: false,
+      zoomFactor: host ? (this.settings.siteZoomFactors[host] ?? 1.0) : 1.0,
+      error: null,
+      lastActiveAt: now,
+    };
+  }
+
+  private getProtectedVisibleTabIds(): Set<string> {
+    const protectedIds = new Set<string>();
+    const activeTab = this.getActiveTab();
+    if (activeTab) {
+      protectedIds.add(activeTab.id);
+    }
+    const activeWs = this.getActiveWorkspace();
+    if (activeWs && this.getActiveSplitPair(activeWs) && activeWs.splitTabIds) {
+      protectedIds.add(activeWs.splitTabIds[0]);
+      protectedIds.add(activeWs.splitTabIds[1]);
+    }
+    return protectedIds;
+  }
+
+  private rebindTabPartitionIfChanged(
+    tab: Tab,
+    prevPartition: string,
+    nextPartition: string
+  ): boolean {
+    if (prevPartition === nextPartition) return false;
+    this.viewManager.destroyView(tab.id);
+    tab.sleeping = true;
+    tab.loading = false;
+    tab.canGoBack = false;
+    tab.canGoForward = false;
+    return true;
+  }
+
+  setViewportBounds(bounds: ViewportBounds): void {
+    this.viewManager.setViewportBounds(bounds);
+  }
+
+  setOverlayOpen(open: boolean): void {
+    this.viewManager.setOverlayOpen(open);
+    if (!open) {
+      this.syncActiveView();
+    }
+  }
+
+  private syncActiveView(): void {
+    const ws = this.getActiveWorkspace();
+    const activeTab = this.getActiveTab();
+    const split = ws ? this.getActiveSplitPair(ws) : null;
+
+    if (split) {
+      for (const t of [split.left, split.right]) {
+        if (t.url && !t.explicitlySlept && !t.error) {
+          t.sleeping = false;
+          t.lastActiveAt = Date.now();
+        }
+      }
+    } else if (activeTab && activeTab.url && !activeTab.explicitlySlept && !activeTab.error) {
+      activeTab.sleeping = false;
+      activeTab.lastActiveAt = Date.now();
+    }
+
+    this.viewManager.showLayout(activeTab, split);
+  }
+
+  // --- Workspaces ---
+
+  createWorkspace(input: CreateWorkspaceInput): Workspace {
+    this.stampTabDeactivated(this.getActiveTab());
+    const wsId = createId('ws');
+    const tabId = createId('tab');
+    const now = Date.now();
+    const isEphemeral = Boolean(input.ephemeral);
+
+    const ws: Workspace = {
+      id: wsId,
+      name: input.name.trim().slice(0, 48) || (isEphemeral ? 'Gizli Alan' : 'Yeni Alan'),
+      iconType: input.iconType === 'emoji' ? 'emoji' : 'lucide',
+      icon: input.icon || (isEphemeral ? 'eye-off' : 'compass'),
+      iconColor: isValidHex(input.iconColor) ? input.iconColor.toLowerCase() : null,
+      isolated: isEphemeral ? true : input.isolated,
+      ephemeral: isEphemeral || undefined,
+      appearance: normalizeAppearance(input.appearance),
+      shortcuts: isEphemeral ? [] : DEFAULT_SHORTCUTS.map((s) => ({ ...s, id: createId('sc') })),
+      activeTabId: tabId,
+      createdAt: now,
+    };
+
+    const tab = this.createRuntimeTab(wsId, { id: tabId, activate: true, now });
+
+    this.workspaces.push(ws);
+    this.tabs.push(tab);
+    this.activeWorkspaceId = wsId;
+
+    if (!isEphemeral) {
+      this.persist(true);
+    }
+    this.syncActiveView();
+    this.broadcastImmediate();
+    return ws;
+  }
+
+  createEphemeralWorkspace(): Workspace {
+    const existingCount = this.workspaces.filter((w) => w.ephemeral).length;
+    const name = existingCount > 0 ? `Gizli Alan ${existingCount + 1}` : 'Gizli Alan';
+    return this.createWorkspace({
+      name,
+      iconType: 'lucide',
+      icon: 'eye-off',
+      iconColor: null,
+      isolated: true,
+      ephemeral: true,
+      appearance: createDefaultAppearance('night', 'dark'),
+    });
+  }
+
+  updateWorkspace(input: UpdateWorkspaceInput): Workspace | null {
+    const ws = this.workspaces.find((w) => w.id === input.id);
+    if (!ws) return null;
+
+    const isolationChanged = typeof input.isolated === 'boolean' && input.isolated !== ws.isolated;
+
+    if (typeof input.name === 'string' && input.name.trim()) {
+      ws.name = input.name.trim().slice(0, 48);
+    }
+    if (input.iconType === 'lucide' || input.iconType === 'emoji') {
+      ws.iconType = input.iconType;
+    }
+    if (typeof input.icon === 'string' && input.icon) {
+      ws.icon = input.icon;
+    }
+    if (input.iconColor !== undefined) {
+      ws.iconColor = isValidHex(input.iconColor) ? input.iconColor.toLowerCase() : null;
+    }
+    if (typeof input.isolated === 'boolean') {
+      ws.isolated = input.isolated;
+    }
+    if (input.appearance) {
+      ws.appearance = normalizeAppearance(input.appearance);
+    }
+    if (Array.isArray(input.shortcuts)) {
+      ws.shortcuts = input.shortcuts
+        .slice(0, 50)
+        .filter((s) => Boolean(s && s.url && sanitizePageUrl(s.url)))
+        .map((s) => ({
+          id: s.id || createId('sc'),
+          title: (s.title || 'Bağlantı').trim().slice(0, 32),
+          url: sanitizePageUrl(s.url)!,
+        }));
+    }
+
+    if (isolationChanged) {
+      for (const tab of this.tabs) {
+        if (tab.workspaceId === ws.id) {
+          this.viewManager.destroyView(tab.id);
+          tab.sleeping = true;
+          tab.loading = false;
+        }
+      }
+      this.syncActiveView();
+    }
+
+    this.persist(true);
+    this.broadcastImmediate();
+    return ws;
+  }
+
+  deleteWorkspace(workspaceId: string): boolean {
+    const idx = this.workspaces.findIndex((w) => w.id === workspaceId);
+    if (idx === -1) return false;
+    const deletedWs = this.workspaces[idx];
+    const nonEphemeralCount = this.workspaces.filter((w) => !w.ephemeral).length;
+    if (!deletedWs.ephemeral && nonEphemeralCount <= 1) return false;
+
+    const deletedPartition = this.getWorkspacePartition(deletedWs);
+    if (!deletedWs.ephemeral) {
+      // Protected snapshot before deleting persistent workspace
+      this.storage.createSnapshot(this.toPersistedState(), 'before-delete-workspace');
+    }
+
+    for (const tab of this.tabs) {
+      if (tab.workspaceId === workspaceId && !tab.essential) {
+        this.viewManager.destroyView(tab.id);
+      }
+    }
+
+    if (deletedWs.ephemeral) {
+      this.sessionPolicy.clearPartitionPermissions(deletedPartition);
+      const ses = session.fromPartition(deletedPartition);
+      void ses.clearStorageData().catch(() => {});
+      void ses.clearCache().catch(() => {});
+    }
+
+    this.tabs = this.tabs.filter((t) => t.workspaceId !== workspaceId || t.essential);
+    this.folders = this.folders.filter((f) => f.workspaceId !== workspaceId);
+    this.workspaces.splice(idx, 1);
+
+    // Re-home any essential tabs that belonged to the deleted workspace onto the first surviving persistent workspace
+    const fallbackWs = this.workspaces.find((w) => !w.ephemeral) || this.workspaces[0];
+    if (fallbackWs) {
+      const fallbackPartition = this.getWorkspacePartition(fallbackWs);
+      for (const tab of this.tabs) {
+        if (tab.workspaceId === workspaceId && tab.essential) {
+          tab.workspaceId = fallbackWs.id;
+          this.rebindTabPartitionIfChanged(tab, deletedPartition, fallbackPartition);
+        }
+      }
+    }
+
+    if (this.activeWorkspaceId === workspaceId) {
+      const nextWs = this.workspaces[Math.max(0, idx - 1)] || this.workspaces[0];
+      this.activeWorkspaceId = nextWs.id;
+    }
+
+    this.persist(true);
+    this.syncActiveView();
+    this.broadcastImmediate();
+    return true;
+  }
+
+  switchWorkspace(workspaceId: string): void {
+    const target = this.workspaces.find((w) => w.id === workspaceId);
+    if (!target || target.id === this.activeWorkspaceId) return;
+
+    const prevWsId = this.activeWorkspaceId;
+    this.stampTabDeactivated(this.getActiveTab());
+    this.activeWorkspaceId = target.id;
+
+    if (this.settings.sleepOnWorkspaceSwitch) {
+      const protectedTabIds = this.getProtectedVisibleTabIds();
+      for (const tab of this.tabs) {
+        if (
+          tab.workspaceId === prevWsId &&
+          isTabEligibleForAutoSleep(tab, {
+            protectedTabIds,
+            hasLiveView: this.viewManager.hasView(tab.id),
+            isMediaProtected: this.viewManager.isTabProtectedFromSleep(tab.id),
+          })
+        ) {
+          this.viewManager.sleepView(tab.id);
+          tab.sleeping = true;
+          tab.loading = false;
+        }
+      }
+    }
+
+    this.syncActiveView();
+    this.persist(false);
+    this.broadcastImmediate();
+  }
+
+  reorderWorkspace(draggedWorkspaceId: string, targetWorkspaceId: string): void {
+    if (draggedWorkspaceId === targetWorkspaceId) return;
+    const fromIdx = this.workspaces.findIndex((w) => w.id === draggedWorkspaceId);
+    const toIdx = this.workspaces.findIndex((w) => w.id === targetWorkspaceId);
+    if (fromIdx === -1 || toIdx === -1) return;
+
+    const [moved] = this.workspaces.splice(fromIdx, 1);
+    const insertAt = this.workspaces.findIndex((w) => w.id === targetWorkspaceId);
+    if (insertAt === -1) {
+      this.workspaces.push(moved);
+    } else {
+      this.workspaces.splice(fromIdx < toIdx ? insertAt + 1 : insertAt, 0, moved);
+    }
+
+    this.persist(true);
+    this.broadcastImmediate();
+  }
+
+  async clearWorkspaceSession(workspaceId: string): Promise<void> {
+    const ws = this.workspaces.find((w) => w.id === workspaceId);
+    if (!ws) return;
+
+    const confirmRes = await dialog.showMessageBox(this.window, {
+      type: 'warning',
+      title: 'Oturum ve Çerezleri Temizle',
+      message: ws.isolated
+        ? `"${ws.name}" workspace oturumu temizlensin mi?`
+        : 'Ortak oturum çerezleri temizlensin mi?',
+      detail: ws.isolated
+        ? 'Bu alandaki tüm açık hesap girişleri ve çerezler kalıcı olarak silinir. Diğer workspace\'ler etkilenmez.'
+        : 'Bu workspace "Ortak Oturum" kullandığı için ortak oturumu paylaşan TÜM workspace\'lerdeki girişler ve çerezler temizlenir.',
+      buttons: ['Evet, Temizle', 'İptal'],
+      defaultId: 1,
+      cancelId: 1,
+      noLink: true,
+    });
+
+    if (confirmRes.response !== 0) return;
+
+    const partition = this.getWorkspacePartition(ws);
+    const ses = session.fromPartition(partition);
+    await ses.clearStorageData();
+    await ses.clearCache();
+    this.sessionPolicy.clearPartitionPermissions(partition);
+    const scope = this.getWorkspaceHistoryScope(ws);
+    if (scope) {
+      this.history.clearScope(scope);
+    }
+
+    const activeTab = this.getActiveTab();
+    if (activeTab && activeTab.workspaceId === workspaceId && activeTab.url) {
+      const view = this.viewManager.getView(activeTab.id);
+      view?.webContents.reload();
+    }
+    this.onToast('Oturum ve çerezler temizlendi.');
+  }
+
+  clearWorkspacePermissions(workspaceId: string): void {
+    const ws = this.workspaces.find((w) => w.id === workspaceId);
+    if (!ws) return;
+    this.sessionPolicy.clearPartitionPermissions(this.getWorkspacePartition(ws));
+    this.onToast(`"${ws.name}" site izinleri sıfırlandı.`);
+  }
+
+  // --- Theme Templates ---
+
+  saveThemeTemplate(rawName: string, appearance: WorkspaceAppearance): SavedThemeTemplate[] {
+    const name = rawName.replace(/\s+/g, ' ').trim().slice(0, 40);
+    if (!name) return this.themeTemplates;
+
+    const clean = normalizeAppearance(appearance);
+    const idx = this.themeTemplates.findIndex(
+      (t) => t.name.toLocaleLowerCase('tr') === name.toLocaleLowerCase('tr')
+    );
+
+    if (idx >= 0) {
+      this.themeTemplates[idx] = { ...this.themeTemplates[idx], name, appearance: clean };
+    } else {
+      if (this.themeTemplates.length >= MAX_THEME_TEMPLATES) {
+        this.themeTemplates.pop();
+      }
+      this.themeTemplates.unshift({
+        id: createId('tpl'),
+        name,
+        appearance: clean,
+        createdAt: Date.now(),
+      });
+    }
+
+    this.persist(true);
+    this.broadcastImmediate();
+    return this.themeTemplates;
+  }
+
+  deleteThemeTemplate(templateId: string): SavedThemeTemplate[] {
+    this.themeTemplates = this.themeTemplates.filter((t) => t.id !== templateId);
+    this.persist(true);
+    this.broadcastImmediate();
+    return this.themeTemplates;
+  }
+
+  // --- Tabs ---
+
+  createTab(workspaceId?: string, rawUrl = '', activate = true): Tab {
+    const ws =
+      (workspaceId && this.workspaces.find((w) => w.id === workspaceId)) ||
+      this.getActiveWorkspace();
+
+    let safeUrl = '';
+    if (rawUrl) {
+      const intent = resolveUserNavigation(rawUrl, this.settings.searchEngine);
+      if (intent.kind === 'web') safeUrl = intent.url;
+      else if (intent.kind === 'external') {
+        void this.sessionPolicy.openExternalWithPrompt('Adres Çubuğu', intent.url);
+      }
+    }
+
+    return this.createTabFromSafeUrl(ws.id, safeUrl, activate);
+  }
+
+  private createTabFromSafeUrl(workspaceId: string, safeUrl: string, activate: boolean): Tab {
+    const ws = this.workspaces.find((w) => w.id === workspaceId) || this.getActiveWorkspace();
+    if (activate) {
+      this.stampTabDeactivated(this.getActiveTab());
+    }
+
+    const tab = this.createRuntimeTab(ws.id, { url: safeUrl, activate });
+
+    this.tabs.push(tab);
+
+    if (activate) {
+      this.activeWorkspaceId = ws.id;
+      ws.activeTabId = tab.id;
+      this.syncActiveView();
+    } else if (safeUrl) {
+      this.viewManager.ensureViewForTab(tab, true);
+    }
+
+    this.persist(false);
+    this.broadcastImmediate();
+    return tab;
+  }
+
+  activateTab(tabId: string): void {
+    const tab = this.tabs.find((t) => t.id === tabId);
+    if (!tab) return;
+
+    const prev = this.getActiveTab();
+    if (prev && prev.id !== tab.id) {
+      this.stampTabDeactivated(prev);
+    }
+
+    if (tab.essential) {
+      // Essential tabs stay inside whatever workspace you're currently in!
+      const currentWs = this.getActiveWorkspace();
+      currentWs.activeTabId = tab.id;
+    } else {
+      const ws = this.workspaces.find((w) => w.id === tab.workspaceId);
+      if (!ws) return;
+      this.activeWorkspaceId = ws.id;
+      ws.activeTabId = tab.id;
+    }
+
+    tab.explicitlySlept = false;
+    tab.lastActiveAt = Date.now();
+    this.syncActiveView();
+    this.persist(false);
+    this.broadcastImmediate();
+  }
+
+  closeTab(tabId: string): void {
+    const tabIdx = this.tabs.findIndex((t) => t.id === tabId);
+    if (tabIdx === -1) return;
+
+    const tab = this.tabs[tabIdx];
+    const ws = tab.essential
+      ? this.getActiveWorkspace()
+      : this.workspaces.find((w) => w.id === tab.workspaceId);
+
+    // Capture visual neighbor BEFORE removing
+    const visualBefore = ws ? this.getVisualWorkspaceTabs(ws.id) : [];
+    const visualIdx = visualBefore.findIndex((t) => t.id === tabId);
+
+    if (tab.url && !ws?.ephemeral) {
+      this.closedTabStack.push({
+        id: createId('closed'),
+        workspaceId: tab.workspaceId,
+        title: tab.title,
+        url: tab.url,
+        favicon: tab.favicon,
+        pinned: tab.pinned,
+        closedAt: Date.now(),
+      });
+      if (this.closedTabStack.length > 40) {
+        this.closedTabStack.shift();
+      }
+    }
+
+    // Clear any split view referencing this tab
+    for (const w of this.workspaces) {
+      if (w.splitTabIds && (w.splitTabIds[0] === tabId || w.splitTabIds[1] === tabId)) {
+        const survivor = w.splitTabIds[0] === tabId ? w.splitTabIds[1] : w.splitTabIds[0];
+        w.splitTabIds = null;
+        if (w.activeTabId === tabId) {
+          w.activeTabId = survivor;
+        }
+      }
+    }
+
+    this.viewManager.destroyView(tabId);
+    this.tabs.splice(tabIdx, 1);
+
+    if (ws) {
+      const visualRemaining = this.getVisualWorkspaceTabs(ws.id);
+      if (visualRemaining.length === 0) {
+        const fresh = this.createRuntimeTab(ws.id, { activate: true });
+        this.tabs.push(fresh);
+        ws.activeTabId = fresh.id;
+      } else if (ws.activeTabId === tabId) {
+        const nextIdx = Math.min(Math.max(0, visualIdx), visualRemaining.length - 1);
+        ws.activeTabId = visualRemaining[nextIdx].id;
+      }
+    }
+
+    // Also fix any other workspace whose activeTabId pointed to a closed essential tab
+    for (const w of this.workspaces) {
+      if (w.activeTabId === tabId) {
+        const rem = this.getVisualWorkspaceTabs(w.id);
+        w.activeTabId = rem[0]?.id ?? null;
+      }
+    }
+
+    this.syncActiveView();
+    this.persist(false);
+    this.broadcastImmediate();
+  }
+
+  reopenClosedTab(): Tab | null {
+    const last = this.closedTabStack.pop();
+    if (!last) return null;
+    const wsExists = this.workspaces.some((w) => w.id === last.workspaceId);
+    const wsId = wsExists ? last.workspaceId : this.activeWorkspaceId;
+    const safeUrl = sanitizePageUrl(last.url) || '';
+    const tab = this.createTabFromSafeUrl(wsId, safeUrl, true);
+    tab.title = last.title;
+    tab.favicon = last.favicon;
+    tab.pinned = last.pinned;
+    this.persist(false);
+    this.broadcastImmediate();
+    return tab;
+  }
+
+  togglePinTab(tabId: string): void {
+    const tab = this.tabs.find((t) => t.id === tabId);
+    if (!tab || tab.essential) return;
+    tab.pinned = !tab.pinned;
+    if (tab.pinned) tab.folderId = null;
+    this.persist(false);
+    this.broadcastImmediate();
+  }
+
+  toggleEssentialTab(tabId: string): void {
+    const tab = this.tabs.find((t) => t.id === tabId);
+    if (!tab) return;
+    const ownerWs = this.workspaces.find((w) => w.id === tab.workspaceId);
+    if (ownerWs?.ephemeral) {
+      this.onToast('Gizli alandaki sekmeler Essentials\'a eklenemez.');
+      return;
+    }
+    const nextEssential = !tab.essential;
+    tab.essential = nextEssential;
+    if (nextEssential) {
+      tab.pinned = false;
+      tab.folderId = null;
+      // Ensure its source workspace still has at least one normal tab
+      const ws = this.workspaces.find((w) => w.id === tab.workspaceId);
+      if (ws && this.getVisualWorkspaceTabs(ws.id).length === 0) {
+        this.createTabFromSafeUrl(ws.id, '', false);
+      }
+    } else {
+      // Return essential tab into the currently active workspace (and rebind its WebContents partition if isolated!)
+      const prevWs = this.workspaces.find((w) => w.id === tab.workspaceId);
+      const nextWs = this.getActiveWorkspace();
+      const prevPartition = prevWs ? this.getWorkspacePartition(prevWs) : '';
+      const nextPartition = this.getWorkspacePartition(nextWs);
+
+      tab.workspaceId = nextWs.id;
+      this.rebindTabPartitionIfChanged(tab, prevPartition, nextPartition);
+
+      // Clear references to this tab from any other workspace's active/split state
+      for (const w of this.workspaces) {
+        if (w.id === nextWs.id) continue;
+        if (w.splitTabIds && (w.splitTabIds[0] === tab.id || w.splitTabIds[1] === tab.id)) {
+          const survivor = w.splitTabIds[0] === tab.id ? w.splitTabIds[1] : w.splitTabIds[0];
+          w.splitTabIds = null;
+          if (w.activeTabId === tab.id) {
+            w.activeTabId = survivor;
+          }
+        }
+        if (w.activeTabId === tab.id) {
+          const rem = this.getVisualWorkspaceTabs(w.id);
+          w.activeTabId = rem[0]?.id ?? null;
+        }
+      }
+      this.syncActiveView();
+    }
+    this.persist(true);
+    this.broadcastImmediate();
+  }
+
+  // --- Tab Folders ---
+
+  createFolder(workspaceId: string, rawName: string): TabFolder {
+    const ws = this.workspaces.find((w) => w.id === workspaceId) || this.getActiveWorkspace();
+    const folder: TabFolder = {
+      id: createId('fld'),
+      workspaceId: ws.id,
+      name: rawName.trim().slice(0, 36) || 'Yeni Klasör',
+      collapsed: false,
+    };
+    this.folders.push(folder);
+    this.persist(true);
+    this.broadcastImmediate();
+    return folder;
+  }
+
+  updateFolder(folderId: string, patch: { name?: string; collapsed?: boolean }): void {
+    const f = this.folders.find((item) => item.id === folderId);
+    if (!f) return;
+    if (typeof patch.name === 'string' && patch.name.trim()) {
+      f.name = patch.name.trim().slice(0, 36);
+    }
+    if (typeof patch.collapsed === 'boolean') {
+      f.collapsed = patch.collapsed;
+    }
+    this.persist(false);
+    this.broadcastImmediate();
+  }
+
+  deleteFolder(folderId: string): void {
+    const idx = this.folders.findIndex((f) => f.id === folderId);
+    if (idx === -1) return;
+    this.folders.splice(idx, 1);
+    // Keep all tabs inside the folder safely at root level (never lose tabs!)
+    for (const tab of this.tabs) {
+      if (tab.folderId === folderId) {
+        tab.folderId = null;
+      }
+    }
+    this.persist(true);
+    this.broadcastImmediate();
+  }
+
+  setTabFolder(tabId: string, folderId: string | null): void {
+    const tab = this.tabs.find((t) => t.id === tabId);
+    if (!tab || tab.essential || tab.pinned) return;
+    if (folderId === null) {
+      tab.folderId = null;
+    } else {
+      const folder = this.folders.find((f) => f.id === folderId && f.workspaceId === tab.workspaceId);
+      if (!folder) return;
+      tab.folderId = folder.id;
+      folder.collapsed = false;
+    }
+    this.persist(false);
+    this.broadcastImmediate();
+  }
+
+  // --- Split View ---
+
+  openSplitView(tabIdA: string, tabIdB?: string): void {
+    const ws = this.getActiveWorkspace();
+    const tabA = this.tabs.find((t) => t.id === tabIdA);
+    if (!tabA) return;
+
+    let tabB = tabIdB ? this.tabs.find((t) => t.id === tabIdB && t.id !== tabA.id) : undefined;
+    if (!tabB) {
+      // Pick another tab in the workspace or create a fresh right-pane New Tab
+      const other = this.getVisualWorkspaceTabs(ws.id).find((t) => t.id !== tabA.id);
+      tabB = other || this.createTabFromSafeUrl(ws.id, '', false);
+    }
+
+    ws.splitTabIds = [tabA.id, tabB.id];
+    ws.splitRatio = ws.splitRatio ?? 0.5;
+    ws.activeTabId = tabA.id;
+    tabA.explicitlySlept = false;
+    tabB.explicitlySlept = false;
+
+    this.syncActiveView();
+    this.persist(false);
+    this.broadcastImmediate();
+  }
+
+  closeSplitView(keepTabId?: string): void {
+    const ws = this.getActiveWorkspace();
+    if (!ws.splitTabIds) return;
+    const [a, b] = ws.splitTabIds;
+    ws.splitTabIds = null;
+    if (keepTabId && (keepTabId === a || keepTabId === b)) {
+      ws.activeTabId = keepTabId;
+    }
+    this.syncActiveView();
+    this.persist(false);
+    this.broadcastImmediate();
+  }
+
+  setSplitRatio(ratio: number): void {
+    const ws = this.getActiveWorkspace();
+    if (!ws.splitTabIds) return;
+    ws.splitRatio = Math.round(Math.min(0.75, Math.max(0.25, ratio)) * 1000) / 1000;
+    this.syncActiveView();
+    this.persist(false);
+    this.scheduleBroadcast();
+  }
+
+  swapSplitPanes(): void {
+    const ws = this.getActiveWorkspace();
+    if (!ws.splitTabIds) return;
+    ws.splitTabIds = [ws.splitTabIds[1], ws.splitTabIds[0]];
+    this.syncActiveView();
+    this.persist(false);
+    this.broadcastImmediate();
+  }
+
+  // --- History & Closed Tabs ---
+
+  getHistory(query = '', workspaceId?: string): HistoryItem[] {
+    const ws =
+      (workspaceId && this.workspaces.find((w) => w.id === workspaceId)) ||
+      this.getActiveWorkspace();
+    const scope = this.getWorkspaceHistoryScope(ws);
+    if (!scope) return [];
+    return this.history.query(scope, query, 60).map((h) => ({
+      url: h.url,
+      title: h.title,
+      favicon: h.favicon,
+      visitCount: h.visitCount,
+      lastVisitedAt: h.lastVisitedAt,
+    }));
+  }
+
+  getClosedTabs(): ClosedTabItem[] {
+    return [...this.closedTabStack]
+      .reverse()
+      .map((c) => ({
+        id: c.id,
+        workspaceId: c.workspaceId,
+        title: c.title,
+        url: c.url,
+        favicon: c.favicon,
+        closedAt: c.closedAt,
+      }));
+  }
+
+  clearWorkspaceHistory(workspaceId?: string): void {
+    const ws =
+      (workspaceId && this.workspaces.find((w) => w.id === workspaceId)) ||
+      this.getActiveWorkspace();
+    const scope = this.getWorkspaceHistoryScope(ws);
+    if (scope) {
+      this.history.clearScope(scope);
+    }
+    this.onToast(`"${ws.name}" geçmişi temizlendi.`);
+  }
+
+  // --- Bookmarks & Import ---
+
+  toggleBookmark(input?: {
+    url?: string;
+    title?: string;
+    favicon?: string;
+    workspaceId?: string | null;
+    folder?: string;
+  }): { added: boolean; bookmark?: BookmarkItem } {
+    const active = this.getActiveTab();
+    const rawUrl = input?.url ?? active?.url ?? '';
+    const safeUrl = sanitizePageUrl(rawUrl);
+    if (!safeUrl) {
+      this.onToast('Yer imi eklemek için geçerli bir web sayfası açın.');
+      return { added: false };
+    }
+
+    const norm = safeUrl.replace(/\/+$/, '').toLowerCase();
+    const targetWsId = input?.workspaceId !== undefined ? input.workspaceId : null;
+    const existingIdx = this.bookmarks.findIndex(
+      (b) =>
+        b.url.replace(/\/+$/, '').toLowerCase() === norm &&
+        (b.workspaceId === targetWsId || b.workspaceId === null)
+    );
+
+    if (existingIdx >= 0) {
+      this.bookmarks.splice(existingIdx, 1);
+      this.persist(true);
+      this.broadcastImmediate();
+      this.onToast('Yer iminden kaldırıldı.');
+      return { added: false };
+    }
+
+    const title = (input?.title ?? active?.title ?? safeUrl).trim().slice(0, 200) || safeUrl;
+    const bookmark: BookmarkItem = {
+      id: createId('bm'),
+      workspaceId: targetWsId,
+      folder: input?.folder?.trim().slice(0, 64) || undefined,
+      title,
+      url: safeUrl,
+      favicon: input?.favicon ?? active?.favicon,
+      createdAt: Date.now(),
+    };
+    this.bookmarks.unshift(bookmark);
+    this.persist(true);
+    this.broadcastImmediate();
+    this.onToast('Yer imlerine eklendi.');
+    return { added: true, bookmark };
+  }
+
+  deleteBookmark(bookmarkId: string): void {
+    const before = this.bookmarks.length;
+    this.bookmarks = this.bookmarks.filter((b) => b.id !== bookmarkId);
+    if (this.bookmarks.length !== before) {
+      this.persist(true);
+      this.broadcastImmediate();
+    }
+  }
+
+  importBookmarksFromList(
+    items: Array<{ title: string; url: string; folder?: string; createdAt?: number }>,
+    workspaceId: string | null = null
+  ): { added: number; skipped: number } {
+    const existingKeys = new Set(
+      this.bookmarks.map((b) => b.url.replace(/\/+$/, '').toLowerCase())
+    );
+    let added = 0;
+    let skipped = 0;
+
+    for (const item of items) {
+      const safeUrl = sanitizePageUrl(item.url);
+      if (!safeUrl) {
+        skipped++;
+        continue;
+      }
+      const key = safeUrl.replace(/\/+$/, '').toLowerCase();
+      if (existingKeys.has(key)) {
+        skipped++;
+        continue;
+      }
+      existingKeys.add(key);
+      this.bookmarks.push({
+        id: createId('bm'),
+        workspaceId,
+        folder: item.folder?.trim().slice(0, 64) || undefined,
+        title: item.title.trim().slice(0, 200) || safeUrl,
+        url: safeUrl,
+        createdAt: item.createdAt ?? Date.now(),
+      });
+      added++;
+    }
+
+    if (added > 0) {
+      this.persist(true);
+      this.broadcastImmediate();
+    }
+    return { added, skipped };
+  }
+
+  resolveAuthRequest(
+    requestId: string,
+    credentials: { username: string; password: string } | null
+  ): void {
+    this.viewManager.resolveAuthRequest(requestId, credentials);
+  }
+
+  duplicateTab(tabId: string): Tab | null {
+    const tab = this.tabs.find((t) => t.id === tabId);
+    if (!tab) return null;
+    return this.createTabFromSafeUrl(tab.workspaceId, tab.url, true);
+  }
+
+  moveTabToWorkspace(tabId: string, targetWorkspaceId: string): void {
+    const tab = this.tabs.find((t) => t.id === tabId);
+    const targetWs = this.workspaces.find((w) => w.id === targetWorkspaceId);
+    if (!tab || !targetWs || tab.workspaceId === targetWorkspaceId) return;
+
+    const sourceWs = this.workspaces.find((w) => w.id === tab.workspaceId);
+    const sourcePartition = sourceWs ? this.getWorkspacePartition(sourceWs) : '';
+    const targetPartition = this.getWorkspacePartition(targetWs);
+
+    this.rebindTabPartitionIfChanged(tab, sourcePartition, targetPartition);
+
+    tab.workspaceId = targetWorkspaceId;
+    tab.folderId = null;
+
+    if (sourceWs) {
+      if (sourceWs.splitTabIds && (sourceWs.splitTabIds[0] === tab.id || sourceWs.splitTabIds[1] === tab.id)) {
+        const survivor = sourceWs.splitTabIds[0] === tab.id ? sourceWs.splitTabIds[1] : sourceWs.splitTabIds[0];
+        sourceWs.splitTabIds = null;
+        if (sourceWs.activeTabId === tab.id) {
+          sourceWs.activeTabId = survivor;
+        }
+      }
+      const remaining = this.getVisualWorkspaceTabs(sourceWs.id);
+      if (remaining.length === 0) {
+        const fresh = this.createRuntimeTab(sourceWs.id, { activate: true });
+        this.tabs.push(fresh);
+        sourceWs.activeTabId = fresh.id;
+      } else if (sourceWs.activeTabId === tab.id) {
+        sourceWs.activeTabId = remaining[0].id;
+      }
+    }
+
+    targetWs.activeTabId = tab.id;
+    this.syncActiveView();
+    this.persist(true);
+    this.broadcastImmediate();
+  }
+
+  reorderTab(draggedTabId: string, targetTabId: string): void {
+    if (draggedTabId === targetTabId) return;
+    const fromIdx = this.tabs.findIndex((t) => t.id === draggedTabId);
+    const toIdx = this.tabs.findIndex((t) => t.id === targetTabId);
+    if (fromIdx === -1 || toIdx === -1) return;
+
+    const dragged = this.tabs[fromIdx];
+    const target = this.tabs[toIdx];
+    if (dragged.workspaceId !== target.workspaceId || dragged.pinned !== target.pinned) return;
+
+    const [moved] = this.tabs.splice(fromIdx, 1);
+    const adjustedToIdx = this.tabs.findIndex((t) => t.id === targetTabId);
+    if (adjustedToIdx === -1) {
+      this.tabs.push(moved);
+    } else {
+      const insertAt = fromIdx < toIdx ? adjustedToIdx + 1 : adjustedToIdx;
+      this.tabs.splice(insertAt, 0, moved);
+    }
+
+    this.persist(false);
+    this.broadcastImmediate();
+  }
+
+  sleepTab(tabId: string): void {
+    const tab = this.tabs.find((t) => t.id === tabId);
+    if (!tab || !tab.url) return;
+
+    this.viewManager.sleepView(tab.id);
+    tab.sleeping = true;
+    tab.explicitlySlept = true;
+    tab.loading = false;
+    tab.audible = false;
+
+    const activeTab = this.getActiveTab();
+    if (activeTab && activeTab.id === tab.id) {
+      const visual = this.getVisualWorkspaceTabs(tab.workspaceId);
+      const other = visual.find((t) => t.id !== tab.id);
+      if (other) {
+        const ws = this.getActiveWorkspace();
+        ws.activeTabId = other.id;
+      }
+      // If it is the ONLY tab in the workspace, leave it parked with `explicitlySlept = true`
+      // so the UI renders a calm "Sekme uykuda — Uyandır" card instead of immediately reloading it!
+    }
+
+    this.syncActiveView();
+    this.broadcastImmediate();
+  }
+
+  wakeTab(tabId: string): void {
+    const tab = this.tabs.find((t) => t.id === tabId);
+    if (!tab) return;
+    tab.explicitlySlept = false;
+    tab.error = null;
+    this.activateTab(tab.id);
+  }
+
+  sleepInactiveTabs(): number {
+    const protectedTabIds = this.getProtectedVisibleTabIds();
+    let count = 0;
+    for (const tab of this.tabs) {
+      if (
+        isTabEligibleForAutoSleep(tab, {
+          protectedTabIds,
+          hasLiveView: this.viewManager.hasView(tab.id),
+          isMediaProtected: this.viewManager.isTabProtectedFromSleep(tab.id),
+        })
+      ) {
+        this.viewManager.sleepView(tab.id);
+        tab.sleeping = true;
+        tab.loading = false;
+        count++;
+      }
+    }
+    if (count > 0) {
+      this.broadcastImmediate();
+    }
+    return count;
+  }
+
+  toggleMuteTab(tabId: string): void {
+    const tab = this.tabs.find((t) => t.id === tabId);
+    if (!tab) return;
+    tab.muted = !tab.muted;
+    const view = this.viewManager.getView(tab.id);
+    if (view) {
+      view.webContents.setAudioMuted(tab.muted);
+    }
+    this.persist(false);
+    this.broadcastImmediate();
+  }
+
+  // --- Navigation, Zoom & Find ---
+
+  navigate(rawInput: string, tabId?: string): void {
+    const tab = tabId ? this.tabs.find((t) => t.id === tabId) : this.getActiveTab();
+    if (!tab) return;
+
+    const intent = resolveUserNavigation(rawInput, this.settings.searchEngine);
+    if (intent.kind === 'blocked') {
+      this.onToast(intent.reason);
+      return;
+    }
+    if (intent.kind === 'external') {
+      void this.sessionPolicy.openExternalWithPrompt('Adres Çubuğu', intent.url);
+      return;
+    }
+    if (intent.kind === 'newtab') {
+      this.viewManager.destroyView(tab.id);
+      tab.url = '';
+      tab.title = 'Yeni Sekme';
+      tab.favicon = undefined;
+      tab.loading = false;
+      tab.error = null;
+      tab.explicitlySlept = false;
+      this.syncActiveView();
+      this.persist(false);
+      this.broadcastImmediate();
+      return;
+    }
+
+    tab.url = intent.url;
+    tab.sleeping = false;
+    tab.explicitlySlept = false;
+    tab.error = null;
+    tab.lastActiveAt = Date.now();
+    this.viewManager.loadUrlInTab(tab, intent.url);
+    this.syncActiveView();
+    this.persist(false);
+    this.broadcastImmediate();
+  }
+
+  goBack(tabId?: string): void {
+    const tab = tabId ? this.tabs.find((t) => t.id === tabId) : this.getActiveTab();
+    if (!tab) return;
+    const view = this.viewManager.getView(tab.id);
+    if (view && view.webContents.navigationHistory.canGoBack()) {
+      view.webContents.navigationHistory.goBack();
+    }
+  }
+
+  goForward(tabId?: string): void {
+    const tab = tabId ? this.tabs.find((t) => t.id === tabId) : this.getActiveTab();
+    if (!tab) return;
+    const view = this.viewManager.getView(tab.id);
+    if (view && view.webContents.navigationHistory.canGoForward()) {
+      view.webContents.navigationHistory.goForward();
+    }
+  }
+
+  reload(tabId?: string, ignoreCache = false): void {
+    const tab = tabId ? this.tabs.find((t) => t.id === tabId) : this.getActiveTab();
+    if (!tab || !tab.url) return;
+    const hadError = Boolean(tab.error);
+    tab.error = null;
+    tab.explicitlySlept = false;
+    const view = this.viewManager.getView(tab.id);
+    if (view) {
+      if (ignoreCache) {
+        view.webContents.reloadIgnoringCache();
+      } else {
+        view.webContents.reload();
+      }
+    } else if (!hadError) {
+      // Sleeping tab: wake it cleanly so saved back/forward history is preserved
+      this.viewManager.ensureViewForTab(tab, true);
+    } else {
+      this.viewManager.loadUrlInTab(tab, tab.url);
+    }
+    this.syncActiveView();
+    this.broadcastImmediate();
+  }
+
+  printActiveTab(tabId?: string): void {
+    const tab = tabId ? this.tabs.find((t) => t.id === tabId) : this.getActiveTab();
+    if (!tab || !tab.url) return;
+    const view = this.viewManager.getView(tab.id);
+    if (!view) return;
+    view.webContents.print({ silent: false, printBackground: true });
+  }
+
+  stop(tabId?: string): void {
+    const tab = tabId ? this.tabs.find((t) => t.id === tabId) : this.getActiveTab();
+    if (!tab) return;
+    this.viewManager.getView(tab.id)?.webContents.stop();
+  }
+
+  openDevTools(tabId?: string): void {
+    const tab = tabId ? this.tabs.find((t) => t.id === tabId) : this.getActiveTab();
+    if (!tab) return;
+    const view = this.viewManager.getView(tab.id);
+    if (!view) return;
+    if (view.webContents.isDevToolsOpened()) {
+      view.webContents.closeDevTools();
+    } else {
+      view.webContents.openDevTools({ mode: 'detach' });
+    }
+  }
+
+  setZoom(action: 'in' | 'out' | 'reset', tabId?: string): number {
+    const tab = tabId ? this.tabs.find((t) => t.id === tabId) : this.getActiveTab();
+    if (!tab || !tab.url) return 1.0;
+
+    const current = tab.zoomFactor || 1.0;
+    let next = 1.0;
+    if (action === 'in') {
+      next = ZOOM_STEPS.find((z) => z > current + 0.01) ?? ZOOM_STEPS[ZOOM_STEPS.length - 1];
+    } else if (action === 'out') {
+      const lower = [...ZOOM_STEPS].reverse().find((z) => z < current - 0.01);
+      next = lower ?? ZOOM_STEPS[0];
+    } else {
+      next = 1.0;
+    }
+
+    tab.zoomFactor = next;
+    const host = extractHostname(tab.url);
+    if (host) {
+      const nextMap = { ...this.settings.siteZoomFactors };
+      if (Math.abs(next - 1.0) < 0.01) {
+        delete nextMap[host];
+      } else {
+        nextMap[host] = next;
+      }
+      this.settings = { ...this.settings, siteZoomFactors: nextMap };
+      // Apply to any open tab on the same host
+      for (const t of this.tabs) {
+        if (t.url && extractHostname(t.url) === host) {
+          t.zoomFactor = next;
+          this.viewManager.getView(t.id)?.webContents.setZoomFactor(next);
+        }
+      }
+      this.persist(false);
+    } else {
+      this.viewManager.getView(tab.id)?.webContents.setZoomFactor(next);
+    }
+
+    this.broadcastImmediate();
+    return next;
+  }
+
+  findInPage(text: string, forward = true, findNext = false): void {
+    const tab = this.getActiveTab();
+    if (!tab || !tab.url) return;
+    this.viewManager.findInPage(tab.id, text, forward, findNext);
+  }
+
+  stopFindInPage(): void {
+    const tab = this.getActiveTab();
+    if (!tab) return;
+    this.viewManager.stopFindInPage(tab.id);
+  }
+
+  async getSuggestions(query: string, workspaceId?: string): Promise<SuggestionItem[]> {
+    const ws =
+      (workspaceId && this.workspaces.find((w) => w.id === workspaceId)) ||
+      this.getActiveWorkspace();
+    const scope = this.getWorkspaceHistoryScope(ws);
+    const historyMatches = scope ? this.history.query(scope, query, 6) : [];
+    const wsTabs = this.tabs.filter((t) => t.workspaceId === ws.id);
+
+    const remoteQueries = this.settings.searchSuggestionsEnabled
+      ? await fetchRemoteSearchSuggestions(query, this.settings.searchEngine, (url, signal) =>
+          net.fetch(url, { signal })
+        )
+      : [];
+
+    return buildMergedSuggestions({
+      query,
+      workspace: ws,
+      workspaceTabs: wsTabs,
+      activeTabId: ws.activeTabId,
+      bookmarks: this.bookmarks,
+      historyMatches,
+      remoteQueries,
+    });
+  }
+
+  async captureActivePage(): Promise<string | null> {
+    const tab = this.getActiveTab();
+    if (!tab || !tab.url) return null;
+    return this.viewManager.captureTabPage(tab.id);
+  }
+
+  // --- Downloads ---
+
+  openDownload(id: string): void {
+    this.sessionPolicy.openDownload(id);
+  }
+
+  showDownloadInFolder(id: string): void {
+    this.sessionPolicy.showDownloadInFolder(id);
+  }
+
+  cancelDownload(id: string): void {
+    this.sessionPolicy.cancelDownload(id);
+  }
+
+  clearDownloads(): void {
+    this.sessionPolicy.clearFinishedDownloads();
+  }
+
+  // --- Settings, Adblock Allowlist & Metrics ---
+
+  updateSettings(patch: Partial<BrowserSettings>): BrowserSettings {
+    this.settings = sanitizeSettings({
+      ...this.settings,
+      ...patch,
+    });
+    this.persist(true);
+    this.broadcastImmediate();
+    return this.settings;
+  }
+
+  toggleAdblockSite(rawHost: string): boolean {
+    const host = rawHost.trim().toLowerCase();
+    if (!host) return false;
+    const exists = this.settings.adBlockAllowlist.includes(host);
+    const nextList = exists
+      ? this.settings.adBlockAllowlist.filter((h) => h !== host)
+      : [...this.settings.adBlockAllowlist, host];
+
+    this.settings = { ...this.settings, adBlockAllowlist: nextList };
+    this.persist(true);
+    this.broadcastImmediate();
+
+    // Reload active tab if on that host so change takes effect immediately
+    const active = this.getActiveTab();
+    if (active && active.url && extractHostname(active.url) === host) {
+      this.reload(active.id);
+    }
+    return !exists; // true => now paused/allowlisted on this site
+  }
+
+  getMemoryStats(): MemoryStats {
+    const metrics = app.getAppMetrics();
+    // Prefer privateBytes on Windows (avoids double-counting shared Chromium pages)
+    const totalKB = metrics.reduce(
+      (sum, m) => sum + (m.memory?.privateBytes || m.memory?.workingSetSize || 0),
+      0
+    );
+    const awakeTabs = this.viewManager.getAwakeCount();
+    const totalTabs = this.tabs.length;
+    const sleepingTabs = this.tabs.filter((t) => t.url && !this.viewManager.hasView(t.id)).length;
+
+    return {
+      awakeTabs,
+      sleepingTabs,
+      totalTabs,
+      approxMemoryMB: Math.round(totalKB / 1024),
+    };
+  }
+
+  // --- Context Menus ---
+
+  showTabContextMenu(tabId: string): void {
+    const tab = this.tabs.find((t) => t.id === tabId);
+    if (!tab) return;
+    const ws = this.getActiveWorkspace();
+    const others = this.workspaces.filter((w) => w.id !== tab.workspaceId);
+    const wsFolders = this.folders.filter((f) => f.workspaceId === tab.workspaceId);
+    const inSplit = Boolean(ws.splitTabIds && ws.splitTabIds.includes(tab.id));
+
+    showTabContextMenuPopup(tab, others, wsFolders, this.viewManager.hasView(tab.id), inSplit, {
+      toggleSplit: () => {
+        if (inSplit) {
+          this.closeSplitView(tab.id);
+        } else {
+          const active = this.getActiveTab();
+          if (active && active.id !== tab.id) {
+            this.openSplitView(active.id, tab.id);
+          } else {
+            this.openSplitView(tab.id);
+          }
+        }
+      },
+      toggleEssential: () => this.toggleEssentialTab(tab.id),
+      togglePin: () => this.togglePinTab(tab.id),
+      duplicate: () => void this.duplicateTab(tab.id),
+      toggleMute: () => this.toggleMuteTab(tab.id),
+      sleep: () => this.sleepTab(tab.id),
+      wake: () => this.wakeTab(tab.id),
+      setFolder: (folderId) => this.setTabFolder(tab.id, folderId),
+      moveToWorkspace: (wsId) => this.moveTabToWorkspace(tab.id, wsId),
+      close: () => this.closeTab(tab.id),
+    });
+  }
+
+  showWorkspaceContextMenu(workspaceId: string): void {
+    const ws = this.workspaces.find((w) => w.id === workspaceId);
+    if (!ws) return;
+    showWorkspaceContextMenuPopup(ws, this.workspaces.length > 1, {
+      edit: () => this.onShortcut(`edit-workspace:${ws.id}`),
+      sleepWorkspaceTabs: () => {
+        const protectedTabIds = this.getProtectedVisibleTabIds();
+        let count = 0;
+        for (const t of this.tabs) {
+          if (
+            t.workspaceId === ws.id &&
+            isTabEligibleForAutoSleep(t, {
+              protectedTabIds,
+              hasLiveView: this.viewManager.hasView(t.id),
+              isMediaProtected: this.viewManager.isTabProtectedFromSleep(t.id),
+            })
+          ) {
+            this.viewManager.sleepView(t.id);
+            t.sleeping = true;
+            t.loading = false;
+            count++;
+          }
+        }
+        if (count > 0) {
+          this.broadcastImmediate();
+          this.onToast(`${count} sekme uyutuldu.`);
+        }
+      },
+      clearPermissions: () => this.clearWorkspacePermissions(ws.id),
+      clearSession: () => void this.clearWorkspaceSession(ws.id),
+      deleteWorkspace: () => void this.deleteWorkspace(ws.id),
+    });
+  }
+
+  // --- Keyboard Shortcuts ---
+
+  handleKeyboardInput(input: Input, source: 'shell' | 'page'): boolean {
+    return routeKeyboardInput(input, source, {
+      newTab: () => {
+        const active = this.getActiveTab();
+        if (active?.url) {
+          this.onShortcut('open-new-tab-omnibar');
+        } else {
+          this.createTab(this.activeWorkspaceId, '', true);
+          this.onShortcut('focus-address');
+        }
+      },
+      closeActiveTab: () => {
+        const active = this.getActiveTab();
+        if (active) this.closeTab(active.id);
+      },
+      reopenClosedTab: () => void this.reopenClosedTab(),
+      focusAddress: () => this.onShortcut('focus-address'),
+      openCommandPalette: () => this.onShortcut('open-command-palette'),
+      openFind: () => this.onShortcut('open-find'),
+      openHistory: () => this.onShortcut('open-history'),
+      openDownloads: () => this.onShortcut('open-downloads'),
+      openBookmarks: () => this.onShortcut('open-bookmarks'),
+      toggleBookmark: () => void this.toggleBookmark(),
+      newEphemeralWorkspace: () => {
+        this.createEphemeralWorkspace();
+        this.onToast('Geçici gizli alan açıldı (çerez ve geçmiş diske yazılmaz).');
+      },
+      reloadActiveTab: (ignoreCache) => this.reload(undefined, Boolean(ignoreCache)),
+      printPage: () => this.printActiveTab(),
+      toggleSidebar: () =>
+        void this.updateSettings({ sidebarCollapsed: !this.settings.sidebarCollapsed }),
+      switchWorkspaceByIndex: (idx) => {
+        if (this.workspaces[idx]) {
+          this.switchWorkspace(this.workspaces[idx].id);
+        }
+      },
+      cycleTab: (dir) => this.cycleTab(dir),
+      goBack: () => this.goBack(),
+      goForward: () => this.goForward(),
+      zoom: (action) => void this.setZoom(action),
+      toggleDevTools: () => this.openDevTools(),
+    });
+  }
+
+  private cycleTab(dir: 1 | -1): void {
+    const ws = this.getActiveWorkspace();
+    const visual = this.getVisualWorkspaceTabs(ws.id);
+    if (visual.length <= 1) return;
+    const idx = visual.findIndex((t) => t.id === ws.activeTabId);
+    const nextIdx = (idx + dir + visual.length) % visual.length;
+    this.activateTab(visual[nextIdx].id);
+  }
+
+  private startHibernationWatcher(): void {
+    this.hibernationTimer = setInterval(() => {
+      const mins = this.settings.autoSleepMinutes;
+      if (!mins || mins <= 0) return;
+
+      const cutoff = Date.now() - mins * 60_000;
+      const protectedTabIds = this.getProtectedVisibleTabIds();
+      let changed = false;
+
+      for (const tab of this.tabs) {
+        if (
+          tab.lastActiveAt < cutoff &&
+          isTabEligibleForAutoSleep(tab, {
+            protectedTabIds,
+            hasLiveView: this.viewManager.hasView(tab.id),
+            isMediaProtected: this.viewManager.isTabProtectedFromSleep(tab.id),
+          })
+        ) {
+          this.viewManager.sleepView(tab.id);
+          tab.sleeping = true;
+          tab.loading = false;
+          changed = true;
+        }
+      }
+
+      if (changed) {
+        this.scheduleBroadcast();
+      }
+    }, 30_000);
+  }
+
+  flushAndSave(): void {
+    this.storage.saveStateImmediate(this.toPersistedState());
+    this.history.saveImmediate();
+  }
+
+  dispose(): void {
+    if (this.hibernationTimer) {
+      clearInterval(this.hibernationTimer);
+      this.hibernationTimer = null;
+    }
+    if (this.broadcastTimer) {
+      clearTimeout(this.broadcastTimer);
+      this.broadcastTimer = null;
+    }
+    this.storage.saveStateImmediate(this.toPersistedState());
+    this.storage.dispose();
+    this.history.dispose();
+    this.viewManager.destroyAll();
+    for (const ws of this.workspaces) {
+      if (ws.ephemeral) {
+        const ses = session.fromPartition(this.getWorkspacePartition(ws));
+        void ses.clearStorageData().catch(() => {});
+        void ses.clearCache().catch(() => {});
+      }
+    }
+  }
+}

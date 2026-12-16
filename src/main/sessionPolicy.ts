@@ -1,0 +1,395 @@
+import {
+  BaseWindow,
+  dialog,
+  net,
+  session,
+  shell,
+  type DownloadItem,
+  type WebContents,
+} from 'electron';
+import fs from 'node:fs';
+import path from 'node:path';
+import type { BrowserSettings, DownloadItemState } from '../shared/types';
+import { AdblockEngine } from './adblockEngine';
+import { buildChromeUserAgent } from './tabPolicy';
+import { extractHostname, isAllowedExternalScheme } from './urlUtils';
+
+export { buildChromeUserAgent };
+export const CHROME_USER_AGENT = buildChromeUserAgent();
+
+const AUTO_ALLOW_PERMISSIONS = new Set([
+  'fullscreen',
+  'pointerLock',
+  'clipboard-sanitized-write',
+]);
+
+// Rememberable per-(partition, origin, permission) permissions (NEVER includes openExternal!)
+const PROMPTABLE_PERMISSIONS: Record<string, string> = {
+  media: 'Kamera ve/veya Mikrofon',
+  mediaKeySystem: 'DRM Medya Oynatma',
+  geolocation: 'Konum Bilgisi',
+  notifications: 'Masaüstü Bildirimleri',
+  'clipboard-read': 'Panoyu Okuma',
+  midi: 'MIDI Cihazları',
+  midiSysex: 'MIDI SysEx Cihazları',
+};
+
+type PermissionDecision = 'allow' | 'deny';
+
+export class SessionPolicy {
+  private window: BaseWindow;
+  private permissionsPath: string;
+  private getSettings: () => BrowserSettings;
+  private onDownloadsChanged: () => void;
+  private configuredPartitions = new Set<string>();
+  private permissionMemory = new Map<string, PermissionDecision>();
+  private activeMediaWebContents = new Set<number>();
+  private downloads = new Map<string, { state: DownloadItemState; item?: DownloadItem }>();
+  private externalPromptInFlight = false;
+  private adblockEngine: AdblockEngine;
+
+  constructor(
+    window: BaseWindow,
+    dataDir: string,
+    getSettings: () => BrowserSettings,
+    onDownloadsChanged: () => void
+  ) {
+    this.window = window;
+    this.permissionsPath = path.join(dataDir, 'permissions.json');
+    this.getSettings = getSettings;
+    this.onDownloadsChanged = onDownloadsChanged;
+    this.adblockEngine = new AdblockEngine(dataDir);
+    void this.adblockEngine.ensureUpToDate((url) => net.fetch(url));
+    this.loadPermissions();
+  }
+
+  private loadPermissions(): void {
+    try {
+      if (!fs.existsSync(this.permissionsPath)) return;
+      const raw = JSON.parse(fs.readFileSync(this.permissionsPath, 'utf-8'));
+      if (!raw || typeof raw !== 'object') return;
+      for (const [key, val] of Object.entries(raw as Record<string, unknown>)) {
+        if ((val === 'allow' || val === 'deny') && !key.endsWith('|openExternal')) {
+          this.permissionMemory.set(key, val);
+        }
+      }
+    } catch {
+      // ignore corrupted permissions cache
+    }
+  }
+
+  private savePermissions(): void {
+    try {
+      fs.mkdirSync(path.dirname(this.permissionsPath), { recursive: true });
+      const obj: Record<string, PermissionDecision> = {};
+      for (const [k, v] of this.permissionMemory) {
+        if (k.startsWith('persist:') && !k.endsWith('|openExternal')) {
+          obj[k] = v;
+        }
+      }
+      const tmp = `${this.permissionsPath}.tmp`;
+      fs.writeFileSync(tmp, JSON.stringify(obj, null, 2), 'utf-8');
+      fs.renameSync(tmp, this.permissionsPath);
+    } catch {
+      // non-fatal
+    }
+  }
+
+  getCosmeticCssForPage(url: string): string {
+    const settings = this.getSettings();
+    if (!settings.adBlockerEnabled) return '';
+    const host = extractHostname(url);
+    if (!host || settings.adBlockAllowlist.includes(host)) return '';
+    return this.adblockEngine.getCosmeticCss(url, host);
+  }
+
+  hasActiveMediaPermission(webContentsId: number): boolean {
+    return this.activeMediaWebContents.has(webContentsId);
+  }
+
+  clearWebContentsTracking(webContentsId: number): void {
+    this.activeMediaWebContents.delete(webContentsId);
+  }
+
+  clearPartitionPermissions(partition: string): void {
+    const prefix = `${partition}|`;
+    let changed = false;
+    for (const key of Array.from(this.permissionMemory.keys())) {
+      if (key.startsWith(prefix)) {
+        this.permissionMemory.delete(key);
+        changed = true;
+      }
+    }
+    if (changed) {
+      this.savePermissions();
+    }
+  }
+
+  getDownloads(): DownloadItemState[] {
+    return Array.from(this.downloads.values())
+      .map((d) => ({ ...d.state }))
+      .sort((a, b) => b.startedAt - a.startedAt)
+      .slice(0, 30);
+  }
+
+  openDownload(downloadId: string): void {
+    const entry = this.downloads.get(downloadId);
+    if (entry?.state.savePath && entry.state.state === 'completed') {
+      void shell.openPath(entry.state.savePath);
+    }
+  }
+
+  showDownloadInFolder(downloadId: string): void {
+    const entry = this.downloads.get(downloadId);
+    if (entry?.state.savePath) {
+      shell.showItemInFolder(entry.state.savePath);
+    }
+  }
+
+  cancelDownload(downloadId: string): void {
+    const entry = this.downloads.get(downloadId);
+    if (entry?.item && entry.state.state === 'progressing') {
+      try {
+        entry.item.cancel();
+      } catch {
+        // ignore
+      }
+    }
+  }
+
+  clearFinishedDownloads(): void {
+    for (const [id, entry] of this.downloads) {
+      if (entry.state.state !== 'progressing') {
+        this.downloads.delete(id);
+      }
+    }
+    this.onDownloadsChanged();
+  }
+
+  ensurePartitionConfigured(partition: string): void {
+    if (this.configuredPartitions.has(partition)) return;
+    this.configuredPartitions.add(partition);
+
+    const ses = session.fromPartition(partition);
+    ses.setUserAgent(CHROME_USER_AGENT);
+
+    // 1. EasyList + EasyPrivacy Network Ad & Tracker Blocker (with fallback domain list)
+    ses.webRequest.onBeforeRequest({ urls: ['http://*/*', 'https://*/*'] }, (details, callback) => {
+      const settings = this.getSettings();
+      if (!settings.adBlockerEnabled || details.resourceType === 'mainFrame') {
+        callback({ cancel: false });
+        return;
+      }
+
+      const pageUrl =
+        details.webContents && !details.webContents.isDestroyed()
+          ? details.webContents.getURL()
+          : '';
+      const pageHost =
+        (pageUrl ? extractHostname(pageUrl) : null) ||
+        (details.referrer ? extractHostname(details.referrer) : null);
+
+      if (pageHost && settings.adBlockAllowlist.includes(pageHost)) {
+        callback({ cancel: false });
+        return;
+      }
+
+      const blocked = this.adblockEngine.shouldBlock({
+        url: details.url,
+        sourceUrl: pageUrl || details.referrer,
+        resourceType: details.resourceType,
+      });
+      callback({ cancel: blocked });
+    });
+
+    // 2. Deny-by-default Permission Check Handler (synchronous)
+    ses.setPermissionCheckHandler((_wc, permission, requestingOrigin) => {
+      if (AUTO_ALLOW_PERMISSIONS.has(permission)) return true;
+      if (permission === 'openExternal') return false;
+      const origin = this.normalizeOrigin(requestingOrigin);
+      if (!origin) return false;
+      const key = `${partition}|${origin}|${permission}`;
+      return this.permissionMemory.get(key) === 'allow';
+    });
+
+    // 3. Deny-by-default Permission Request Handler
+    ses.setPermissionRequestHandler((wc, permission, callback, details) => {
+      if (AUTO_ALLOW_PERMISSIONS.has(permission)) {
+        callback(true);
+        return;
+      }
+
+      const rawOrigin = details.requestingUrl || (!wc.isDestroyed() ? wc.getURL() : '');
+      const origin = this.normalizeOrigin(rawOrigin);
+
+      // Special strict handling for external protocol launches:
+      // NEVER remembered permanently, blocks dangerous OS schemes, always shows exact target URL!
+      if (permission === 'openExternal') {
+        const extUrl = (details as { externalURL?: string }).externalURL || '';
+        void this.promptForExternalUrl(origin || 'Bilinmeyen site', extUrl).then((allowed) => {
+          callback(allowed);
+        });
+        return;
+      }
+
+      const label = PROMPTABLE_PERMISSIONS[permission];
+      if (!label || !origin) {
+        callback(false);
+        return;
+      }
+
+      const key = `${partition}|${origin}|${permission}`;
+      const remembered = this.permissionMemory.get(key);
+      if (remembered) {
+        const allowed = remembered === 'allow';
+        if (allowed && permission === 'media' && !wc.isDestroyed()) {
+          this.activeMediaWebContents.add(wc.id);
+        }
+        callback(allowed);
+        return;
+      }
+
+      void this.promptForPermission(wc, partition, origin, permission, label).then((allowed) => {
+        callback(allowed);
+      });
+    });
+
+    // 4. Download Manager (`will-download`)
+    ses.on('will-download', (_event, item) => {
+      const id = `dl-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 6)}`;
+      const dlState: DownloadItemState = {
+        id,
+        filename: item.getFilename(),
+        url: item.getURL(),
+        savePath: item.getSavePath(),
+        receivedBytes: item.getReceivedBytes(),
+        totalBytes: item.getTotalBytes(),
+        state: 'progressing',
+        startedAt: Date.now(),
+      };
+
+      this.downloads.set(id, { state: dlState, item });
+      this.onDownloadsChanged();
+
+      let lastNotify = 0;
+      item.on('updated', (_e, state) => {
+        dlState.savePath = item.getSavePath() || dlState.savePath;
+        dlState.receivedBytes = item.getReceivedBytes();
+        dlState.totalBytes = item.getTotalBytes();
+        dlState.state = state === 'interrupted' ? 'interrupted' : 'progressing';
+        const now = Date.now();
+        if (now - lastNotify > 200) {
+          lastNotify = now;
+          this.onDownloadsChanged();
+        }
+      });
+
+      item.once('done', (_e, state) => {
+        dlState.savePath = item.getSavePath() || dlState.savePath;
+        dlState.receivedBytes = item.getReceivedBytes();
+        dlState.totalBytes = item.getTotalBytes();
+        dlState.state =
+          state === 'completed'
+            ? 'completed'
+            : state === 'cancelled'
+              ? 'cancelled'
+              : 'interrupted';
+        const entry = this.downloads.get(id);
+        if (entry) {
+          entry.item = undefined;
+        }
+        this.onDownloadsChanged();
+      });
+    });
+  }
+
+  private normalizeOrigin(rawUrl: string): string | null {
+    try {
+      const parsed = new URL(rawUrl);
+      if (parsed.protocol === 'http:' || parsed.protocol === 'https:') {
+        return parsed.origin;
+      }
+      return null;
+    } catch {
+      return null;
+    }
+  }
+
+  async openExternalWithPrompt(origin: string, externalUrl: string): Promise<boolean> {
+    const allowed = await this.promptForExternalUrl(origin, externalUrl);
+    if (!allowed) return false;
+    try {
+      await shell.openExternal(externalUrl);
+      return true;
+    } catch {
+      return false;
+    }
+  }
+
+  private async promptForExternalUrl(origin: string, externalUrl: string): Promise<boolean> {
+    if (!externalUrl || this.externalPromptInFlight) return false;
+    if (!isAllowedExternalScheme(externalUrl)) {
+      return false;
+    }
+    let scheme = '';
+    try {
+      scheme = new URL(externalUrl).protocol.toLowerCase();
+    } catch {
+      return false;
+    }
+    const displayUrl = externalUrl.length > 180 ? `${externalUrl.slice(0, 180)}…` : externalUrl;
+    this.externalPromptInFlight = true;
+    try {
+      const res = await dialog.showMessageBox(this.window, {
+        type: 'warning',
+        title: 'Harici Uygulama Açma İsteği',
+        message: `${origin} harici bir uygulama açmak istiyor (${scheme})`,
+        detail: `Hedef adres:\n${displayUrl}\n\nGüvenlik nedeniyle bu izin kalıcı olarak hatırlanmaz.`,
+        buttons: ['Aç', 'İptal'],
+        defaultId: 1,
+        cancelId: 1,
+        noLink: true,
+      });
+      return res.response === 0;
+    } catch {
+      return false;
+    } finally {
+      this.externalPromptInFlight = false;
+    }
+  }
+
+  private async promptForPermission(
+    wc: WebContents,
+    partition: string,
+    origin: string,
+    permission: string,
+    label: string
+  ): Promise<boolean> {
+    try {
+      const res = await dialog.showMessageBox(this.window, {
+        type: 'question',
+        title: 'Site İzni İsteği',
+        message: `${origin} şu izni istiyor: ${label}`,
+        detail: 'Bu karar yalnızca aktif workspace konteyneri için hatırlanır.',
+        buttons: ['İzin Ver', 'Reddet'],
+        defaultId: 1,
+        cancelId: 1,
+        noLink: true,
+      });
+
+      const allowed = res.response === 0;
+      const key = `${partition}|${origin}|${permission}`;
+      this.permissionMemory.set(key, allowed ? 'allow' : 'deny');
+      if (partition.startsWith('persist:')) {
+        this.savePermissions();
+      }
+
+      if (allowed && permission === 'media' && !wc.isDestroyed()) {
+        this.activeMediaWebContents.add(wc.id);
+      }
+      return allowed;
+    } catch {
+      return false;
+    }
+  }
+}

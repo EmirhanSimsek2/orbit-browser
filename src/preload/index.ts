@@ -1,0 +1,156 @@
+import { contextBridge, ipcRenderer } from 'electron';
+import type {
+  AuthPromptRequest,
+  BrowserSettings,
+  BrowserState,
+  CreateWorkspaceInput,
+  FindResultState,
+  OrbitAPI,
+  UpdateWorkspaceInput,
+  ViewportBounds,
+  WorkspaceAppearance,
+} from '../shared/types';
+import { IPC } from '../shared/ipc';
+
+const api: OrbitAPI = {
+  getState: () => ipcRenderer.invoke(IPC.GET_STATE),
+  onStateChanged: (cb) => {
+    const listener = (_e: Electron.IpcRendererEvent, state: BrowserState) => cb(state);
+    ipcRenderer.on(IPC.STATE_CHANGED, listener);
+    return () => ipcRenderer.removeListener(IPC.STATE_CHANGED, listener);
+  },
+  onShortcutAction: (cb) => {
+    const listener = (_e: Electron.IpcRendererEvent, action: string) => cb(action);
+    ipcRenderer.on(IPC.SHORTCUT_ACTION, listener);
+    return () => ipcRenderer.removeListener(IPC.SHORTCUT_ACTION, listener);
+  },
+  onToast: (cb) => {
+    const listener = (_e: Electron.IpcRendererEvent, message: string) => cb(message);
+    ipcRenderer.on(IPC.TOAST_EVENT, listener);
+    return () => ipcRenderer.removeListener(IPC.TOAST_EVENT, listener);
+  },
+  onFindResult: (cb) => {
+    const listener = (_e: Electron.IpcRendererEvent, result: FindResultState) => cb(result);
+    ipcRenderer.on(IPC.FIND_RESULT, listener);
+    return () => ipcRenderer.removeListener(IPC.FIND_RESULT, listener);
+  },
+  onFullscreenChanged: (cb) => {
+    const listener = (_e: Electron.IpcRendererEvent, fs: boolean) => cb(fs);
+    ipcRenderer.on(IPC.FULLSCREEN_CHANGED, listener);
+    return () => ipcRenderer.removeListener(IPC.FULLSCREEN_CHANGED, listener);
+  },
+  onAuthRequired: (cb) => {
+    const listener = (_e: Electron.IpcRendererEvent, req: AuthPromptRequest) => cb(req);
+    ipcRenderer.on(IPC.AUTH_REQUIRED, listener);
+    return () => ipcRenderer.removeListener(IPC.AUTH_REQUIRED, listener);
+  },
+  respondAuth: (requestId, credentials) =>
+    ipcRenderer.invoke(IPC.AUTH_RESPONSE, requestId, credentials),
+
+  setViewportBounds: (bounds: ViewportBounds) =>
+    ipcRenderer.invoke(IPC.SET_VIEWPORT_BOUNDS, bounds),
+  setOverlayOpen: (open: boolean) => ipcRenderer.invoke(IPC.SET_OVERLAY_OPEN, open),
+  windowAction: (action) => ipcRenderer.invoke(IPC.WINDOW_ACTION, action),
+  isWindowMaximized: () => ipcRenderer.invoke(IPC.IS_WINDOW_MAXIMIZED),
+  onWindowMaximizedChanged: (cb) => {
+    const listener = (_e: Electron.IpcRendererEvent, maximized: boolean) => cb(maximized);
+    ipcRenderer.on(IPC.WINDOW_MAXIMIZED, listener);
+    return () => ipcRenderer.removeListener(IPC.WINDOW_MAXIMIZED, listener);
+  },
+
+  createWorkspace: (input: CreateWorkspaceInput) =>
+    ipcRenderer.invoke(IPC.CREATE_WORKSPACE, input),
+  createEphemeralWorkspace: () => ipcRenderer.invoke(IPC.CREATE_EPHEMERAL_WORKSPACE),
+  updateWorkspace: (input: UpdateWorkspaceInput) =>
+    ipcRenderer.invoke(IPC.UPDATE_WORKSPACE, input),
+  deleteWorkspace: (workspaceId: string) =>
+    ipcRenderer.invoke(IPC.DELETE_WORKSPACE, workspaceId),
+  switchWorkspace: (workspaceId: string) =>
+    ipcRenderer.invoke(IPC.SWITCH_WORKSPACE, workspaceId),
+  reorderWorkspace: (draggedWorkspaceId: string, targetWorkspaceId: string) =>
+    ipcRenderer.invoke(IPC.REORDER_WORKSPACE, draggedWorkspaceId, targetWorkspaceId),
+  clearWorkspaceSession: (workspaceId: string) =>
+    ipcRenderer.invoke(IPC.CLEAR_WORKSPACE_SESSION, workspaceId),
+  clearWorkspacePermissions: (workspaceId: string) =>
+    ipcRenderer.invoke(IPC.CLEAR_WORKSPACE_PERMISSIONS, workspaceId),
+
+  saveThemeTemplate: (name: string, appearance: WorkspaceAppearance) =>
+    ipcRenderer.invoke(IPC.SAVE_THEME_TEMPLATE, name, appearance),
+  deleteThemeTemplate: (templateId: string) =>
+    ipcRenderer.invoke(IPC.DELETE_THEME_TEMPLATE, templateId),
+
+  createTab: (workspaceId, url, activate) =>
+    ipcRenderer.invoke(IPC.CREATE_TAB, workspaceId, url, activate),
+  activateTab: (tabId) => ipcRenderer.invoke(IPC.ACTIVATE_TAB, tabId),
+  closeTab: (tabId) => ipcRenderer.invoke(IPC.CLOSE_TAB, tabId),
+  reopenClosedTab: () => ipcRenderer.invoke(IPC.REOPEN_CLOSED_TAB),
+  togglePinTab: (tabId) => ipcRenderer.invoke(IPC.TOGGLE_PIN_TAB, tabId),
+  toggleEssentialTab: (tabId) => ipcRenderer.invoke(IPC.TOGGLE_ESSENTIAL_TAB, tabId),
+  duplicateTab: (tabId) => ipcRenderer.invoke(IPC.DUPLICATE_TAB, tabId),
+  moveTabToWorkspace: (tabId, targetWorkspaceId) =>
+    ipcRenderer.invoke(IPC.MOVE_TAB_TO_WORKSPACE, tabId, targetWorkspaceId),
+  reorderTab: (draggedTabId, targetTabId) =>
+    ipcRenderer.invoke(IPC.REORDER_TAB, draggedTabId, targetTabId),
+  sleepTab: (tabId) => ipcRenderer.invoke(IPC.SLEEP_TAB, tabId),
+  wakeTab: (tabId) => ipcRenderer.invoke(IPC.WAKE_TAB, tabId),
+  sleepInactiveTabs: () => ipcRenderer.invoke(IPC.SLEEP_INACTIVE_TABS),
+  toggleMuteTab: (tabId) => ipcRenderer.invoke(IPC.TOGGLE_MUTE_TAB, tabId),
+  showTabContextMenu: (tabId) => ipcRenderer.invoke(IPC.SHOW_TAB_CONTEXT_MENU, tabId),
+  showWorkspaceContextMenu: (workspaceId) =>
+    ipcRenderer.invoke(IPC.SHOW_WORKSPACE_CONTEXT_MENU, workspaceId),
+
+  createFolder: (workspaceId, name) => ipcRenderer.invoke(IPC.CREATE_FOLDER, workspaceId, name),
+  updateFolder: (folderId, patch) => ipcRenderer.invoke(IPC.UPDATE_FOLDER, folderId, patch),
+  deleteFolder: (folderId) => ipcRenderer.invoke(IPC.DELETE_FOLDER, folderId),
+  setTabFolder: (tabId, folderId) => ipcRenderer.invoke(IPC.SET_TAB_FOLDER, tabId, folderId),
+
+  openSplitView: (tabIdA, tabIdB) => ipcRenderer.invoke(IPC.OPEN_SPLIT_VIEW, tabIdA, tabIdB),
+  closeSplitView: (keepTabId) => ipcRenderer.invoke(IPC.CLOSE_SPLIT_VIEW, keepTabId),
+  setSplitRatio: (ratio) => ipcRenderer.invoke(IPC.SET_SPLIT_RATIO, ratio),
+  swapSplitPanes: () => ipcRenderer.invoke(IPC.SWAP_SPLIT_PANES),
+
+  getHistory: (query, workspaceId) => ipcRenderer.invoke(IPC.GET_HISTORY, query, workspaceId),
+  getClosedTabs: () => ipcRenderer.invoke(IPC.GET_CLOSED_TABS),
+  clearWorkspaceHistory: (workspaceId) =>
+    ipcRenderer.invoke(IPC.CLEAR_WORKSPACE_HISTORY, workspaceId),
+
+  toggleBookmark: (input) => ipcRenderer.invoke(IPC.TOGGLE_BOOKMARK, input),
+  deleteBookmark: (bookmarkId) => ipcRenderer.invoke(IPC.DELETE_BOOKMARK, bookmarkId),
+  importBookmarks: (source) => ipcRenderer.invoke(IPC.IMPORT_BOOKMARKS, source),
+  getDetectedBookmarkSources: () => ipcRenderer.invoke(IPC.GET_DETECTED_BOOKMARK_SOURCES),
+
+  navigate: (input, tabId) => ipcRenderer.invoke(IPC.NAVIGATE, input, tabId),
+  goBack: (tabId) => ipcRenderer.invoke(IPC.GO_BACK, tabId),
+  goForward: (tabId) => ipcRenderer.invoke(IPC.GO_FORWARD, tabId),
+  reload: (tabId, ignoreCache) => ipcRenderer.invoke(IPC.RELOAD, tabId, ignoreCache),
+  stop: (tabId) => ipcRenderer.invoke(IPC.STOP, tabId),
+  print: (tabId) => ipcRenderer.invoke(IPC.PRINT, tabId),
+  openDevTools: (tabId) => ipcRenderer.invoke(IPC.OPEN_DEVTOOLS, tabId),
+  setZoom: (action, tabId) => ipcRenderer.invoke(IPC.SET_ZOOM, action, tabId),
+  findInPage: (text, forward, findNext) =>
+    ipcRenderer.invoke(IPC.FIND_IN_PAGE, text, forward, findNext),
+  stopFindInPage: () => ipcRenderer.invoke(IPC.STOP_FIND_IN_PAGE),
+  getSuggestions: (query, workspaceId) =>
+    ipcRenderer.invoke(IPC.GET_SUGGESTIONS, query, workspaceId),
+  captureActivePage: () => ipcRenderer.invoke(IPC.CAPTURE_ACTIVE_PAGE),
+
+  openDownload: (id) => ipcRenderer.invoke(IPC.OPEN_DOWNLOAD, id),
+  showDownloadInFolder: (id) => ipcRenderer.invoke(IPC.SHOW_DOWNLOAD_IN_FOLDER, id),
+  cancelDownload: (id) => ipcRenderer.invoke(IPC.CANCEL_DOWNLOAD, id),
+  clearDownloads: () => ipcRenderer.invoke(IPC.CLEAR_DOWNLOADS),
+
+  updateSettings: (patch: Partial<BrowserSettings>) =>
+    ipcRenderer.invoke(IPC.UPDATE_SETTINGS, patch),
+  toggleAdblockSite: (hostname: string) =>
+    ipcRenderer.invoke(IPC.TOGGLE_ADBLOCK_SITE, hostname),
+  getMemoryStats: () => ipcRenderer.invoke(IPC.GET_MEMORY_STATS),
+
+  listSnapshots: () => ipcRenderer.invoke(IPC.LIST_SNAPSHOTS),
+  createSnapshot: (reason) => ipcRenderer.invoke(IPC.CREATE_SNAPSHOT, reason),
+  restoreSnapshot: (filename) => ipcRenderer.invoke(IPC.RESTORE_SNAPSHOT, filename),
+  exportBackupToFile: () => ipcRenderer.invoke(IPC.EXPORT_BACKUP),
+  importBackupFromFile: () => ipcRenderer.invoke(IPC.IMPORT_BACKUP),
+  openBackupFolder: () => ipcRenderer.invoke(IPC.OPEN_BACKUP_FOLDER),
+};
+
+contextBridge.exposeInMainWorld('orbit', api);
