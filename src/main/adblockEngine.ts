@@ -1,6 +1,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { FiltersEngine, Request, type Fetch, type RequestType } from '@ghostery/adblocker';
+import { getDomain } from 'tldts-experimental';
 import { extractHostname } from './urlUtils';
 
 const FALLBACK_AD_BLOCK_DOMAINS = [
@@ -87,15 +88,22 @@ export class AdblockEngine {
   }
 
   private saveCachedSync(engine: FiltersEngine): void {
+    let tmpPath = '';
     try {
       fs.mkdirSync(path.dirname(this.cachePath), { recursive: true });
       const data = engine.serialize();
-      const tmpPath = `${this.cachePath}.${process.pid}.${Date.now()}.tmp`;
+      tmpPath = `${this.cachePath}.${process.pid}.${Date.now()}.tmp`;
       fs.writeFileSync(tmpPath, data);
       fs.renameSync(tmpPath, this.cachePath);
       this.cacheMtimeMs = Date.now();
     } catch {
-      // non-fatal
+      if (tmpPath) {
+        try {
+          fs.unlinkSync(tmpPath);
+        } catch {
+          // ignore cleanup failure
+        }
+      }
     }
   }
 
@@ -178,8 +186,8 @@ export class AdblockEngine {
   }
 }
 
-function extractDomainLabel(hostname: string): string {
-  const parts = hostname.split('.').filter(Boolean);
-  if (parts.length <= 2) return hostname;
-  return parts.slice(-2).join('.');
+export function extractDomainLabel(hostname: string): string {
+  const clean = hostname.trim().toLowerCase();
+  if (!clean) return '';
+  return getDomain(clean) || clean;
 }

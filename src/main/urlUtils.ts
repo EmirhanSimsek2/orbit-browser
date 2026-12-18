@@ -81,6 +81,98 @@ export function extractHostname(urlStr: string): string | null {
   }
 }
 
+const NON_TLD_FILE_EXTENSIONS = new Set([
+  'js', 'mjs', 'cjs', 'ts', 'mts', 'cts', 'jsx', 'tsx',
+  'json', 'html', 'htm', 'css', 'scss', 'sass', 'less',
+  'txt', 'pdf', 'png', 'jpg', 'jpeg', 'gif', 'webp', 'svg',
+  'mp3', 'mp4', 'wav', 'avi', 'mkv',
+  'exe', 'msi', 'dll', 'dmg', 'iso', 'tar', 'gz', 'rar', '7z',
+  'yaml', 'yml', 'toml', 'ini', 'cfg', 'conf', 'log',
+  'csv', 'tsv', 'xml', 'sql', 'db', 'sqlite', 'env', 'bak', 'tmp',
+  'cpp', 'hpp', 'vue', 'svelte', 'php', 'rb', 'kt', 'swift',
+  'docx', 'xlsx', 'pptx',
+]);
+
+function isValidIpv4(host: string): boolean {
+  const parts = host.split('.');
+  if (parts.length !== 4) return false;
+  return parts.every((seg) => /^(0|[1-9]\d{0,2})$/.test(seg) && Number(seg) <= 255);
+}
+
+/**
+ * Resolve bare user input (without explicit scheme) into a direct http/https URL if it
+ * genuinely looks like localhost, valid 4-octet IPv4, host:port, or a domain name.
+ * Returns null for numbers like `3.14`, invalid IPs like `999.1.1.1`, times like `12:30`,
+ * and bare common filenames like `node.js` or `index.html`.
+ */
+export function resolveDirectNavigationUrl(raw: string): string | null {
+  const input = raw.trim();
+  if (!input || /\s/.test(input)) return null;
+
+  const match = /^([^/?#:]+)(?::(\d+))?([/?#].*)?$/.exec(input);
+  if (!match) return null;
+
+  const host = match[1];
+  const portStr = match[2];
+  const rest = match[3] || '';
+
+  if (portStr !== undefined) {
+    const port = Number(portStr);
+    if (!Number.isInteger(port) || port < 1 || port > 65535) return null;
+  }
+
+  if (host.toLowerCase() === 'localhost' || isValidIpv4(host)) {
+    try {
+      return new URL(`http://${input}`).toString();
+    } catch {
+      return null;
+    }
+  }
+
+  // Reject pure numeric/dotted inputs that are NOT valid 4-octet IPv4 (e.g. 3.14, 1.2.3, 999.1.1.1)
+  if (/^\d+(?:\.\d+)*$/.test(host)) {
+    return null;
+  }
+
+  // Single-label host: require explicit port and at least one letter (e.g. devbox:8080/status, not 12:30)
+  if (!host.includes('.')) {
+    if (
+      portStr !== undefined &&
+      /^(?=[\p{L}\p{N}-]*\p{L})[\p{L}\p{N}](?:[\p{L}\p{N}-]*[\p{L}\p{N}])?$/u.test(host)
+    ) {
+      try {
+        return new URL(`http://${input}`).toString();
+      } catch {
+        return null;
+      }
+    }
+    return null;
+  }
+
+  const labels = host.split('.');
+  const labelRe = /^[\p{L}\p{N}](?:[\p{L}\p{N}-]*[\p{L}\p{N}])?$/u;
+  if (!labels.every((l) => labelRe.test(l))) {
+    return null;
+  }
+
+  const tld = labels[labels.length - 1].toLowerCase();
+  const isValidTld = /^\p{L}{2,}$/u.test(tld) || /^xn--[a-z0-9]{2,}(?:-[a-z0-9]+)*$/i.test(tld);
+  if (!isValidTld) {
+    return null;
+  }
+
+  // Bare filenames like node.js / index.html / package.json go to search
+  if (portStr === undefined && !rest && NON_TLD_FILE_EXTENSIONS.has(tld)) {
+    return null;
+  }
+
+  try {
+    return new URL(`https://${input}`).toString();
+  } catch {
+    return null;
+  }
+}
+
 /**
  * Normalize user-typed address bar input:
  * - Supports explicit http/https/file (user-typed only) and external mailto:/tel:
@@ -117,34 +209,9 @@ export function resolveUserNavigation(
     }
   }
 
-  // No whitespace: check if it looks like a host/domain (including IDN, host:port, query/hash)
-  if (!/\s/.test(input)) {
-    // localhost or IPv4 with optional port/path/query
-    if (/^(localhost|\d{1,3}(\.\d{1,3}){3})(:\d+)?([/?#].*)?$/i.test(input)) {
-      try {
-        return { kind: 'web', url: new URL(`http://${input}`).toString() };
-      } catch {
-        // fall through to search
-      }
-    }
-
-    // host:port (e.g. myserver:8080/api)
-    if (/^[\p{L}\p{N}-]+:\d+([/?#].*)?$/u.test(input)) {
-      try {
-        return { kind: 'web', url: new URL(`http://${input}`).toString() };
-      } catch {
-        // fall through
-      }
-    }
-
-    // Domain with dot (supports Unicode/Turkish IDN like çiçek.com.tr and query params like site.com?a=1)
-    if (/^[\p{L}\p{N}-]+(\.[\p{L}\p{N}-]+)+(:\d+)?([/?#].*)?$/u.test(input)) {
-      try {
-        return { kind: 'web', url: new URL(`https://${input}`).toString() };
-      } catch {
-        // fall through
-      }
-    }
+  const directUrl = resolveDirectNavigationUrl(input);
+  if (directUrl) {
+    return { kind: 'web', url: directUrl };
   }
 
   return { kind: 'web', url: buildSearchUrl(input, searchEngine) };

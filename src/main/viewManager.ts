@@ -1,5 +1,7 @@
 import {
   BaseWindow,
+  nativeImage,
+  session,
   WebContentsView,
   type Input,
   type NavigationEntry,
@@ -14,27 +16,31 @@ import type {
 import { SessionPolicy } from './sessionPolicy';
 import { showWebPageContextMenu } from './menuFactory';
 import { extractHostname, isAllowedExternalScheme, sanitizePageUrl } from './urlUtils';
-import { isTrustedAuthPopupUrl } from './tabPolicy';
+import { formatAuthPopupWindowTitle, isTrustedAuthPopupUrl } from './tabPolicy';
+import { encodeFaviconBufferWithNativeImage, FaviconCache } from './faviconService';
 
 export interface SavedTabHistory {
   entries: NavigationEntry[];
   index: number;
 }
 
+export type TabPersistMode = 'none' | 'normal' | 'lazy' | 'flush-lazy';
+
 export interface ViewManagerCallbacks {
   getTab: (tabId: string) => Tab | undefined;
   getTabPartition: (tabId: string) => string;
-  getSiteZoom: (hostname: string) => number;
+  getSiteZoom: (hostname: string, tabId: string) => number;
   onKeyboardInput: (input: Input) => boolean;
   onTabFocused: (tabId: string) => void;
   onOpenPageUrlInTab: (sourceTabId: string, url: string, activate: boolean) => void;
-  onTabRuntimeChanged: (tabId: string, persist: boolean) => void;
+  onTabRuntimeChanged: (tabId: string, persist: TabPersistMode) => void;
   onPageVisited: (tabId: string, url: string, title?: string, favicon?: string) => void;
   onPageMetaUpdated: (tabId: string, url: string, patch: { title?: string; favicon?: string }) => void;
   onTabError: (tabId: string, error: TabErrorState | null) => void;
   onFindResult: (result: FindResultState) => void;
   onFullscreenChanged: (fullscreen: boolean) => void;
   onAuthRequired: (req: AuthPromptRequest) => void;
+  onAuthCancelled: (requestId: string) => void;
   onToast: (message: string) => void;
 }
 
@@ -45,6 +51,7 @@ export class ViewManager {
 
   private views = new Map<string, WebContentsView>();
   private savedHistories = new Map<string, SavedTabHistory>();
+  private faviconCache = new FaviconCache();
   private attachedViewIds = new Set<string>();
   private viewportBounds: ViewportBounds = { x: 266, y: 32, width: 1000, height: 780 };
   private activeSplit: { leftId: string; rightId: string; ratio: number } | null = null;
@@ -77,6 +84,10 @@ export class ViewManager {
 
   hasView(tabId: string): boolean {
     return this.views.has(tabId);
+  }
+
+  clearPartitionFaviconCache(partition: string): void {
+    this.faviconCache.clearPartition(partition);
   }
 
   isHtmlFullscreen(): boolean {
@@ -335,6 +346,7 @@ export class ViewManager {
     for (const [reqId, entry] of Array.from(this.pendingAuth.entries())) {
       if (entry.tabId === tabId) {
         this.pendingAuth.delete(reqId);
+        this.callbacks.onAuthCancelled(reqId);
         try {
           entry.callback();
         } catch {
@@ -376,7 +388,8 @@ export class ViewManager {
   }
 
   destroyAll(): void {
-    for (const [, entry] of this.pendingAuth) {
+    for (const [reqId, entry] of this.pendingAuth) {
+      this.callbacks.onAuthCancelled(reqId);
       try {
         entry.callback();
       } catch {
@@ -477,9 +490,23 @@ export class ViewManager {
       return { action: 'deny' };
     });
 
-    // Harden spawned OAuth popup windows too
-    wc.on('did-create-window', (childWin) => {
+    // Harden spawned OAuth popup windows too (always display real origin in title bar)
+    wc.on('did-create-window', (childWin, details) => {
       childWin.setMenuBarVisibility(false);
+      const syncPopupTitle = (explicitUrl?: string, explicitTitle?: string) => {
+        if (childWin.isDestroyed()) return;
+        const navUrl = explicitUrl || childWin.webContents.getURL() || details.url || '';
+        const title = explicitTitle ?? childWin.webContents.getTitle();
+        childWin.setTitle(formatAuthPopupWindowTitle(navUrl, title));
+      };
+      syncPopupTitle(details.url, '');
+      childWin.on('page-title-updated', (event, title) => {
+        event.preventDefault();
+        syncPopupTitle(undefined, title);
+      });
+      childWin.webContents.on('did-navigate', (_e, navUrl) => syncPopupTitle(navUrl));
+      childWin.webContents.on('did-navigate-in-page', (_e, navUrl) => syncPopupTitle(navUrl));
+      childWin.webContents.on('did-redirect-navigation', (_e, navUrl) => syncPopupTitle(navUrl));
       childWin.webContents.setWindowOpenHandler(({ url }) => {
         if (isAllowedExternalScheme(url)) {
           const origin =
@@ -524,7 +551,7 @@ export class ViewManager {
       }
     });
 
-    const syncNavFlags = (persist: boolean) => {
+    const syncNavFlags = (persist: TabPersistMode) => {
       const current = this.callbacks.getTab(tab.id);
       if (!current || wc.isDestroyed()) return;
       current.canGoBack = wc.navigationHistory.canGoBack();
@@ -534,7 +561,7 @@ export class ViewManager {
         current.url = wcUrl;
         const host = extractHostname(wcUrl);
         if (host) {
-          const z = this.callbacks.getSiteZoom(host);
+          const z = this.callbacks.getSiteZoom(host, tab.id);
           current.zoomFactor = z;
           if (Math.abs(wc.getZoomFactor() - z) >= 0.01) {
             wc.setZoomFactor(z);
@@ -548,14 +575,14 @@ export class ViewManager {
       const current = this.callbacks.getTab(tab.id);
       if (!current) return;
       current.loading = true;
-      this.callbacks.onTabRuntimeChanged(tab.id, false);
+      this.callbacks.onTabRuntimeChanged(tab.id, 'none');
     });
 
     wc.on('did-stop-loading', () => {
       const current = this.callbacks.getTab(tab.id);
       if (!current) return;
       current.loading = false;
-      syncNavFlags(false);
+      syncNavFlags('flush-lazy');
     });
 
     // Inject cosmetic adblock CSS on DOM ready
@@ -578,34 +605,50 @@ export class ViewManager {
         if (current.url) {
           this.callbacks.onPageMetaUpdated(tab.id, current.url, { title: next });
         }
-        this.callbacks.onTabRuntimeChanged(tab.id, true);
+        this.callbacks.onTabRuntimeChanged(tab.id, 'lazy');
       }
     });
 
     wc.on('page-favicon-updated', (_e, favicons) => {
       const current = this.callbacks.getTab(tab.id);
       if (!current || !favicons.length) return;
-      const nextFav = favicons[0];
-      // Skip giant data: URLs to keep state lean
-      if (nextFav.startsWith('data:') && nextFav.length > 8192) return;
-      if (current.favicon !== nextFav) {
-        current.favicon = nextFav;
-        if (current.url) {
-          this.callbacks.onPageMetaUpdated(tab.id, current.url, { favicon: nextFav });
-        }
-        this.callbacks.onTabRuntimeChanged(tab.id, true);
-      }
+      const expectedHost = current.url ? extractHostname(current.url) : null;
+      const tabPartition = this.callbacks.getTabPartition(tab.id);
+      const tabSes = session.fromPartition(tabPartition);
+      void this.faviconCache
+        .resolveFavicon(
+          tabPartition,
+          favicons,
+          (url, signal) => tabSes.fetch(url, { signal, credentials: 'same-origin' }),
+          (buf) => encodeFaviconBufferWithNativeImage(buf, (b) => nativeImage.createFromBuffer(b))
+        )
+        .then((dataUrl) => {
+          const latest = this.callbacks.getTab(tab.id);
+          if (!latest || !dataUrl) return;
+          if (expectedHost) {
+            const latestHost = latest.url ? extractHostname(latest.url) : null;
+            if (latestHost !== expectedHost) return;
+          }
+          if (latest.favicon !== dataUrl) {
+            latest.favicon = dataUrl;
+            if (latest.url) {
+              this.callbacks.onPageMetaUpdated(tab.id, latest.url, { favicon: dataUrl });
+            }
+            this.callbacks.onTabRuntimeChanged(tab.id, 'none');
+          }
+        });
     });
 
     wc.on('did-navigate', (_e, url) => {
       const current = this.callbacks.getTab(tab.id);
       if (!current) return;
+      this.sessionPolicy.clearWebContentsTracking(wc.id);
       current.url = url;
       this.callbacks.onPageVisited(tab.id, url, current.title, current.favicon);
       if (current.error) {
         this.callbacks.onTabError(tab.id, null);
       }
-      syncNavFlags(true);
+      syncNavFlags('normal');
     });
 
     wc.on('did-navigate-in-page', (_e, url) => {
@@ -613,21 +656,21 @@ export class ViewManager {
       if (!current) return;
       current.url = url;
       this.callbacks.onPageVisited(tab.id, url, current.title, current.favicon);
-      syncNavFlags(true);
+      syncNavFlags('normal');
     });
 
     wc.on('media-started-playing', () => {
       const current = this.callbacks.getTab(tab.id);
       if (!current) return;
       current.audible = true;
-      this.callbacks.onTabRuntimeChanged(tab.id, false);
+      this.callbacks.onTabRuntimeChanged(tab.id, 'none');
     });
 
     wc.on('media-paused', () => {
       const current = this.callbacks.getTab(tab.id);
       if (!current) return;
       current.audible = false;
-      this.callbacks.onTabRuntimeChanged(tab.id, false);
+      this.callbacks.onTabRuntimeChanged(tab.id, 'none');
     });
 
     // HTML5 Fullscreen video support (YouTube, Vimeo, etc.)

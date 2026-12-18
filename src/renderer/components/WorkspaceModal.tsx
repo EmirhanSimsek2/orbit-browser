@@ -60,7 +60,7 @@ interface WorkspaceModalProps {
     ephemeral?: boolean;
     appearance: WorkspaceAppearance;
   }) => Promise<void>;
-  onDelete?: (id: string) => Promise<void>;
+  onDelete?: (id: string) => Promise<boolean>;
   onClearSession?: (id: string) => Promise<void>;
   onClearPermissions?: (id: string) => Promise<void>;
   onSaveTemplate: (name: string, appearance: WorkspaceAppearance) => Promise<void>;
@@ -1019,12 +1019,11 @@ export const WorkspaceModal: React.FC<WorkspaceModalProps> = ({
                 type="button"
                 className="btn danger sm"
                 onClick={async () => {
-                  if (!window.confirm(`"${workspace.name}" workspace silinsin mi? (Öncesi otomatik yedeklenir)`)) {
-                    return;
+                  const deleted = await onDelete(workspace.id);
+                  if (deleted) {
+                    setDirty(false);
+                    onClose();
                   }
-                  await onDelete(workspace.id);
-                  setDirty(false);
-                  onClose();
                 }}
               >
                 <Trash2 size={13} /> Workspace'i Sil

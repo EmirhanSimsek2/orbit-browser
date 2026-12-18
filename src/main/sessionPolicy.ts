@@ -5,13 +5,18 @@ import {
   session,
   shell,
   type DownloadItem,
-  type WebContents,
 } from 'electron';
 import fs from 'node:fs';
 import path from 'node:path';
 import type { BrowserSettings, DownloadItemState } from '../shared/types';
 import { AdblockEngine } from './adblockEngine';
-import { buildChromeUserAgent } from './tabPolicy';
+import { writeFileAtomicSync } from './storage';
+import {
+  buildChromeUserAgent,
+  getMediaPermissionLabel,
+  migratePermissionEntries,
+  resolveMediaPermissionKeys,
+} from './tabPolicy';
 import { extractHostname, isAllowedExternalScheme } from './urlUtils';
 
 export { buildChromeUserAgent };
@@ -67,11 +72,13 @@ export class SessionPolicy {
     try {
       if (!fs.existsSync(this.permissionsPath)) return;
       const raw = JSON.parse(fs.readFileSync(this.permissionsPath, 'utf-8'));
-      if (!raw || typeof raw !== 'object') return;
-      for (const [key, val] of Object.entries(raw as Record<string, unknown>)) {
-        if ((val === 'allow' || val === 'deny') && !key.endsWith('|openExternal')) {
-          this.permissionMemory.set(key, val);
-        }
+      if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return;
+      const { entries, migrated } = migratePermissionEntries(raw as Record<string, unknown>);
+      for (const [key, val] of entries) {
+        this.permissionMemory.set(key, val);
+      }
+      if (migrated) {
+        this.savePermissions();
       }
     } catch {
       // ignore corrupted permissions cache
@@ -87,9 +94,7 @@ export class SessionPolicy {
           obj[k] = v;
         }
       }
-      const tmp = `${this.permissionsPath}.tmp`;
-      fs.writeFileSync(tmp, JSON.stringify(obj, null, 2), 'utf-8');
-      fs.renameSync(tmp, this.permissionsPath);
+      writeFileAtomicSync(this.permissionsPath, JSON.stringify(obj, null, 2));
     } catch {
       // non-fatal
     }
@@ -203,11 +208,24 @@ export class SessionPolicy {
     });
 
     // 2. Deny-by-default Permission Check Handler (synchronous)
-    ses.setPermissionCheckHandler((_wc, permission, requestingOrigin) => {
+    ses.setPermissionCheckHandler((_wc, permission, requestingOrigin, details) => {
       if (AUTO_ALLOW_PERMISSIONS.has(permission)) return true;
       if (permission === 'openExternal') return false;
       const origin = this.normalizeOrigin(requestingOrigin);
       if (!origin) return false;
+      if (permission === 'media') {
+        const mt = details?.mediaType;
+        if (mt === 'video') {
+          return this.permissionMemory.get(`${partition}|${origin}|media:video`) === 'allow';
+        }
+        if (mt === 'audio') {
+          return this.permissionMemory.get(`${partition}|${origin}|media:audio`) === 'allow';
+        }
+        return (
+          this.permissionMemory.get(`${partition}|${origin}|media:video`) === 'allow' ||
+          this.permissionMemory.get(`${partition}|${origin}|media:audio`) === 'allow'
+        );
+      }
       const key = `${partition}|${origin}|${permission}`;
       return this.permissionMemory.get(key) === 'allow';
     });
@@ -232,6 +250,41 @@ export class SessionPolicy {
         return;
       }
 
+      if (permission === 'media') {
+        if (!origin) {
+          callback(false);
+          return;
+        }
+        const mediaTypes = (details as { mediaTypes?: Array<'video' | 'audio'> }).mediaTypes;
+        const subkeys = resolveMediaPermissionKeys(mediaTypes);
+        for (const subkey of subkeys) {
+          if (this.permissionMemory.get(`${partition}|${origin}|${subkey}`) === 'deny') {
+            callback(false);
+            return;
+          }
+        }
+        const undecided = subkeys.filter(
+          (subkey) => this.permissionMemory.get(`${partition}|${origin}|${subkey}`) !== 'allow'
+        );
+        if (undecided.length === 0) {
+          if (!wc.isDestroyed()) {
+            this.activeMediaWebContents.add(wc.id);
+          }
+          callback(true);
+          return;
+        }
+        const mediaLabel = getMediaPermissionLabel(undecided);
+        void this.promptForPermissionKeys(partition, origin, undecided, mediaLabel).then(
+          (allowed) => {
+            if (allowed && !wc.isDestroyed()) {
+              this.activeMediaWebContents.add(wc.id);
+            }
+            callback(allowed);
+          }
+        );
+        return;
+      }
+
       const label = PROMPTABLE_PERMISSIONS[permission];
       if (!label || !origin) {
         callback(false);
@@ -241,17 +294,15 @@ export class SessionPolicy {
       const key = `${partition}|${origin}|${permission}`;
       const remembered = this.permissionMemory.get(key);
       if (remembered) {
-        const allowed = remembered === 'allow';
-        if (allowed && permission === 'media' && !wc.isDestroyed()) {
-          this.activeMediaWebContents.add(wc.id);
-        }
-        callback(allowed);
+        callback(remembered === 'allow');
         return;
       }
 
-      void this.promptForPermission(wc, partition, origin, permission, label).then((allowed) => {
-        callback(allowed);
-      });
+      void this.promptForPermissionKeys(partition, origin, [permission], label).then(
+        (allowed) => {
+          callback(allowed);
+        }
+      );
     });
 
     // 4. Download Manager (`will-download`)
@@ -358,11 +409,10 @@ export class SessionPolicy {
     }
   }
 
-  private async promptForPermission(
-    wc: WebContents,
+  private async promptForPermissionKeys(
     partition: string,
     origin: string,
-    permission: string,
+    permissionKeys: string[],
     label: string
   ): Promise<boolean> {
     try {
@@ -378,14 +428,12 @@ export class SessionPolicy {
       });
 
       const allowed = res.response === 0;
-      const key = `${partition}|${origin}|${permission}`;
-      this.permissionMemory.set(key, allowed ? 'allow' : 'deny');
+      const decision: PermissionDecision = allowed ? 'allow' : 'deny';
+      for (const permKey of permissionKeys) {
+        this.permissionMemory.set(`${partition}|${origin}|${permKey}`, decision);
+      }
       if (partition.startsWith('persist:')) {
         this.savePermissions();
-      }
-
-      if (allowed && permission === 'media' && !wc.isDestroyed()) {
-        this.activeMediaWebContents.add(wc.id);
       }
       return allowed;
     } catch {

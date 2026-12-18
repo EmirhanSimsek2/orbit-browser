@@ -1,16 +1,27 @@
 import type { BookmarkItem, SearchEngineId, SuggestionItem, Tab, Workspace } from '../shared/types';
 import type { HistoryEntry } from './historyStore';
+import { resolveDirectNavigationUrl } from './urlUtils';
 
 const SUGGEST_TIMEOUT_MS = 1400;
 
 export type SuggestFetcher = (url: string, signal: AbortSignal) => Promise<{ ok: boolean; json: () => Promise<unknown> }>;
 
+/**
+ * Determine whether live search suggestions may be sent to the remote search engine.
+ * Always disabled inside ephemeral/incognito workspaces.
+ */
+export function shouldFetchRemoteSuggestions(
+  searchSuggestionsEnabled: boolean,
+  isEphemeral?: boolean
+): boolean {
+  return Boolean(searchSuggestionsEnabled) && !Boolean(isEphemeral);
+}
+
 function looksLikeExplicitUrl(raw: string): boolean {
   const s = raw.trim();
   if (!s || /\s/.test(s)) return false;
   if (/^(https?|file|mailto|tel):/i.test(s)) return true;
-  if (/^(localhost|\d{1,3}(\.\d{1,3}){3})(:\d+)?/i.test(s)) return true;
-  return /^[\p{L}\p{N}-]+(\.[\p{L}\p{N}-]+)+(:\d+)?([/?#].*)?$/u.test(s);
+  return resolveDirectNavigationUrl(s) !== null;
 }
 
 function buildSuggestEndpoint(query: string, engine: SearchEngineId): string | null {
@@ -97,16 +108,20 @@ export function buildMergedSuggestions(params: {
   const normUrlKey = (u: string) => u.replace(/\/+$/, '').toLocaleLowerCase('tr');
 
   // 1. Direct URL hint if user typed a domain/URL
-  if (trimmed && looksLikeExplicitUrl(trimmed)) {
-    const directUrl = /^https?:\/\//i.test(trimmed) ? trimmed : `https://${trimmed}`;
-    results.push({
-      id: 'direct-url',
-      kind: 'url',
-      title: trimmed,
-      subtitle: 'Adrese git',
-      url: directUrl,
-    });
-    seenUrls.add(normUrlKey(directUrl));
+  if (trimmed && !/^(file|mailto|tel):/i.test(trimmed)) {
+    const directUrl = /^https?:\/\//i.test(trimmed)
+      ? trimmed
+      : resolveDirectNavigationUrl(trimmed);
+    if (directUrl) {
+      results.push({
+        id: 'direct-url',
+        kind: 'url',
+        title: trimmed,
+        subtitle: 'Adrese git',
+        url: directUrl,
+      });
+      seenUrls.add(normUrlKey(directUrl));
+    }
   }
 
   // 2. Open tabs in current workspace (skip current empty new tab)

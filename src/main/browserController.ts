@@ -27,15 +27,28 @@ import {
   MAX_THEME_TEMPLATES,
   normalizeAppearance,
 } from '../shared/themeModel';
-import { createId, sanitizeSettings, StorageEngine } from './storage';
+import { createId, MAX_BOOKMARKS, sanitizeSettings, StorageEngine } from './storage';
 import { SessionPolicy } from './sessionPolicy';
 import { ViewManager } from './viewManager';
 import { routeKeyboardInput } from './shortcutRouter';
 import { showTabContextMenuPopup, showWorkspaceContextMenuPopup } from './menuFactory';
 import { extractHostname, resolveUserNavigation, sanitizePageUrl } from './urlUtils';
 import { HistoryStore } from './historyStore';
-import { buildMergedSuggestions, fetchRemoteSearchSuggestions } from './suggestions';
-import { isTabEligibleForAutoSleep } from './tabPolicy';
+import {
+  BookmarkHydrationCache,
+  FaviconStore,
+  isSafeInlineRasterDataUrl,
+} from './faviconService';
+import {
+  buildMergedSuggestions,
+  fetchRemoteSearchSuggestions,
+  shouldFetchRemoteSuggestions,
+} from './suggestions';
+import {
+  isTabEligibleForAutoSleep,
+  shouldClearWorkspaceDataOnDelete,
+} from './tabPolicy';
+import { mergeBookmarksWithLimit } from './bookmarksImport';
 
 const ZOOM_STEPS = [0.5, 0.67, 0.75, 0.8, 0.9, 1.0, 1.1, 1.25, 1.5, 1.75, 2.0, 2.5, 3.0];
 
@@ -59,6 +72,7 @@ export class BrowserController {
   private window: BaseWindow;
   private storage: StorageEngine;
   private history: HistoryStore;
+  private faviconStore: FaviconStore;
   private sessionPolicy: SessionPolicy;
   private viewManager: ViewManager;
 
@@ -66,21 +80,27 @@ export class BrowserController {
   private folders: TabFolder[];
   private tabs: Tab[];
   private bookmarks: BookmarkItem[];
+  private bookmarksVersion = 0;
+  private bookmarkHydrationCache = new BookmarkHydrationCache();
   private activeWorkspaceId: string;
   private themeTemplates: SavedThemeTemplate[];
   private settings: BrowserSettings;
   private updatedAt: number;
 
   private closedTabStack: Array<ClosedTabItem & { pinned: boolean }> = [];
+  private ephemeralZoomFactors = new Map<string, Map<string, number>>();
 
   private hibernationTimer: NodeJS.Timeout | null = null;
   private broadcastTimer: NodeJS.Timeout | null = null;
+  private metadataPersistTimer: NodeJS.Timeout | null = null;
+  private static readonly METADATA_PERSIST_MS = 15_000;
   private onStateBroadcast: (state: BrowserState) => void;
   private onShortcut: (action: string) => void;
   private onToast: (message: string) => void;
   private onFindResult: (result: FindResultState) => void;
   private onFullscreenChanged: (fullscreen: boolean) => void;
   private onAuthRequired: (req: AuthPromptRequest) => void;
+  private onAuthCancelled: (requestId: string) => void;
 
   constructor(
     window: BaseWindow,
@@ -93,6 +113,7 @@ export class BrowserController {
       onFindResult: (result: FindResultState) => void;
       onFullscreenChanged: (fullscreen: boolean) => void;
       onAuthRequired: (req: AuthPromptRequest) => void;
+      onAuthCancelled: (requestId: string) => void;
     }
   ) {
     this.window = window;
@@ -103,6 +124,7 @@ export class BrowserController {
     this.onFindResult = hooks.onFindResult;
     this.onFullscreenChanged = hooks.onFullscreenChanged;
     this.onAuthRequired = hooks.onAuthRequired;
+    this.onAuthCancelled = hooks.onAuthCancelled;
 
     this.workspaces = initial.workspaces;
     this.folders = initial.folders;
@@ -128,6 +150,11 @@ export class BrowserController {
     }));
 
     this.history = new HistoryStore(this.storage.dataDir);
+    this.faviconStore = new FaviconStore(this.storage.dataDir);
+    this.seedFaviconStoreFromLegacy(initial);
+    for (const tab of this.tabs) {
+      this.hydrateTabFavicon(tab);
+    }
 
     this.sessionPolicy = new SessionPolicy(
       this.window,
@@ -145,7 +172,14 @@ export class BrowserController {
           this.getActiveWorkspace();
         return this.getWorkspacePartition(ws);
       },
-      getSiteZoom: (host) => this.settings.siteZoomFactors[host] ?? 1.0,
+      getSiteZoom: (host, tabId) => {
+        const tab = this.tabs.find((t) => t.id === tabId);
+        const ws = tab ? this.workspaces.find((w) => w.id === tab.workspaceId) : undefined;
+        if (ws?.ephemeral) {
+          return this.ephemeralZoomFactors.get(ws.id)?.get(host) ?? 1.0;
+        }
+        return this.settings.siteZoomFactors[host] ?? 1.0;
+      },
       onKeyboardInput: (input) => this.handleKeyboardInput(input, 'page'),
       onTabFocused: (tabId) => {
         const ws = this.getActiveWorkspace();
@@ -164,18 +198,31 @@ export class BrowserController {
         this.createTabFromSafeUrl(wsId, url, activate);
       },
       onTabRuntimeChanged: (_tabId, persist) => {
-        if (persist) {
+        if (persist === 'normal') {
           this.persist(false);
+        } else if (persist === 'lazy') {
+          this.scheduleLazyPersist();
+        } else if (persist === 'flush-lazy') {
+          this.flushLazyPersistIfPending();
         }
         this.scheduleBroadcast();
       },
-      onPageVisited: (tabId, url, title, favicon) => {
+      onPageVisited: (tabId, url, title) => {
         const scope = this.getTabHistoryScope(tabId);
-        if (scope) this.history.recordVisit(scope, url, title, favicon);
+        if (scope) this.history.recordVisit(scope, url, title);
       },
       onPageMetaUpdated: (tabId, url, patch) => {
         const scope = this.getTabHistoryScope(tabId);
-        if (scope) this.history.updateMetadata(scope, url, patch);
+        if (!scope) return;
+        if (patch.title) {
+          this.history.updateMetadata(scope, url, { title: patch.title });
+        }
+        if (patch.favicon) {
+          const host = extractHostname(url);
+          if (host) {
+            this.faviconStore.set(scope, host, patch.favicon);
+          }
+        }
       },
       onTabError: (tabId, error) => {
         const tab = this.tabs.find((t) => t.id === tabId);
@@ -190,6 +237,7 @@ export class BrowserController {
         this.scheduleBroadcast();
       },
       onAuthRequired: (req) => this.onAuthRequired(req),
+      onAuthCancelled: (requestId) => this.onAuthCancelled(requestId),
       onToast: (msg) => this.onToast(msg),
     });
 
@@ -199,6 +247,15 @@ export class BrowserController {
   }
 
   getState(): BrowserState {
+    const activeWs = this.getActiveWorkspace();
+    const activeScope = activeWs ? this.getWorkspaceHistoryScope(activeWs) : null;
+    const hydratedBookmarks = this.bookmarkHydrationCache.getHydrated(
+      this.bookmarks,
+      this.bookmarksVersion,
+      activeScope,
+      this.faviconStore
+    );
+
     return {
       version: 2,
       updatedAt: this.updatedAt,
@@ -206,7 +263,7 @@ export class BrowserController {
       workspaces: this.workspaces,
       folders: this.folders,
       tabs: this.tabs,
-      bookmarks: this.bookmarks,
+      bookmarks: hydratedBookmarks,
       themeTemplates: this.themeTemplates,
       settings: this.settings,
       downloads: this.sessionPolicy.getDownloads(),
@@ -235,25 +292,76 @@ export class BrowserController {
           workspaceId: t.workspaceId,
           title: t.title,
           url: t.url,
-          favicon: t.favicon,
           pinned: t.pinned,
           essential: Boolean(t.essential),
           folderId: t.folderId ?? null,
           muted: t.muted,
           lastActiveAt: t.lastActiveAt,
         })),
-      bookmarks: this.bookmarks,
+      bookmarks: this.bookmarks.map((b) => ({
+        id: b.id,
+        workspaceId: b.workspaceId,
+        folder: b.folder,
+        title: b.title,
+        url: b.url,
+        createdAt: b.createdAt,
+      })),
       themeTemplates: this.themeTemplates,
-      closedTabs: this.closedTabStack.slice(-40),
+      closedTabs: this.closedTabStack.slice(-40).map((c) => ({
+        id: c.id,
+        workspaceId: c.workspaceId,
+        title: c.title,
+        url: c.url,
+        pinned: c.pinned,
+        closedAt: c.closedAt,
+      })),
       settings: this.settings,
     };
   }
 
+  private seedFaviconStoreFromLegacy(state: {
+    tabs: PersistedTab[];
+    bookmarks?: BookmarkItem[];
+  }): void {
+    for (const tab of state.tabs) {
+      if (!tab.favicon || !isSafeInlineRasterDataUrl(tab.favicon)) continue;
+      const ws = this.workspaces.find((w) => w.id === tab.workspaceId);
+      const scope = ws ? this.getWorkspaceHistoryScope(ws) : null;
+      const host = tab.url ? extractHostname(tab.url) : null;
+      if (scope && host && !this.faviconStore.get(scope, host)) {
+        this.faviconStore.set(scope, host, tab.favicon);
+      }
+    }
+    for (const bm of state.bookmarks ?? []) {
+      if (!bm.favicon || !isSafeInlineRasterDataUrl(bm.favicon)) continue;
+      const ws = bm.workspaceId ? this.workspaces.find((w) => w.id === bm.workspaceId) : undefined;
+      const scope = ws ? this.getWorkspaceHistoryScope(ws) : 'shared';
+      const host = extractHostname(bm.url);
+      if (scope && host && !this.faviconStore.get(scope, host)) {
+        this.faviconStore.set(scope, host, bm.favicon);
+      }
+    }
+  }
+
+  private hydrateTabFavicon(tab: Tab): void {
+    if (tab.favicon && isSafeInlineRasterDataUrl(tab.favicon)) return;
+    const ws = this.workspaces.find((w) => w.id === tab.workspaceId);
+    const scope = ws ? this.getWorkspaceHistoryScope(ws) : null;
+    const host = tab.url ? extractHostname(tab.url) : null;
+    if (scope && host) {
+      tab.favicon = this.faviconStore.get(scope, host);
+    } else {
+      tab.favicon = undefined;
+    }
+  }
+
   replaceState(next: PersistedBrowserState): void {
     this.viewManager.destroyAll();
+    this.ephemeralZoomFactors.clear();
     this.workspaces = next.workspaces;
     this.folders = next.folders;
     this.bookmarks = next.bookmarks ?? [];
+    this.bookmarksVersion++;
     this.activeWorkspaceId = next.activeWorkspaceId;
     this.themeTemplates = next.themeTemplates;
     this.settings = next.settings;
@@ -263,10 +371,17 @@ export class BrowserController {
     }));
     this.updatedAt = Date.now();
 
+    this.seedFaviconStoreFromLegacy(next);
     const activeWs = this.getActiveWorkspace();
-    this.tabs = next.tabs.map((t) =>
-      hydrateRuntimeTab(t, Boolean(activeWs && t.id === activeWs.activeTabId), this.settings)
-    );
+    this.tabs = next.tabs.map((t) => {
+      const runtime = hydrateRuntimeTab(
+        t,
+        Boolean(activeWs && t.id === activeWs.activeTabId),
+        this.settings
+      );
+      this.hydrateTabFavicon(runtime);
+      return runtime;
+    });
 
     this.storage.saveStateImmediate(this.toPersistedState());
     this.syncActiveView();
@@ -274,6 +389,10 @@ export class BrowserController {
   }
 
   private persist(immediate: boolean): void {
+    if (this.metadataPersistTimer) {
+      clearTimeout(this.metadataPersistTimer);
+      this.metadataPersistTimer = null;
+    }
     this.updatedAt = Date.now();
     const persisted = this.toPersistedState();
     if (immediate) {
@@ -281,6 +400,21 @@ export class BrowserController {
     } else {
       this.storage.scheduleSave(persisted);
     }
+  }
+
+  private scheduleLazyPersist(): void {
+    if (this.metadataPersistTimer) return;
+    this.metadataPersistTimer = setTimeout(() => {
+      this.metadataPersistTimer = null;
+      this.persist(false);
+    }, BrowserController.METADATA_PERSIST_MS);
+  }
+
+  private flushLazyPersistIfPending(): void {
+    if (!this.metadataPersistTimer) return;
+    clearTimeout(this.metadataPersistTimer);
+    this.metadataPersistTimer = null;
+    this.persist(false);
   }
 
   private scheduleBroadcast(): void {
@@ -543,7 +677,7 @@ export class BrowserController {
     return ws;
   }
 
-  deleteWorkspace(workspaceId: string): boolean {
+  deleteWorkspace(workspaceId: string, clearIsolatedData = false): boolean {
     const idx = this.workspaces.findIndex((w) => w.id === workspaceId);
     if (idx === -1) return false;
     const deletedWs = this.workspaces[idx];
@@ -562,11 +696,21 @@ export class BrowserController {
       }
     }
 
-    if (deletedWs.ephemeral) {
+    this.ephemeralZoomFactors.delete(workspaceId);
+
+    if (shouldClearWorkspaceDataOnDelete(deletedWs, deletedPartition, clearIsolatedData)) {
       this.sessionPolicy.clearPartitionPermissions(deletedPartition);
+      this.viewManager.clearPartitionFaviconCache(deletedPartition);
       const ses = session.fromPartition(deletedPartition);
       void ses.clearStorageData().catch(() => {});
       void ses.clearCache().catch(() => {});
+      if (!deletedWs.ephemeral) {
+        const scope = this.getWorkspaceHistoryScope(deletedWs);
+        if (scope && scope !== 'shared') {
+          this.history.clearScope(scope);
+          this.faviconStore.clearScope(scope);
+        }
+      }
     }
 
     this.tabs = this.tabs.filter((t) => t.workspaceId !== workspaceId || t.essential);
@@ -671,9 +815,11 @@ export class BrowserController {
     await ses.clearStorageData();
     await ses.clearCache();
     this.sessionPolicy.clearPartitionPermissions(partition);
+    this.viewManager.clearPartitionFaviconCache(partition);
     const scope = this.getWorkspaceHistoryScope(ws);
     if (scope) {
       this.history.clearScope(scope);
+      this.faviconStore.clearScope(scope);
     }
 
     const activeTab = this.getActiveTab();
@@ -872,7 +1018,10 @@ export class BrowserController {
     const safeUrl = sanitizePageUrl(last.url) || '';
     const tab = this.createTabFromSafeUrl(wsId, safeUrl, true);
     tab.title = last.title;
-    tab.favicon = last.favicon;
+    const targetWs = this.workspaces.find((w) => w.id === wsId);
+    const scope = targetWs ? this.getWorkspaceHistoryScope(targetWs) : null;
+    const host = safeUrl ? extractHostname(safeUrl) : null;
+    tab.favicon = (scope && host ? this.faviconStore.get(scope, host) : undefined) ?? last.favicon;
     tab.pinned = last.pinned;
     this.persist(false);
     this.broadcastImmediate();
@@ -1062,7 +1211,7 @@ export class BrowserController {
     return this.history.query(scope, query, 60).map((h) => ({
       url: h.url,
       title: h.title,
-      favicon: h.favicon,
+      favicon: this.faviconStore.get(scope, extractHostname(h.url)),
       visitCount: h.visitCount,
       lastVisitedAt: h.lastVisitedAt,
     }));
@@ -1071,14 +1220,18 @@ export class BrowserController {
   getClosedTabs(): ClosedTabItem[] {
     return [...this.closedTabStack]
       .reverse()
-      .map((c) => ({
-        id: c.id,
-        workspaceId: c.workspaceId,
-        title: c.title,
-        url: c.url,
-        favicon: c.favicon,
-        closedAt: c.closedAt,
-      }));
+      .map((c) => {
+        const ws = this.workspaces.find((w) => w.id === c.workspaceId);
+        const scope = ws ? this.getWorkspaceHistoryScope(ws) : null;
+        return {
+          id: c.id,
+          workspaceId: c.workspaceId,
+          title: c.title,
+          url: c.url,
+          favicon: (scope ? this.faviconStore.get(scope, extractHostname(c.url)) : undefined) ?? c.favicon,
+          closedAt: c.closedAt,
+        };
+      });
   }
 
   clearWorkspaceHistory(workspaceId?: string): void {
@@ -1088,6 +1241,7 @@ export class BrowserController {
     const scope = this.getWorkspaceHistoryScope(ws);
     if (scope) {
       this.history.clearScope(scope);
+      this.faviconStore.clearScope(scope);
     }
     this.onToast(`"${ws.name}" geçmişi temizlendi.`);
   }
@@ -1119,9 +1273,15 @@ export class BrowserController {
 
     if (existingIdx >= 0) {
       this.bookmarks.splice(existingIdx, 1);
+      this.bookmarksVersion++;
       this.persist(true);
       this.broadcastImmediate();
       this.onToast('Yer iminden kaldırıldı.');
+      return { added: false };
+    }
+
+    if (this.bookmarks.length >= MAX_BOOKMARKS) {
+      this.onToast(`Maksimum yer imi sınırına (${MAX_BOOKMARKS}) ulaşıldı.`);
       return { added: false };
     }
 
@@ -1136,6 +1296,7 @@ export class BrowserController {
       createdAt: Date.now(),
     };
     this.bookmarks.unshift(bookmark);
+    this.bookmarksVersion++;
     this.persist(true);
     this.broadcastImmediate();
     this.onToast('Yer imlerine eklendi.');
@@ -1146,6 +1307,7 @@ export class BrowserController {
     const before = this.bookmarks.length;
     this.bookmarks = this.bookmarks.filter((b) => b.id !== bookmarkId);
     if (this.bookmarks.length !== before) {
+      this.bookmarksVersion++;
       this.persist(true);
       this.broadcastImmediate();
     }
@@ -1154,41 +1316,22 @@ export class BrowserController {
   importBookmarksFromList(
     items: Array<{ title: string; url: string; folder?: string; createdAt?: number }>,
     workspaceId: string | null = null
-  ): { added: number; skipped: number } {
-    const existingKeys = new Set(
-      this.bookmarks.map((b) => b.url.replace(/\/+$/, '').toLowerCase())
+  ): { added: number; skipped: number; limitReached: boolean } {
+    const { nextBookmarks, added, skipped, limitReached } = mergeBookmarksWithLimit(
+      this.bookmarks,
+      items,
+      workspaceId,
+      MAX_BOOKMARKS,
+      () => createId('bm')
     );
-    let added = 0;
-    let skipped = 0;
-
-    for (const item of items) {
-      const safeUrl = sanitizePageUrl(item.url);
-      if (!safeUrl) {
-        skipped++;
-        continue;
-      }
-      const key = safeUrl.replace(/\/+$/, '').toLowerCase();
-      if (existingKeys.has(key)) {
-        skipped++;
-        continue;
-      }
-      existingKeys.add(key);
-      this.bookmarks.push({
-        id: createId('bm'),
-        workspaceId,
-        folder: item.folder?.trim().slice(0, 64) || undefined,
-        title: item.title.trim().slice(0, 200) || safeUrl,
-        url: safeUrl,
-        createdAt: item.createdAt ?? Date.now(),
-      });
-      added++;
-    }
 
     if (added > 0) {
+      this.bookmarks = nextBookmarks;
+      this.bookmarksVersion++;
       this.persist(true);
       this.broadcastImmediate();
     }
-    return { added, skipped };
+    return { added, skipped, limitReached };
   }
 
   resolveAuthRequest(
@@ -1458,7 +1601,31 @@ export class BrowserController {
 
     tab.zoomFactor = next;
     const host = extractHostname(tab.url);
-    if (host) {
+    const ws = this.workspaces.find((w) => w.id === tab.workspaceId);
+    if (ws?.ephemeral) {
+      if (host) {
+        let map = this.ephemeralZoomFactors.get(ws.id);
+        if (!map) {
+          map = new Map<string, number>();
+          this.ephemeralZoomFactors.set(ws.id, map);
+        }
+        if (Math.abs(next - 1.0) < 0.01) {
+          map.delete(host);
+          if (map.size === 0) this.ephemeralZoomFactors.delete(ws.id);
+        } else {
+          map.set(host, next);
+        }
+        // Apply only to open tabs on the same host within this ephemeral workspace (never persisted)
+        for (const t of this.tabs) {
+          if (t.workspaceId === ws.id && t.url && extractHostname(t.url) === host) {
+            t.zoomFactor = next;
+            this.viewManager.getView(t.id)?.webContents.setZoomFactor(next);
+          }
+        }
+      } else {
+        this.viewManager.getView(tab.id)?.webContents.setZoomFactor(next);
+      }
+    } else if (host) {
       const nextMap = { ...this.settings.siteZoomFactors };
       if (Math.abs(next - 1.0) < 0.01) {
         delete nextMap[host];
@@ -1466,9 +1633,10 @@ export class BrowserController {
         nextMap[host] = next;
       }
       this.settings = { ...this.settings, siteZoomFactors: nextMap };
-      // Apply to any open tab on the same host
+      // Apply to open persistent tabs on the same host (never leak into ephemeral workspaces)
       for (const t of this.tabs) {
-        if (t.url && extractHostname(t.url) === host) {
+        const tWs = this.workspaces.find((w) => w.id === t.workspaceId);
+        if (!tWs?.ephemeral && t.url && extractHostname(t.url) === host) {
           t.zoomFactor = next;
           this.viewManager.getView(t.id)?.webContents.setZoomFactor(next);
         }
@@ -1499,10 +1667,24 @@ export class BrowserController {
       (workspaceId && this.workspaces.find((w) => w.id === workspaceId)) ||
       this.getActiveWorkspace();
     const scope = this.getWorkspaceHistoryScope(ws);
-    const historyMatches = scope ? this.history.query(scope, query, 6) : [];
+    const historyMatches = scope
+      ? this.history.query(scope, query, 6).map((h) => ({
+          ...h,
+          favicon: this.faviconStore.get(scope, extractHostname(h.url)),
+        }))
+      : [];
+    const hydratedBookmarks = this.bookmarkHydrationCache.getHydrated(
+      this.bookmarks,
+      this.bookmarksVersion,
+      scope,
+      this.faviconStore
+    );
     const wsTabs = this.tabs.filter((t) => t.workspaceId === ws.id);
 
-    const remoteQueries = this.settings.searchSuggestionsEnabled
+    const remoteQueries = shouldFetchRemoteSuggestions(
+      this.settings.searchSuggestionsEnabled,
+      ws.ephemeral
+    )
       ? await fetchRemoteSearchSuggestions(query, this.settings.searchEngine, (url, signal) =>
           net.fetch(url, { signal })
         )
@@ -1513,7 +1695,7 @@ export class BrowserController {
       workspace: ws,
       workspaceTabs: wsTabs,
       activeTabId: ws.activeTabId,
-      bookmarks: this.bookmarks,
+      bookmarks: hydratedBookmarks,
       historyMatches,
       remoteQueries,
     });
@@ -1629,10 +1811,60 @@ export class BrowserController {
     });
   }
 
+  async confirmAndDeleteWorkspace(workspaceId: string): Promise<boolean> {
+    const ws = this.workspaces.find((w) => w.id === workspaceId);
+    if (!ws) return false;
+    const canDelete =
+      Boolean(ws.ephemeral) || this.workspaces.filter((w) => !w.ephemeral).length > 1;
+    if (!canDelete) return false;
+
+    const isIsolatedPersistent = !ws.ephemeral && ws.isolated;
+    const detail = ws.ephemeral
+      ? 'Bu alandaki açık sekmeler ve geçici oturum verileri RAM\'den kalıcı olarak temizlenir.'
+      : isIsolatedPersistent
+        ? 'Workspace düzeni silinmeden önce snapshot olarak yedeklenir. İşaretliyse bu izole alana ait çerez, oturum, izin ve geçmiş verileri kalıcı olarak temizlenir (ortak oturum etkilenmez).'
+        : 'Workspace düzeni silinmeden önce snapshot olarak yedeklenir. Bu alan ortak oturum kullandığı için ortak çerezler ve geçmiş korunur.';
+
+    const res = await dialog.showMessageBox(this.window, {
+      type: 'warning',
+      title: ws.ephemeral ? 'Gizli Alanı Kapat' : 'Workspace Sil',
+      message: ws.ephemeral
+        ? `"${ws.name}" gizli alanı kapatılsın mı?`
+        : `"${ws.name}" workspace silinsin mi?`,
+      detail,
+      ...(isIsolatedPersistent
+        ? {
+            checkboxLabel: 'Bu alanın oturum, çerez ve geçmiş verilerini de sil',
+            checkboxChecked: true,
+          }
+        : {}),
+      buttons: [ws.ephemeral ? 'Kapat' : 'Sil', 'İptal'],
+      defaultId: 1,
+      cancelId: 1,
+      noLink: true,
+    });
+    if (res.response !== 0) return false;
+
+    const clearIsolatedData = isIsolatedPersistent ? Boolean(res.checkboxChecked) : false;
+    const deleted = this.deleteWorkspace(workspaceId, clearIsolatedData);
+    if (deleted) {
+      this.onToast(
+        ws.ephemeral
+          ? 'Gizli alan kapatıldı.'
+          : clearIsolatedData
+            ? 'Workspace ve oturum verileri silindi (öncesi yedeklendi).'
+            : 'Workspace silindi (öncesi yedeklendi).'
+      );
+    }
+    return deleted;
+  }
+
   showWorkspaceContextMenu(workspaceId: string): void {
     const ws = this.workspaces.find((w) => w.id === workspaceId);
     if (!ws) return;
-    showWorkspaceContextMenuPopup(ws, this.workspaces.length > 1, {
+    const canDelete =
+      Boolean(ws.ephemeral) || this.workspaces.filter((w) => !w.ephemeral).length > 1;
+    showWorkspaceContextMenuPopup(ws, canDelete, {
       edit: () => this.onShortcut(`edit-workspace:${ws.id}`),
       sleepWorkspaceTabs: () => {
         const protectedTabIds = this.getProtectedVisibleTabIds();
@@ -1659,7 +1891,7 @@ export class BrowserController {
       },
       clearPermissions: () => this.clearWorkspacePermissions(ws.id),
       clearSession: () => void this.clearWorkspaceSession(ws.id),
-      deleteWorkspace: () => void this.deleteWorkspace(ws.id),
+      deleteWorkspace: () => void this.confirmAndDeleteWorkspace(ws.id),
     });
   }
 
@@ -1750,8 +1982,13 @@ export class BrowserController {
   }
 
   flushAndSave(): void {
+    if (this.metadataPersistTimer) {
+      clearTimeout(this.metadataPersistTimer);
+      this.metadataPersistTimer = null;
+    }
     this.storage.saveStateImmediate(this.toPersistedState());
     this.history.saveImmediate();
+    this.faviconStore.saveImmediate();
   }
 
   dispose(): void {
@@ -1763,10 +2000,16 @@ export class BrowserController {
       clearTimeout(this.broadcastTimer);
       this.broadcastTimer = null;
     }
+    if (this.metadataPersistTimer) {
+      clearTimeout(this.metadataPersistTimer);
+      this.metadataPersistTimer = null;
+    }
     this.storage.saveStateImmediate(this.toPersistedState());
     this.storage.dispose();
     this.history.dispose();
+    this.faviconStore.dispose();
     this.viewManager.destroyAll();
+    this.ephemeralZoomFactors.clear();
     for (const ws of this.workspaces) {
       if (ws.ephemeral) {
         const ses = session.fromPartition(this.getWorkspacePartition(ws));

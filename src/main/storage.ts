@@ -48,7 +48,7 @@ const MAX_TABS = 5000;
 const MAX_SHORTCUTS = 50;
 const MAX_ADBLOCK_ALLOWLIST = 1000;
 const MAX_SITE_ZOOM_FACTORS = 1000;
-const MAX_BOOKMARKS = 5000;
+export const MAX_BOOKMARKS = 10000;
 const MAX_CLOSED_TABS = 40;
 const VALID_SEARCH_ENGINES = new Set<SearchEngineId>(['google', 'duckduckgo', 'bing', 'perplexity']);
 const DEFAULT_MIGRATION_PALETTES: RitimPaletteId[] = [
@@ -103,11 +103,14 @@ function sanitizeFavicon(raw: unknown): string | undefined {
   if (typeof raw !== 'string') return undefined;
   const trimmed = raw.trim();
   if (!trimmed) return undefined;
-  if (/^https?:\/\//i.test(trimmed) && trimmed.length <= 2048) {
+  if (/^https:\/\//i.test(trimmed) && trimmed.length <= 2048) {
     return trimmed;
   }
-  // Cap inline data URLs so state.json & 30 snapshots never bloat
-  if (/^data:image\/(png|jpeg|webp|x-icon|vnd\.microsoft\.icon|gif|svg\+xml);/i.test(trimmed) && trimmed.length <= 8192) {
+  // Cap inline raster data URLs so state.json & snapshots never bloat or execute SVG
+  if (
+    /^data:image\/(png|jpeg|webp|x-icon|vnd\.microsoft\.icon|gif|bmp);base64,/i.test(trimmed) &&
+    trimmed.length <= 8192
+  ) {
     return trimmed;
   }
   return undefined;
@@ -147,7 +150,10 @@ function sanitizeBookmarks(
   const seenIds = new Set<string>();
   const seenKeys = new Set<string>();
   for (const item of raw) {
-    if (out.length >= MAX_BOOKMARKS) break;
+    if (out.length >= MAX_BOOKMARKS) {
+      console.warn(`[StorageEngine] Bookmarks truncated to ${MAX_BOOKMARKS}`);
+      break;
+    }
     if (!item || typeof item !== 'object') continue;
     const b = item as Partial<BookmarkItem>;
     if (typeof b.url !== 'string') continue;
@@ -617,15 +623,26 @@ function sleepSync(ms: number): void {
   }
 }
 
-function writeFileAtomicSync(destPath: string, content: string): void {
-  const tmpPath = `${destPath}.${process.pid}.${Date.now()}.tmp`;
+export function writeFileAtomicSync(destPath: string, content: string): void {
+  const tmpPath = `${destPath}.${process.pid}.${Date.now()}.${Math.random().toString(36).slice(2, 6)}.tmp`;
   const fd = fs.openSync(tmpPath, 'w');
   try {
     fs.writeSync(fd, content, 0, 'utf-8');
     fs.fsyncSync(fd);
-  } finally {
-    fs.closeSync(fd);
+  } catch (err) {
+    try {
+      fs.closeSync(fd);
+    } catch {
+      // ignore close failure
+    }
+    try {
+      fs.unlinkSync(tmpPath);
+    } catch {
+      // ignore cleanup failure
+    }
+    throw err;
   }
+  fs.closeSync(fd);
 
   // Retry transient Windows EPERM / EBUSY locks (e.g. Windows Defender scanning)
   const maxAttempts = 4;
@@ -975,6 +992,40 @@ export class StorageEngine {
         this.snapshotCache.delete(snap.filename);
       } catch {
         // ignore
+      }
+    }
+
+    // Remove unreadable/corrupt snapshot JSON files while skipping temporarily locked valid files
+    const validFiles = new Set(all.map((s) => s.filename));
+    let dirFiles: string[] = [];
+    try {
+      dirFiles = fs.readdirSync(this.snapshotsDir).filter((f) => f.endsWith('.json'));
+    } catch {
+      return;
+    }
+    for (const filename of dirFiles) {
+      if (validFiles.has(filename)) continue;
+      const fullPath = path.join(this.snapshotsDir, filename);
+      let raw: string;
+      try {
+        raw = fs.readFileSync(fullPath, 'utf-8');
+      } catch {
+        // Skip OS/antivirus lock errors (e.g. EPERM/EBUSY) so valid files are never deleted
+        continue;
+      }
+      let isCorrupt = !raw.trim();
+      if (!isCorrupt) {
+        try {
+          JSON.parse(raw);
+        } catch (err) {
+          if (err instanceof SyntaxError) {
+            isCorrupt = true;
+          }
+        }
+      }
+      if (isCorrupt) {
+        this.quarantineCorruptFile(fullPath);
+        this.snapshotCache.delete(filename);
       }
     }
   }

@@ -8,6 +8,7 @@ export const IPC = {
   FULLSCREEN_CHANGED: 'orbit:fullscreen-changed',
   WINDOW_MAXIMIZED: 'orbit:window-maximized',
   AUTH_REQUIRED: 'orbit:auth-required',
+  AUTH_CANCELLED: 'orbit:auth-cancelled',
   AUTH_RESPONSE: 'orbit:auth-response',
 
   // Layout & Window

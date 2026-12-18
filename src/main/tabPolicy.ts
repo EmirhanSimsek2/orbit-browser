@@ -14,8 +14,18 @@ const KNOWN_AUTH_HOSTS = [
   'cloudflareaccess.com',
 ];
 
-const AUTH_HOST_PREFIXES = ['auth.', 'login.', 'sso.', 'id.', 'accounts.', 'oauth.'];
-const AUTH_PATH_RE = /(^|\/)(oauth2?|authorize|auth|login|signin|sign-in|sso|saml|oidc)(\/|$)/i;
+const LOCAL_AUTH_PATH_RE = /(^|\/)(oauth2?|authorize|auth|sso|saml2?|oidc)(\/|$)/i;
+const STRICT_AUTH_PROTOCOL_PATH_RE = /(^|\/)(oauth2?|saml2?|oidc)(\/|$)/i;
+const PARAM_GATED_AUTH_PATH_RE = /(^|\/)(authorize|sso)(\/|$)/i;
+const SSO_SUBDOMAIN_PATH_RE = /(^|\/)(saml2?|oidc|oauth2?|authorize|sso)(\/|$)/i;
+const OAUTH_QUERY_KEYS = new Set(['client_id', 'redirect_uri', 'response_type', 'samlrequest']);
+
+function hasOAuthQueryParams(parsed: URL): boolean {
+  for (const key of parsed.searchParams.keys()) {
+    if (OAUTH_QUERY_KEYS.has(key.toLowerCase())) return true;
+  }
+  return false;
+}
 
 /**
  * Build a clean Chromium User-Agent from the running Electron/Chrome version
@@ -50,31 +60,139 @@ export function isTabEligibleForAutoSleep(
 }
 
 /**
- * Check if a popup navigation URL looks like a trusted OAuth / SSO / Sign-in popup.
+ * Check if a popup navigation URL looks like a genuine OAuth / SAML / OIDC popup.
  * Requires disposition === 'new-window' and HTTPS (or http://localhost / 127.0.0.1 for local dev).
+ * Generic /login, /auth, /signin pages and loose host prefixes are intentionally opened in tabs.
  */
 export function isTrustedAuthPopupUrl(urlStr: string, disposition: string): boolean {
   if (disposition !== 'new-window') return false;
   try {
     const parsed = new URL(urlStr);
     const host = parsed.hostname.toLowerCase();
+    const isLocal = host === 'localhost' || host === '127.0.0.1';
+
     if (parsed.protocol === 'http:') {
-      if (host !== 'localhost' && host !== '127.0.0.1') return false;
-    } else if (parsed.protocol !== 'https:') {
+      if (!isLocal) return false;
+      return LOCAL_AUTH_PATH_RE.test(parsed.pathname);
+    }
+    if (parsed.protocol !== 'https:') {
       return false;
     }
 
     if (KNOWN_AUTH_HOSTS.some((h) => host === h || host.endsWith(`.${h}`))) {
       return true;
     }
-    if (AUTH_HOST_PREFIXES.some((prefix) => host.startsWith(prefix))) {
+    if (STRICT_AUTH_PROTOCOL_PATH_RE.test(parsed.pathname)) {
       return true;
     }
-    if (AUTH_PATH_RE.test(parsed.pathname)) {
+    if (PARAM_GATED_AUTH_PATH_RE.test(parsed.pathname) && hasOAuthQueryParams(parsed)) {
+      return true;
+    }
+    if (host.startsWith('sso.') && SSO_SUBDOMAIN_PATH_RE.test(parsed.pathname)) {
       return true;
     }
   } catch {
     // ignore invalid URLs
   }
   return false;
+}
+
+/**
+ * Build an unspoofable OAuth popup window title that always displays the real origin first.
+ */
+export function formatAuthPopupWindowTitle(urlStr: string, pageTitle?: string): string {
+  let originLabel = 'Bilinmeyen adres';
+  try {
+    const parsed = new URL(urlStr);
+    if (parsed.protocol === 'https:') {
+      originLabel = `🔒 ${parsed.origin}`;
+    } else if (parsed.protocol === 'http:') {
+      originLabel = `⚠ ${parsed.origin}`;
+    }
+  } catch {
+    // keep fallback
+  }
+  const cleanTitle = (pageTitle || '').replace(/[\r\n\t]+/g, ' ').trim().slice(0, 80);
+  if (cleanTitle && !cleanTitle.startsWith(originLabel)) {
+    return `${originLabel} — ${cleanTitle}`;
+  }
+  return originLabel;
+}
+
+/**
+ * Guard workspace deletion session cleanup so `persist:shared-default` is NEVER cleared.
+ */
+export function shouldClearWorkspaceDataOnDelete(
+  ws: { isolated: boolean; ephemeral?: boolean },
+  partition: string,
+  userRequestedClear: boolean
+): boolean {
+  if (partition === 'persist:shared-default') return false;
+  if (ws.ephemeral) return true;
+  return Boolean(ws.isolated && userRequestedClear);
+}
+
+/**
+ * Migrate legacy `<partition>|<origin>|media` entries in permissions.json to
+ * separate `media:video` and `media:audio` keys without overwriting explicit newer decisions.
+ */
+export function migratePermissionEntries(
+  raw: Record<string, unknown>
+): { entries: Array<[string, 'allow' | 'deny']>; migrated: boolean } {
+  const map = new Map<string, 'allow' | 'deny'>();
+  const legacyMedia: Array<[string, 'allow' | 'deny']> = [];
+
+  for (const [key, val] of Object.entries(raw)) {
+    if (val !== 'allow' && val !== 'deny') continue;
+    if (key.endsWith('|openExternal')) continue;
+    if (key.endsWith('|media')) {
+      legacyMedia.push([key, val]);
+      continue;
+    }
+    map.set(key, val);
+  }
+
+  let migrated = false;
+  for (const [key, val] of legacyMedia) {
+    migrated = true;
+    const prefix = key.slice(0, -'|media'.length);
+    const videoKey = `${prefix}|media:video`;
+    const audioKey = `${prefix}|media:audio`;
+    if (!map.has(videoKey)) {
+      map.set(videoKey, val);
+    }
+    if (!map.has(audioKey)) {
+      map.set(audioKey, val);
+    }
+  }
+
+  return { entries: Array.from(map.entries()), migrated };
+}
+
+export type MediaTypeKind = 'video' | 'audio';
+
+/**
+ * Resolve Electron media permission request `mediaTypes` into separate
+ * camera (`media:video`) and microphone (`media:audio`) permission keys.
+ */
+export function resolveMediaPermissionKeys(
+  mediaTypes?: ReadonlyArray<string>
+): Array<'media:video' | 'media:audio'> {
+  const out: Array<'media:video' | 'media:audio'> = [];
+  if (Array.isArray(mediaTypes)) {
+    if (mediaTypes.includes('video')) out.push('media:video');
+    if (mediaTypes.includes('audio')) out.push('media:audio');
+  }
+  return out.length > 0 ? out : ['media:video', 'media:audio'];
+}
+
+export function getMediaPermissionLabel(
+  keys: ReadonlyArray<'media:video' | 'media:audio'>
+): string {
+  const hasVideo = keys.includes('media:video');
+  const hasAudio = keys.includes('media:audio');
+  if (hasVideo && hasAudio) return 'Kamera ve Mikrofon';
+  if (hasVideo) return 'Kamera';
+  if (hasAudio) return 'Mikrofon';
+  return 'Kamera ve Mikrofon';
 }

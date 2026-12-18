@@ -251,7 +251,9 @@ export function showWorkspaceContextMenuPopup(
     template.push(
       { type: 'separator' },
       {
-        label: 'Workspace\'i Sil (Önce Otomatik Yedeklenir)',
+        label: ws.ephemeral
+          ? 'Gizli Alanı Kapat...'
+          : 'Workspace\'i Sil (Önce Otomatik Yedeklenir)...',
         click: actions.deleteWorkspace,
       }
     );

@@ -279,6 +279,7 @@ export interface OrbitAPI {
   onFindResult: (cb: (result: FindResultState) => void) => () => void;
   onFullscreenChanged: (cb: (fullscreen: boolean) => void) => () => void;
   onAuthRequired: (cb: (req: AuthPromptRequest) => void) => () => void;
+  onAuthCancelled: (cb: (requestId: string) => void) => () => void;
   respondAuth: (
     requestId: string,
     credentials: { username: string; password: string } | null
@@ -350,7 +351,7 @@ export interface OrbitAPI {
   deleteBookmark: (bookmarkId: string) => Promise<void>;
   importBookmarks: (
     source: 'file' | 'chrome' | 'edge' | 'brave'
-  ) => Promise<{ ok: boolean; added: number; skipped: number; error?: string }>;
+  ) => Promise<{ ok: boolean; added: number; skipped: number; limitReached?: boolean; error?: string }>;
   getDetectedBookmarkSources: () => Promise<
     Array<{ id: 'chrome' | 'edge' | 'brave'; label: string }>
   >;

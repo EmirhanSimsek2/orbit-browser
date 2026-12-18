@@ -2,6 +2,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { sanitizePageUrl } from './urlUtils';
+import type { BookmarkItem } from '../shared/types';
 
 export interface ImportedBookmark {
   title: string;
@@ -169,6 +170,56 @@ export function parseBookmarksContent(content: string): ImportedBookmark[] {
     deduped.push(item);
   }
   return deduped;
+}
+
+/**
+ * Merge imported bookmarks into existing list while enforcing maxBookmarks.
+ * Duplicates, invalid URLs, and items exceeding maxBookmarks are counted in `skipped`.
+ */
+export function mergeBookmarksWithLimit(
+  existing: BookmarkItem[],
+  items: ImportedBookmark[],
+  workspaceId: string | null,
+  maxBookmarks: number,
+  createBookmarkId: () => string
+): { nextBookmarks: BookmarkItem[]; added: number; skipped: number; limitReached: boolean } {
+  const nextBookmarks = [...existing];
+  const existingKeys = new Set(
+    existing.map((b) => b.url.replace(/\/+$/, '').toLowerCase())
+  );
+  let added = 0;
+  let skipped = 0;
+  let limitReached = false;
+
+  for (const item of items) {
+    const safeUrl = sanitizePageUrl(item.url);
+    if (!safeUrl) {
+      skipped++;
+      continue;
+    }
+    const key = safeUrl.replace(/\/+$/, '').toLowerCase();
+    if (existingKeys.has(key)) {
+      skipped++;
+      continue;
+    }
+    if (nextBookmarks.length >= maxBookmarks) {
+      skipped++;
+      limitReached = true;
+      continue;
+    }
+    existingKeys.add(key);
+    nextBookmarks.push({
+      id: createBookmarkId(),
+      workspaceId,
+      folder: item.folder?.trim().slice(0, 64) || undefined,
+      title: item.title.trim().slice(0, 200) || safeUrl,
+      url: safeUrl,
+      createdAt: item.createdAt ?? Date.now(),
+    });
+    added++;
+  }
+
+  return { nextBookmarks, added, skipped, limitReached };
 }
 
 /**

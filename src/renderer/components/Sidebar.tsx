@@ -81,6 +81,7 @@ interface SidebarProps {
   onStartResize: (e: React.MouseEvent) => void;
   onMouseEnterSidebar?: () => void;
   onMouseLeaveSidebar?: () => void;
+  onToast?: (msg: string) => void;
 }
 
 function getHost(url?: string): string | null {
@@ -134,6 +135,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
   onStartResize,
   onMouseEnterSidebar,
   onMouseLeaveSidebar,
+  onToast,
 }) => {
   const [urlValue, setUrlValue] = useState(activeTab?.url || '');
   const [drawer, setDrawer] = useState<'none' | 'downloads' | 'history' | 'bookmarks'>('none');
@@ -897,7 +899,18 @@ export const Sidebar: React.FC<SidebarProps> = ({
                 className="micro-btn"
                 title="HTML / JSON dosyasından yer imi içe aktar"
                 aria-label="Yer imlerini içe aktar"
-                onClick={() => void window.orbit.importBookmarks('file')}
+                onClick={async () => {
+                  const res = await window.orbit.importBookmarks('file');
+                  if (res.ok) {
+                    onToast?.(
+                      res.limitReached
+                        ? `${res.added} yer imi içe aktarıldı, ${res.skipped} atlandı (maksimum yer imi sınırına ulaşıldı).`
+                        : `${res.added} yer imi içe aktarıldı (${res.skipped} atlandı).`
+                    );
+                  } else if (res.error) {
+                    onToast?.(`Hata: ${res.error}`);
+                  }
+                }}
               >
                 <Upload size={12} />
               </button>

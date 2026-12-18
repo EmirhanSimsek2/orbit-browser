@@ -44,6 +44,11 @@ const api: OrbitAPI = {
     ipcRenderer.on(IPC.AUTH_REQUIRED, listener);
     return () => ipcRenderer.removeListener(IPC.AUTH_REQUIRED, listener);
   },
+  onAuthCancelled: (cb) => {
+    const listener = (_e: Electron.IpcRendererEvent, requestId: string) => cb(requestId);
+    ipcRenderer.on(IPC.AUTH_CANCELLED, listener);
+    return () => ipcRenderer.removeListener(IPC.AUTH_CANCELLED, listener);
+  },
   respondAuth: (requestId, credentials) =>
     ipcRenderer.invoke(IPC.AUTH_RESPONSE, requestId, credentials),
 

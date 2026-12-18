@@ -96,7 +96,11 @@ export const BackupSettingsModal: React.FC<BackupSettingsModalProps> = ({
   const handleImportBookmarks = async (source: 'file' | 'chrome' | 'edge' | 'brave') => {
     const res = await window.orbit.importBookmarks(source);
     if (res.ok) {
-      onToast(`${res.added} yer imi içe aktarıldı (${res.skipped} atlandı).`);
+      onToast(
+        res.limitReached
+          ? `${res.added} yer imi içe aktarıldı, ${res.skipped} atlandı (maksimum yer imi sınırına ulaşıldı).`
+          : `${res.added} yer imi içe aktarıldı (${res.skipped} atlandı).`
+      );
     } else if (res.error) {
       onToast(`Hata: ${res.error}`);
     }

@@ -5,6 +5,7 @@ import {
   ipcMain,
   Menu,
   powerMonitor,
+  session,
   shell,
   type IpcMainInvokeEvent,
 } from 'electron';
@@ -76,9 +77,34 @@ function handleSecure<Args extends unknown[], Result>(
   });
 }
 
+function hardenDefaultSession(): void {
+  const def = session.defaultSession;
+  def.webRequest.onBeforeSendHeaders({ urls: ['http://*/*', 'https://*/*'] }, (details, callback) => {
+    const requestHeaders = { ...details.requestHeaders };
+    for (const key of Object.keys(requestHeaders)) {
+      const lower = key.toLowerCase();
+      if (lower === 'cookie' || lower === 'referer' || lower === 'origin') {
+        delete requestHeaders[key];
+      }
+    }
+    callback({ requestHeaders });
+  });
+  def.webRequest.onHeadersReceived({ urls: ['http://*/*', 'https://*/*'] }, (details, callback) => {
+    const responseHeaders = details.responseHeaders ? { ...details.responseHeaders } : {};
+    for (const key of Object.keys(responseHeaders)) {
+      if (key.toLowerCase() === 'set-cookie') {
+        delete responseHeaders[key];
+      }
+    }
+    callback({ responseHeaders });
+  });
+  void def.clearStorageData({ storages: ['cookies'] }).catch(() => {});
+}
+
 function createWindow(): void {
   // Remove Electron's default application menu (prevents Ctrl+Shift+R UI reload & Ctrl+= UI zoom bugs)
   Menu.setApplicationMenu(null);
+  hardenDefaultSession();
 
   const dataDir = path.join(app.getPath('userData'), 'orbit-data');
   storage = new StorageEngine(dataDir, (errorMsg) => {
@@ -151,6 +177,11 @@ function createWindow(): void {
     onAuthRequired: (req) => {
       if (mainWindow && !mainWindow.isDestroyed()) {
         mainWindow.webContents.send(IPC.AUTH_REQUIRED, req);
+      }
+    },
+    onAuthCancelled: (requestId) => {
+      if (mainWindow && !mainWindow.isDestroyed()) {
+        mainWindow.webContents.send(IPC.AUTH_CANCELLED, requestId);
       }
     },
   });
@@ -227,7 +258,7 @@ function registerIpc(): void {
     controller?.updateWorkspace(input)
   );
   handleSecure(IPC.DELETE_WORKSPACE, (workspaceId: string) =>
-    controller?.deleteWorkspace(workspaceId)
+    controller?.confirmAndDeleteWorkspace(workspaceId) ?? false
   );
   handleSecure(IPC.SWITCH_WORKSPACE, (workspaceId: string) => {
     controller?.switchWorkspace(workspaceId);
@@ -395,8 +426,8 @@ function registerIpc(): void {
             error: 'Dosyada geçerli yer imi bulunamadı.',
           };
         }
-        const { added, skipped } = controller.importBookmarksFromList(parsed, null);
-        return { ok: true, added, skipped };
+        const { added, skipped, limitReached } = controller.importBookmarksFromList(parsed, null);
+        return { ok: true, added, skipped, limitReached };
       } catch (err) {
         return {
           ok: false,
@@ -556,7 +587,7 @@ if (gotLock) {
     registerIpc();
     createWindow();
 
-    // Flush state reliably on Windows OS shutdown / logoff
+    // Flush state on Linux/macOS OS shutdown (Windows shutdown/logoff is handled via mainWindow 'session-end' and 'close')
     powerMonitor.on('shutdown', () => {
       controller?.flushAndSave();
     });

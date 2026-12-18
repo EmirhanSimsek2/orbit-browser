@@ -8,31 +8,56 @@ import {
   extractHostname,
   isAllowedExternalScheme,
   isSafeExternalProtocol,
+  resolveDirectNavigationUrl,
   resolveUserNavigation,
   sanitizePageUrl,
   sanitizeStoredTabUrl,
 } from '../src/main/urlUtils';
 import {
   createInitialState,
+  MAX_BOOKMARKS,
   sanitizeSettings,
   sanitizeState,
   StorageEngine,
 } from '../src/main/storage';
 import { routeKeyboardInput, type ShortcutHandlers } from '../src/main/shortcutRouter';
 import { contrastRatio, deriveReadableText, normalizeAppearance } from '../src/shared/themeModel';
-import { HistoryStore } from '../src/main/historyStore';
-import { buildMergedSuggestions, fetchRemoteSearchSuggestions } from '../src/main/suggestions';
+import { HistoryStore, MAX_HISTORY_PER_SCOPE } from '../src/main/historyStore';
+import {
+  buildMergedSuggestions,
+  fetchRemoteSearchSuggestions,
+  shouldFetchRemoteSuggestions,
+} from '../src/main/suggestions';
 import {
   buildChromeUserAgent,
+  formatAuthPopupWindowTitle,
+  getMediaPermissionLabel,
   isTabEligibleForAutoSleep,
   isTrustedAuthPopupUrl,
+  migratePermissionEntries,
+  resolveMediaPermissionKeys,
+  shouldClearWorkspaceDataOnDelete,
 } from '../src/main/tabPolicy';
 import {
+  BookmarkHydrationCache,
+  detectRasterMimeFromMagic,
+  encodeFaviconBufferWithNativeImage,
+  extractBestPngFromIco,
+  extractCompactSingleEntryIco,
+  FaviconCache,
+  FaviconStore,
+  isAcceptableFaviconContentType,
+  isSafeInlineRasterDataUrl,
+  MAX_FAVICON_DATA_URL_LEN,
+  readStreamWithByteLimit,
+} from '../src/main/faviconService';
+import {
+  mergeBookmarksWithLimit,
   parseBookmarksContent,
   parseChromiumBookmarksJson,
   parseNetscapeBookmarksHtml,
 } from '../src/main/bookmarksImport';
-import { AdblockEngine } from '../src/main/adblockEngine';
+import { AdblockEngine, extractDomainLabel } from '../src/main/adblockEngine';
 import { FiltersEngine } from '@ghostery/adblocker';
 
 function makeTempDir(): string {
@@ -464,7 +489,7 @@ test('User-Agent & external scheme policy: dynamic Chrome major UA and allowlist
   assert.equal(isAllowedExternalScheme('javascript:alert(1)'), false);
 });
 
-test('Tab hibernation & OAuth popup policy: exempts Essentials and allows generic HTTPS SSO popups', () => {
+test('Tab hibernation & OAuth popup policy: exempts Essentials and enforces strict OAuth/SAML popup policy', () => {
   const protectedTabIds = new Set(['tab-active', 'tab-split-right']);
   assert.equal(
     isTabEligibleForAutoSleep(
@@ -831,6 +856,633 @@ test('AdblockEngine: uses fallback list offline, never blocks mainFrame, and app
     );
     const css = engine.getCosmeticCss('https://example.com/news', 'example.com');
     assert.match(css, /\.ad-banner/);
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('Bookmarks limit (Y1): sanitizeState truncates at MAX_BOOKMARKS and mergeBookmarksWithLimit tracks overflow', () => {
+  const overLimit = Array.from({ length: MAX_BOOKMARKS + 5 }, (_, i) => ({
+    id: `bm-${i}`,
+    workspaceId: null,
+    title: `Site ${i}`,
+    url: `https://site-${i}.example.com/`,
+    createdAt: 1000 + i,
+  }));
+
+  const state = createInitialState();
+  const clean = sanitizeState({ ...state, bookmarks: overLimit });
+  assert.ok(clean);
+  assert.equal(clean.bookmarks?.length, MAX_BOOKMARKS);
+
+  const existing = [
+    { id: 'bm-a', workspaceId: null, title: 'A', url: 'https://a.example.com/', createdAt: 1 },
+    { id: 'bm-b', workspaceId: null, title: 'B', url: 'https://b.example.com/', createdAt: 2 },
+  ];
+  let seq = 0;
+  const merged = mergeBookmarksWithLimit(
+    existing,
+    [
+      { title: 'Dup A', url: 'https://a.example.com' },
+      { title: 'C', url: 'https://c.example.com/' },
+      { title: 'D', url: 'https://d.example.com/' },
+      { title: 'E', url: 'https://e.example.com/' },
+    ],
+    null,
+    3,
+    () => `bm-new-${++seq}`
+  );
+  assert.equal(merged.added, 1);
+  assert.equal(merged.skipped, 3);
+  assert.equal(merged.limitReached, true);
+  assert.equal(merged.nextBookmarks.length, 3);
+  assert.equal(merged.nextBookmarks[2].url, 'https://c.example.com/');
+});
+
+test('URL heuristic & suggestions (Y5, D5): treats numbers/filenames as search and guards ephemeral suggestions', async () => {
+  for (const query of ['3.14', '1.2.3', '999.1.1.1', 'v2.0', '12:30', 'node.js', 'index.html']) {
+    const res = resolveUserNavigation(query, 'google');
+    assert.equal(res.kind, 'web');
+    if (res.kind === 'web') {
+      assert.match(res.url, /^https:\/\/www\.google\.com\/search\?q=/, `Expected search for "${query}", got ${res.url}`);
+    }
+    assert.equal(resolveDirectNavigationUrl(query), null);
+  }
+
+  for (const [input, expected] of [
+    ['192.168.1.1', 'http://192.168.1.1/'],
+    ['127.0.0.1:8080/api', 'http://127.0.0.1:8080/api'],
+    ['localhost:3000', 'http://localhost:3000/'],
+    ['devbox:8080/status', 'http://devbox:8080/status'],
+    ['example.com?q=hello&x=1', 'https://example.com/?q=hello&x=1'],
+    ['docs.rs', 'https://docs.rs/'],
+    ['example.xn--p1ai', 'https://example.xn--p1ai/'],
+  ] as const) {
+    const res = resolveUserNavigation(input, 'google');
+    assert.equal(res.kind, 'web');
+    if (res.kind === 'web') {
+      assert.equal(res.url, expected);
+    }
+  }
+
+  let fetchCalls = 0;
+  const mockFetcher = async () => {
+    fetchCalls++;
+    return { ok: true, json: async () => ['q', ['öneri 1']] };
+  };
+  await fetchRemoteSearchSuggestions('3.14', 'google', mockFetcher);
+  await fetchRemoteSearchSuggestions('node.js', 'google', mockFetcher);
+  assert.equal(fetchCalls, 2);
+
+  const initial = createInitialState();
+  const ws = initial.workspaces[0];
+  const merged = buildMergedSuggestions({
+    query: 'localhost:3000',
+    workspace: ws,
+    workspaceTabs: [],
+    activeTabId: null,
+    historyMatches: [],
+    remoteQueries: [],
+  });
+  const direct = merged.find((m) => m.kind === 'url');
+  assert.ok(direct);
+  assert.equal(direct.url, 'http://localhost:3000/');
+
+  assert.equal(shouldFetchRemoteSuggestions(true, false), true);
+  assert.equal(shouldFetchRemoteSuggestions(true, true), false);
+  assert.equal(shouldFetchRemoteSuggestions(false, false), false);
+});
+
+test('HistoryStore durability & per-scope quota (O3): quarantines corrupt file, recovers .bak, isolates scope quotas', () => {
+  const dir = makeTempDir();
+  try {
+    const store = new HistoryStore(dir);
+    store.recordVisit('ws-a', 'https://alpha.example.com', 'Alpha');
+    store.saveImmediate();
+    store.recordVisit('ws-a', 'https://beta.example.com', 'Beta');
+    store.saveImmediate();
+
+    // Corrupt primary history.json
+    fs.writeFileSync(store.filePath, '{ corrupt json', 'utf-8');
+
+    const recovered = new HistoryStore(dir);
+    const hits = recovered.query('ws-a', '');
+    assert.equal(hits.length, 1);
+    assert.equal(hits[0].url, 'https://alpha.example.com/');
+
+    const files = fs.readdirSync(dir);
+    assert.ok(files.some((f) => f.startsWith('history.json.corrupt-')));
+    const bakRaw = fs.readFileSync(recovered.backupPath, 'utf-8');
+    assert.ok(Array.isArray(JSON.parse(bakRaw)));
+
+    // Flooding ws-flood beyond MAX_HISTORY_PER_SCOPE must NOT evict ws-safe
+    recovered.recordVisit('ws-safe', 'https://keep.example.com', 'Keep Me');
+    for (let i = 0; i < MAX_HISTORY_PER_SCOPE + 25; i++) {
+      recovered.recordVisit('ws-flood', `https://flood-${i}.example.com`, `Flood ${i}`);
+    }
+    assert.equal(recovered.query('ws-safe', '', 5).length, 1);
+    assert.equal(recovered.query('ws-safe', '', 5)[0].url, 'https://keep.example.com/');
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('AdblockEngine eTLD+1 (O5): resolves Turkish and multi-part TLDs accurately for cosmetic entity rules', () => {
+  assert.equal(extractDomainLabel('hurriyet.com.tr'), 'hurriyet.com.tr');
+  assert.equal(extractDomainLabel('www.hurriyet.com.tr'), 'hurriyet.com.tr');
+  assert.equal(extractDomainLabel('www.bbc.co.uk'), 'bbc.co.uk');
+
+  const dir = makeTempDir();
+  try {
+    const engine = new AdblockEngine(dir);
+    const parsed = FiltersEngine.parse(
+      ['hurriyet.*##.entity-ad', 'com.*##.com-bad', 'com.tr##.tr-bad'].join('\n')
+    );
+    engine.setEngineForTesting(parsed);
+    const css = engine.getCosmeticCss('https://www.hurriyet.com.tr/gundem', 'www.hurriyet.com.tr');
+    assert.match(css, /\.entity-ad/);
+    assert.doesNotMatch(css, /\.com-bad/);
+    assert.doesNotMatch(css, /\.tr-bad/);
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('StorageEngine snapshot pruning (D3): quarantines corrupt JSON snapshot files instead of deleting them', () => {
+  const dir = makeTempDir();
+  try {
+    const engine = new StorageEngine(dir);
+    const state = engine.loadState();
+    const corruptPath = path.join(engine.snapshotsDir, 'snap-broken__hourly.json');
+    fs.writeFileSync(corruptPath, '{ broken snapshot', 'utf-8');
+
+    const valid = engine.createSnapshot(state, 'manual');
+    assert.ok(valid);
+    assert.equal(fs.existsSync(corruptPath), false, 'Corrupt snapshot .json should be moved aside');
+    const files = fs.readdirSync(engine.snapshotsDir);
+    const quarantined = files.find((f) => f.startsWith('snap-broken__hourly.json.corrupt-'));
+    assert.ok(quarantined, 'Corrupt snapshot should be quarantined as .corrupt-<ts>');
+    assert.equal(
+      fs.readFileSync(path.join(engine.snapshotsDir, quarantined), 'utf-8'),
+      '{ broken snapshot'
+    );
+    assert.ok(fs.existsSync(path.join(engine.snapshotsDir, valid.filename)));
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('Media permission separation (D4): separates camera and microphone keys and labels', () => {
+  assert.deepEqual(resolveMediaPermissionKeys(['audio']), ['media:audio']);
+  assert.equal(getMediaPermissionLabel(['media:audio']), 'Mikrofon');
+  assert.deepEqual(resolveMediaPermissionKeys(['video']), ['media:video']);
+  assert.equal(getMediaPermissionLabel(['media:video']), 'Kamera');
+  assert.deepEqual(resolveMediaPermissionKeys(['video', 'audio']), ['media:video', 'media:audio']);
+  assert.equal(getMediaPermissionLabel(['media:video', 'media:audio']), 'Kamera ve Mikrofon');
+  assert.deepEqual(resolveMediaPermissionKeys(undefined), ['media:video', 'media:audio']);
+});
+
+test('HistoryStore.clearScope scrubs history.json.bak so cleared scope entries do not remain', () => {
+  const dir = makeTempDir();
+  try {
+    const store = new HistoryStore(dir);
+    store.recordVisit('ws-a', 'https://secret.example.com', 'Secret A');
+    store.recordVisit('ws-b', 'https://keep.example.com', 'Keep B');
+    store.saveImmediate();
+    // Second save populates history.json.bak with ws-a and ws-b
+    store.recordVisit('ws-b', 'https://keep2.example.com', 'Keep B2');
+    store.saveImmediate();
+
+    assert.ok(fs.readFileSync(store.backupPath, 'utf-8').includes('ws-a'));
+
+    store.clearScope('ws-a');
+
+    const primaryEntries = JSON.parse(fs.readFileSync(store.filePath, 'utf-8')) as Array<{ scope: string }>;
+    const backupEntries = JSON.parse(fs.readFileSync(store.backupPath, 'utf-8')) as Array<{ scope: string }>;
+    assert.equal(primaryEntries.some((e) => e.scope === 'ws-a'), false);
+    assert.equal(backupEntries.some((e) => e.scope === 'ws-a'), false);
+    assert.equal(primaryEntries.some((e) => e.scope === 'ws-b'), true);
+    assert.equal(backupEntries.some((e) => e.scope === 'ws-b'), true);
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('Permissions migration: expands legacy |media to media:video & media:audio without overwriting explicit entries', () => {
+  const { entries, migrated } = migratePermissionEntries({
+    'persist:ws-1|https://meet.google.com|media': 'allow',
+    'persist:ws-2|https://zoom.us|media': 'allow',
+    'persist:ws-2|https://zoom.us|media:video': 'deny',
+    'persist:ws-1|https://evil.com|openExternal': 'allow',
+    'persist:ws-1|https://maps.google.com|geolocation': 'allow',
+  });
+  assert.equal(migrated, true);
+  const map = new Map(entries);
+  assert.equal(map.has('persist:ws-1|https://meet.google.com|media'), false);
+  assert.equal(map.get('persist:ws-1|https://meet.google.com|media:video'), 'allow');
+  assert.equal(map.get('persist:ws-1|https://meet.google.com|media:audio'), 'allow');
+  assert.equal(map.get('persist:ws-2|https://zoom.us|media:video'), 'deny');
+  assert.equal(map.get('persist:ws-2|https://zoom.us|media:audio'), 'allow');
+  assert.equal(map.has('persist:ws-1|https://evil.com|openExternal'), false);
+  assert.equal(map.get('persist:ws-1|https://maps.google.com|geolocation'), 'allow');
+
+  const alreadyMigrated = migratePermissionEntries({
+    'persist:ws-1|https://meet.google.com|media:video': 'allow',
+  });
+  assert.equal(alreadyMigrated.migrated, false);
+});
+
+test('Workspace deletion guard (Y2-B): never clears persist:shared-default and respects checkbox choice', () => {
+  assert.equal(
+    shouldClearWorkspaceDataOnDelete({ isolated: false }, 'persist:shared-default', true),
+    false
+  );
+  assert.equal(
+    shouldClearWorkspaceDataOnDelete({ isolated: true }, 'persist:shared-default', true),
+    false
+  );
+  assert.equal(
+    shouldClearWorkspaceDataOnDelete({ isolated: true }, 'persist:ws-abc', true),
+    true
+  );
+  assert.equal(
+    shouldClearWorkspaceDataOnDelete({ isolated: true }, 'persist:ws-abc', false),
+    false
+  );
+  assert.equal(
+    shouldClearWorkspaceDataOnDelete({ isolated: true, ephemeral: true }, 'ephemeral-ws-1', false),
+    true
+  );
+});
+
+test('OAuth popup hardening (Y3-C): rejects loose phishing prefixes/paths and prefixes title with real origin', () => {
+  assert.equal(isTrustedAuthPopupUrl('https://evil.com/login', 'new-window'), false);
+  assert.equal(isTrustedAuthPopupUrl('https://evil.com/auth', 'new-window'), false);
+  assert.equal(isTrustedAuthPopupUrl('https://evil.com/signin', 'new-window'), false);
+  assert.equal(isTrustedAuthPopupUrl('https://login.evil.com/fake', 'new-window'), false);
+  assert.equal(isTrustedAuthPopupUrl('https://id.evil.com/fake', 'new-window'), false);
+  assert.equal(isTrustedAuthPopupUrl('https://auth.evil.com/fake', 'new-window'), false);
+  assert.equal(isTrustedAuthPopupUrl('https://example.com/authorize', 'new-window'), false);
+
+  assert.equal(isTrustedAuthPopupUrl('https://accounts.google.com/o/oauth2/auth', 'new-window'), true);
+  assert.equal(isTrustedAuthPopupUrl('https://sso.company.com/saml', 'new-window'), true);
+  assert.equal(isTrustedAuthPopupUrl('https://example.com/oauth/authorize', 'new-window'), true);
+  assert.equal(
+    isTrustedAuthPopupUrl('https://github.com/login/oauth/authorize?client_id=123', 'new-window'),
+    true
+  );
+  assert.equal(
+    isTrustedAuthPopupUrl('https://example.com/authorize?client_id=abc&response_type=code', 'new-window'),
+    true
+  );
+  assert.equal(isTrustedAuthPopupUrl('http://localhost:3000/auth/callback', 'new-window'), true);
+
+  assert.equal(
+    formatAuthPopupWindowTitle('https://evil.com/phish', 'Google Sign In'),
+    '🔒 https://evil.com — Google Sign In'
+  );
+  assert.equal(
+    formatAuthPopupWindowTitle('http://localhost:3000/auth/callback', 'Dev Login'),
+    '⚠ http://localhost:3000 — Dev Login'
+  );
+});
+
+test('FaviconCache & limits (Y4-C): isolates partitions, enforces LRU cap, byte limit, and safe raster data URLs', async () => {
+  const cache = new FaviconCache(2);
+  let fetches = 0;
+  const okFetcher = async (url: string) => {
+    fetches++;
+    return {
+      ok: true,
+      headers: { get: (k: string) => (k.toLowerCase() === 'content-type' ? 'image/png' : null) },
+      arrayBuffer: async () => Buffer.from(`img:${url}`).buffer,
+    };
+  };
+  const encode = (buf: Buffer) => `data:image/png;base64,${buf.toString('base64')}`;
+
+  const a1 = await cache.resolveFavicon('persist:ws-1', ['https://site.test/favicon.ico'], okFetcher, encode);
+  const a1Cached = await cache.resolveFavicon('persist:ws-1', ['https://site.test/favicon.ico'], okFetcher, encode);
+  const a2 = await cache.resolveFavicon('persist:ws-2', ['https://site.test/favicon.ico'], okFetcher, encode);
+  assert.equal(a1, a1Cached);
+  assert.equal(a1, a2);
+  assert.equal(fetches, 2, 'Separate partitions must not share cached favicon fetches');
+
+  cache.clearPartition('persist:ws-1');
+  assert.equal(cache.get('persist:ws-1', 'https://site.test/favicon.ico'), undefined);
+  assert.notEqual(cache.get('persist:ws-2', 'https://site.test/favicon.ico'), undefined);
+
+  // LRU eviction when exceeding maxEntries=2
+  cache.set('persist:ws-2', 'https://one.test/f.ico', 'd1');
+  cache.set('persist:ws-2', 'https://two.test/f.ico', 'd2');
+  assert.equal(cache.size, 2);
+  assert.equal(cache.get('persist:ws-2', 'https://site.test/favicon.ico'), undefined);
+
+  // Byte limit cancels oversized stream
+  let cancelled = false;
+  const oversizedStream = new ReadableStream<Uint8Array>({
+    start(controller) {
+      controller.enqueue(new Uint8Array(64));
+      controller.enqueue(new Uint8Array(64));
+    },
+    cancel() {
+      cancelled = true;
+    },
+  });
+  const limited = await readStreamWithByteLimit({ body: oversizedStream }, 100);
+  assert.equal(limited, null);
+  assert.equal(cancelled, true);
+
+  assert.equal(isAcceptableFaviconContentType('image/png'), true);
+  assert.equal(isAcceptableFaviconContentType('image/svg+xml'), false);
+  assert.equal(isAcceptableFaviconContentType('text/html'), false);
+
+  assert.equal(isSafeInlineRasterDataUrl('data:image/png;base64,AAAA'), true);
+  assert.equal(isSafeInlineRasterDataUrl('data:image/svg+xml;base64,AAAA'), false);
+  assert.equal(
+    isSafeInlineRasterDataUrl('data:image/png;base64,' + 'A'.repeat(MAX_FAVICON_DATA_URL_LEN)),
+    false
+  );
+});
+
+test('Favicon decoding (Y4 ICO/GIF/WebP/SVG): parses real assets/orbit.ico, handles BMP-ICO/GIF/WebP, rejects spoofed SVG', () => {
+  const PNG_MAGIC = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
+  // Realistic Electron 45 nativeImage decoder: returns isEmpty()=true for ICO/GIF/WebP, decodes PNG only
+  const realisticDecoder = (buf: Buffer) => {
+    const isPng = buf.length >= 8 && buf.subarray(0, 8).equals(PNG_MAGIC);
+    if (!isPng) {
+      return {
+        isEmpty: () => true,
+        getSize: () => ({ width: 0, height: 0 }),
+        resize: () => ({ toPNG: () => Buffer.alloc(0) }),
+        toPNG: () => Buffer.alloc(0),
+      };
+    }
+    const w = buf.readUInt32BE(16);
+    const h = buf.readUInt32BE(20);
+    return {
+      isEmpty: () => false,
+      getSize: () => ({ width: w, height: h }),
+      resize: (opts: { width: number; height: number }) => ({
+        toPNG: () => Buffer.from(`png-${opts.width}x${opts.height}`),
+      }),
+      toPNG: () => buf,
+    };
+  };
+
+  // 1. Real assets/orbit.ico (256x256 PNG wrapped in ICO container)
+  const realIco = fs.readFileSync(path.resolve(process.cwd(), 'assets/orbit.ico'));
+  assert.equal(detectRasterMimeFromMagic(realIco), 'image/x-icon');
+  const extractedPng = extractBestPngFromIco(realIco);
+  assert.ok(extractedPng && extractedPng.subarray(0, 8).equals(PNG_MAGIC));
+  const encodedRealIco = encodeFaviconBufferWithNativeImage(realIco, realisticDecoder);
+  assert.ok(encodedRealIco && encodedRealIco.startsWith('data:image/png;base64,'));
+  assert.ok(encodedRealIco.length <= MAX_FAVICON_DATA_URL_LEN);
+
+  // 2. BMP-only single-entry ICO (no PNG magic)
+  const makeBmpIco = (entries: Array<{ w: number; h: number; payloadSize: number; fill: number }>) => {
+    const header = Buffer.alloc(6);
+    header.writeUInt16LE(0, 0);
+    header.writeUInt16LE(1, 2);
+    header.writeUInt16LE(entries.length, 4);
+    let offset = 6 + entries.length * 16;
+    const dirs: Buffer[] = [];
+    const payloads: Buffer[] = [];
+    for (const e of entries) {
+      const d = Buffer.alloc(16);
+      d[0] = e.w >= 256 ? 0 : e.w;
+      d[1] = e.h >= 256 ? 0 : e.h;
+      d.writeUInt16LE(1, 4);
+      d.writeUInt16LE(32, 6);
+      d.writeUInt32LE(e.payloadSize, 8);
+      d.writeUInt32LE(offset, 12);
+      dirs.push(d);
+      const p = Buffer.alloc(e.payloadSize, e.fill);
+      p.writeUInt32LE(40, 0); // BITMAPINFOHEADER
+      payloads.push(p);
+      offset += e.payloadSize;
+    }
+    return Buffer.concat([header, ...dirs, ...payloads]);
+  };
+
+  const smallBmpIco = makeBmpIco([{ w: 16, h: 16, payloadSize: 128, fill: 0x11 }]);
+  assert.equal(detectRasterMimeFromMagic(smallBmpIco), 'image/x-icon');
+  assert.equal(extractBestPngFromIco(smallBmpIco), null);
+  const encodedSmallBmpIco = encodeFaviconBufferWithNativeImage(smallBmpIco, realisticDecoder);
+  assert.ok(encodedSmallBmpIco && encodedSmallBmpIco.startsWith('data:image/x-icon;base64,'));
+
+  // 3. Oversized multi-entry BMP-only ICO compacts to single fitting entry
+  const largeBmpIco = makeBmpIco([
+    { w: 16, h: 16, payloadSize: 1024, fill: 0x22 },
+    { w: 64, h: 64, payloadSize: 9000, fill: 0x33 },
+  ]);
+  const compact = extractCompactSingleEntryIco(largeBmpIco, 6000);
+  assert.ok(compact && compact.length === 22 + 1024);
+  assert.equal(compact.readUInt16LE(4), 1);
+  const encodedLargeBmpIco = encodeFaviconBufferWithNativeImage(largeBmpIco, realisticDecoder);
+  assert.ok(encodedLargeBmpIco && encodedLargeBmpIco.startsWith('data:image/x-icon;base64,'));
+  assert.ok(encodedLargeBmpIco.length <= MAX_FAVICON_DATA_URL_LEN);
+
+  // 4. GIF89a & WebP pass magic validation when nativeImage returns isEmpty()
+  const gifBuf = Buffer.concat([Buffer.from('GIF89a', 'ascii'), Buffer.alloc(16)]);
+  assert.equal(detectRasterMimeFromMagic(gifBuf), 'image/gif');
+  assert.ok(encodeFaviconBufferWithNativeImage(gifBuf, realisticDecoder)?.startsWith('data:image/gif;base64,'));
+
+  const webpBuf = Buffer.alloc(20);
+  webpBuf.write('RIFF', 0, 'ascii');
+  webpBuf.write('WEBP', 8, 'ascii');
+  assert.equal(detectRasterMimeFromMagic(webpBuf), 'image/webp');
+  assert.ok(encodeFaviconBufferWithNativeImage(webpBuf, realisticDecoder)?.startsWith('data:image/webp;base64,'));
+
+  // 5. Spoofed SVG / HTML rejected by magic bytes regardless of Content-Type
+  const svgBuf = Buffer.from('<svg xmlns="http://www.w3.org/2000/svg"><script>alert(1)</script></svg>');
+  assert.equal(detectRasterMimeFromMagic(svgBuf), null);
+  assert.equal(encodeFaviconBufferWithNativeImage(svgBuf, realisticDecoder), null);
+});
+
+test('FaviconCache negative TTL: retries transient failures after TTL expires', async () => {
+  let now = 10_000;
+  const cache = new FaviconCache(10, 1000, () => now);
+  let calls = 0;
+  let shouldFail = true;
+
+  const fetcher = async () => {
+    calls++;
+    if (shouldFail) return { ok: false };
+    const pngBytes = Buffer.concat([
+      Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]),
+      Buffer.alloc(16),
+    ]);
+    return {
+      ok: true,
+      headers: { get: (k: string) => (k.toLowerCase() === 'content-type' ? 'image/png' : null) },
+      arrayBuffer: async () =>
+        pngBytes.buffer.slice(pngBytes.byteOffset, pngBytes.byteOffset + pngBytes.byteLength),
+    };
+  };
+  const encode = (buf: Buffer) => `data:image/png;base64,${buf.toString('base64')}`;
+
+  assert.equal(await cache.resolveFavicon('persist:ws-1', ['https://flaky.test/f.png'], fetcher, encode), null);
+  assert.equal(calls, 1);
+
+  now += 500;
+  assert.equal(await cache.resolveFavicon('persist:ws-1', ['https://flaky.test/f.png'], fetcher, encode), null);
+  assert.equal(calls, 1, 'Should serve negative cache entry before TTL expires');
+
+  shouldFail = false;
+  now += 600;
+  const recovered = await cache.resolveFavicon('persist:ws-1', ['https://flaky.test/f.png'], fetcher, encode);
+  assert.ok(recovered && recovered.startsWith('data:image/png;base64,'));
+  assert.equal(calls, 2, 'Should retry after negative cache TTL expires');
+});
+
+test('FaviconStore & HistoryStore deduplication: keeps data URLs out of history.json and deduplicates by host', () => {
+  const dir = makeTempDir();
+  try {
+    const samplePng = 'data:image/png;base64,AAAA';
+    // Seed legacy history.json with embedded favicon data URL
+    fs.writeFileSync(
+      path.join(dir, 'history.json'),
+      JSON.stringify([
+        {
+          scope: 'ws-1',
+          url: 'https://example.com/a',
+          title: 'A',
+          favicon: samplePng,
+          visitCount: 1,
+          lastVisitedAt: Date.now(),
+        },
+      ]),
+      'utf-8'
+    );
+    const history = new HistoryStore(dir);
+    history.recordVisit('ws-1', 'https://example.com/b', 'B');
+    history.saveImmediate();
+    const savedHistoryRaw = fs.readFileSync(history.filePath, 'utf-8');
+    assert.equal(savedHistoryRaw.includes('data:image/'), false, 'history.json must not embed data URLs');
+
+    const favStore = new FaviconStore(dir, 2);
+    favStore.set('ws-1', 'example.com', samplePng);
+    favStore.set('ws-1', 'bad.com', 'data:image/svg+xml;base64,AAAA');
+    favStore.set('ws-2', 'other.com', 'data:image/gif;base64,BBBB');
+    assert.equal(favStore.size, 2);
+    assert.equal(favStore.get('ws-1', 'bad.com'), undefined);
+    favStore.saveImmediate();
+
+    const reloaded = new FaviconStore(dir, 2);
+    assert.equal(reloaded.get('ws-1', 'example.com'), samplePng);
+    assert.equal(reloaded.getForHost(null, 'other.com'), 'data:image/gif;base64,BBBB');
+
+    reloaded.clearScope('ws-1');
+    assert.equal(reloaded.get('ws-1', 'example.com'), undefined);
+    assert.equal(reloaded.get('ws-2', 'other.com'), 'data:image/gif;base64,BBBB');
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('FaviconStore isolation & secondary index sync: no cross-isolation leak and stays synced on clear/evict', () => {
+  const dir = makeTempDir();
+  try {
+    const favA = 'data:image/png;base64,AAAA';
+    const favB = 'data:image/png;base64,BBBB';
+    const favShared = 'data:image/png;base64,CCCC';
+    const store = new FaviconStore(dir, 3);
+    assert.equal(store.version, 0);
+
+    store.set('ws-a', 'private.example', favA);
+    assert.equal(store.version, 1);
+    // Same scope gets it
+    assert.equal(store.getForHost('ws-a', 'private.example'), favA);
+    // Another isolated scope or shared MUST NOT see ws-a's icon
+    assert.equal(store.getForHost('ws-b', 'private.example'), undefined);
+    assert.equal(store.getForHost('shared', 'private.example'), undefined);
+    // Ephemeral (null) may read persistent icon via O(1) hostIndex
+    assert.equal(store.getForHost(null, 'private.example'), favA);
+
+    // Shared icon acts as fallback for isolated scopes and ephemeral
+    store.set('shared', 'common.example', favShared);
+    assert.equal(store.getForHost('ws-a', 'common.example'), favShared);
+    assert.equal(store.getForHost('ws-b', 'common.example'), favShared);
+    assert.equal(store.getForHost('shared', 'common.example'), favShared);
+    assert.equal(store.getForHost(null, 'common.example'), favShared);
+
+    // Clearing ws-a removes it from hostIndex as well
+    const verBeforeClear = store.version;
+    store.clearScope('ws-a');
+    assert.ok(store.version > verBeforeClear);
+    assert.equal(store.getForHost(null, 'private.example'), undefined);
+    assert.equal(store.getForHost(null, 'common.example'), favShared);
+
+    // Eviction keeps hostIndex in sync (maxEntries=3)
+    const now = Date.now();
+    store.set('ws-b', 'one.example', favA);
+    store.set('ws-b', 'two.example', favB);
+    store.set('ws-b', 'three.example', favShared);
+    assert.equal(store.size, 3);
+    assert.ok(now > 0);
+    // common.example (oldest) should have been evicted from both entries and hostIndex
+    assert.equal(store.getForHost(null, 'common.example'), undefined);
+    assert.equal(store.getForHost(null, 'three.example'), favShared);
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('BookmarkHydrationCache benchmark: 10,000 bookmarks + 500 favicons stay fast and memoized', () => {
+  const dir = makeTempDir();
+  try {
+    const store = new FaviconStore(dir, 500);
+    for (let i = 0; i < 500; i++) {
+      store.set('shared', `host-${i}.example.com`, `data:image/png;base64,AA${i}`);
+    }
+    const bookmarks = Array.from({ length: 10_000 }, (_, i) => ({
+      id: `bm-${i}`,
+      workspaceId: null,
+      title: `Bookmark ${i}`,
+      url:
+        i % 2 === 0
+          ? `https://host-${i % 500}.example.com/page/${i}`
+          : `https://uncached-${i}.example.net/page`,
+      createdAt: i,
+    }));
+
+    const cache = new BookmarkHydrationCache();
+    let bookmarksVersion = 1;
+
+    const coldStart = performance.now();
+    const first = cache.getHydrated(bookmarks, bookmarksVersion, 'ws-a', store);
+    const coldMs = performance.now() - coldStart;
+
+    assert.equal(first.length, 10_000);
+    assert.equal(first[0].favicon, 'data:image/png;base64,AA0');
+    assert.equal(first[1].favicon, undefined);
+    assert.ok(coldMs < 150, `Cold 10k hydration too slow: ${coldMs.toFixed(2)} ms`);
+
+    const warmStart = performance.now();
+    let sameRef = true;
+    for (let i = 0; i < 50; i++) {
+      const hit = cache.getHydrated(bookmarks, bookmarksVersion, 'ws-a', store);
+      if (hit !== first) sameRef = false;
+    }
+    const warmMs = performance.now() - warmStart;
+
+    assert.equal(sameRef, true, 'Unchanged inputs must return cached array reference');
+    assert.ok(warmMs < 5, `50 warm cached calls too slow: ${warmMs.toFixed(2)} ms`);
+
+    // Updating FaviconStore bumps version and invalidates cache
+    store.set('ws-a', 'uncached-1.example.net', 'data:image/png;base64,NEW1');
+    const afterFav = cache.getHydrated(bookmarks, bookmarksVersion, 'ws-a', store);
+    assert.notEqual(afterFav, first);
+    assert.equal(afterFav[1].favicon, 'data:image/png;base64,NEW1');
+
+    // Updating bookmarksVersion invalidates cache
+    bookmarksVersion++;
+    const afterBm = cache.getHydrated(bookmarks, bookmarksVersion, 'ws-a', store);
+    assert.notEqual(afterBm, afterFav);
+
+    console.log(
+      `[Benchmark] 10k bookmarks / 500 favicons — cold: ${coldMs.toFixed(2)} ms, 50x warm: ${warmMs.toFixed(2)} ms`
+    );
   } finally {
     fs.rmSync(dir, { recursive: true, force: true });
   }

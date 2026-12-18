@@ -72,7 +72,8 @@ export const App: React.FC = () => {
     target: 'history' | 'downloads' | 'bookmarks';
     seq: number;
   } | null>(null);
-  const [authRequest, setAuthRequest] = useState<AuthPromptRequest | null>(null);
+  const [authQueue, setAuthQueue] = useState<AuthPromptRequest[]>([]);
+  const authRequest = authQueue[0] ?? null;
   const [authUsername, setAuthUsername] = useState('');
   const [authPassword, setAuthPassword] = useState('');
 
@@ -84,6 +85,10 @@ export const App: React.FC = () => {
   const boundsRafRef = useRef<number | null>(null);
   const stateRef = useRef<BrowserState | null>(null);
   stateRef.current = state;
+  const anyOverlayOpenRef = useRef(false);
+  const authQueueRef = useRef<AuthPromptRequest[]>([]);
+  authQueueRef.current = authQueue;
+  const cancelledAuthIdsRef = useRef<Set<string>>(new Set());
 
   const showToast = useCallback((msg: string) => {
     setToast(msg);
@@ -146,11 +151,21 @@ export const App: React.FC = () => {
     const unsubToast = window.orbit.onToast((msg) => showToast(msg));
     const unsubFind = window.orbit.onFindResult((res) => setFindResult(res));
     const unsubAuth = window.orbit.onAuthRequired((req) => {
-      void captureBackdrop().finally(() => {
-        setAuthUsername('');
-        setAuthPassword('');
-        setAuthRequest(req);
-      });
+      if (!anyOverlayOpenRef.current && authQueueRef.current.length === 0) {
+        void captureBackdrop().finally(() => {
+          if (cancelledAuthIdsRef.current.has(req.requestId)) {
+            cancelledAuthIdsRef.current.delete(req.requestId);
+            return;
+          }
+          setAuthQueue((prev) => [...prev, req]);
+        });
+      } else {
+        setAuthQueue((prev) => [...prev, req]);
+      }
+    });
+    const unsubAuthCancelled = window.orbit.onAuthCancelled((requestId) => {
+      cancelledAuthIdsRef.current.add(requestId);
+      setAuthQueue((prev) => prev.filter((r) => r.requestId !== requestId));
     });
     const unsubShortcut = window.orbit.onShortcutAction((action) => {
       const cur = stateRef.current;
@@ -205,6 +220,7 @@ export const App: React.FC = () => {
       unsubToast();
       unsubFind();
       unsubAuth();
+      unsubAuthCancelled();
       unsubShortcut();
     };
   }, [showToast, openOmnibarWith, openWsModal, captureBackdrop]);
@@ -225,12 +241,30 @@ export const App: React.FC = () => {
   }, []);
 
   const anyOverlayOpen = Boolean(wsModal || settingsOpen || omnibar.open || authRequest);
+  anyOverlayOpenRef.current = anyOverlayOpen;
   useEffect(() => {
     void window.orbit.setOverlayOpen(anyOverlayOpen);
     if (!anyOverlayOpen) {
       setPageBackdrop(null);
     }
   }, [anyOverlayOpen]);
+
+  useEffect(() => {
+    setAuthUsername('');
+    setAuthPassword('');
+  }, [authRequest?.requestId]);
+
+  const resolveCurrentAuth = useCallback(
+    (credentials: { username: string; password: string } | null) => {
+      const current = authQueueRef.current[0];
+      if (!current) return;
+      setAuthQueue((prev) => prev.filter((r) => r.requestId !== current.requestId));
+      setAuthUsername('');
+      setAuthPassword('');
+      void window.orbit.respondAuth(current.requestId, credentials);
+    },
+    []
+  );
 
   const syncViewportBounds = useCallback(() => {
     if (boundsRafRef.current !== null) return;
@@ -908,6 +942,7 @@ export const App: React.FC = () => {
               onSleepInactive={() => void handleSleepInactive()}
               onToggleAdblockForCurrentSite={() => void handleToggleAdblockForCurrentSite()}
               onStartResize={handleStartResize}
+              onToast={showToast}
             />
           </div>
         )}
@@ -981,8 +1016,7 @@ export const App: React.FC = () => {
             }
           }}
           onDelete={async (id) => {
-            await window.orbit.deleteWorkspace(id);
-            showToast('Workspace silindi (öncesi yedeklendi).');
+            return await window.orbit.deleteWorkspace(id);
           }}
           onClearSession={async (id) => {
             await window.orbit.clearWorkspaceSession(id);
@@ -1026,13 +1060,7 @@ export const App: React.FC = () => {
       {authRequest && (
         <div
           className="modal-backdrop"
-          onMouseDown={() => {
-            const reqId = authRequest.requestId;
-            setAuthRequest(null);
-            setAuthUsername('');
-            setAuthPassword('');
-            void window.orbit.respondAuth(reqId, null);
-          }}
+          onMouseDown={() => resolveCurrentAuth(null)}
         >
           <form
             className="modal-card"
@@ -1041,39 +1069,30 @@ export const App: React.FC = () => {
             onKeyDown={(e) => {
               if (e.key === 'Escape') {
                 e.preventDefault();
-                const reqId = authRequest.requestId;
-                setAuthRequest(null);
-                setAuthUsername('');
-                setAuthPassword('');
-                void window.orbit.respondAuth(reqId, null);
+                resolveCurrentAuth(null);
               }
             }}
             onSubmit={(e) => {
               e.preventDefault();
-              const reqId = authRequest.requestId;
-              const creds = { username: authUsername, password: authPassword };
-              setAuthRequest(null);
-              setAuthUsername('');
-              setAuthPassword('');
-              void window.orbit.respondAuth(reqId, creds);
+              resolveCurrentAuth({ username: authUsername, password: authPassword });
             }}
           >
             <div className="modal-head">
               <h2>
                 <Lock size={16} style={{ color: 'var(--accent)' }} />
                 {authRequest.isProxy ? 'Proxy Kimlik Doğrulaması' : 'Oturum Açma Gerekli'}
+                {authQueue.length > 1 && (
+                  <span style={{ fontSize: 'var(--fs-xs)', color: 'var(--muted)', fontWeight: 400 }}>
+                    {' '}
+                    (+{authQueue.length - 1} bekleyen)
+                  </span>
+                )}
               </h2>
               <button
                 type="button"
                 className="micro-btn"
                 aria-label="İptal"
-                onClick={() => {
-                  const reqId = authRequest.requestId;
-                  setAuthRequest(null);
-                  setAuthUsername('');
-                  setAuthPassword('');
-                  void window.orbit.respondAuth(reqId, null);
-                }}
+                onClick={() => resolveCurrentAuth(null)}
               >
                 <X size={16} />
               </button>
@@ -1112,13 +1131,7 @@ export const App: React.FC = () => {
                 <button
                   type="button"
                   className="btn"
-                  onClick={() => {
-                    const reqId = authRequest.requestId;
-                    setAuthRequest(null);
-                    setAuthUsername('');
-                    setAuthPassword('');
-                    void window.orbit.respondAuth(reqId, null);
-                  }}
+                  onClick={() => resolveCurrentAuth(null)}
                 >
                   İptal
                 </button>
