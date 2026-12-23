@@ -24,10 +24,13 @@ export function showWebPageContextMenu(
         click: () => wc.replaceMisspelling(suggestion),
       });
     }
-    items.push({
-      label: `"${params.misspelledWord}" sözlüğe ekle`,
-      click: () => wc.session.addWordToSpellCheckerDictionary(params.misspelledWord),
-    });
+    // The dictionary is a file on disk, so a private workspace must not write to it
+    if (wc.session.isPersistent()) {
+      items.push({
+        label: `"${params.misspelledWord}" sözlüğe ekle`,
+        click: () => wc.session.addWordToSpellCheckerDictionary(params.misspelledWord),
+      });
+    }
     items.push({ type: 'separator' });
   }
 

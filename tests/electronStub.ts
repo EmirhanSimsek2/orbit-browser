@@ -5,6 +5,7 @@
 import { EventEmitter } from 'node:events';
 import os from 'node:os';
 import path from 'node:path';
+import { Readable } from 'node:stream';
 
 type BeforeSendHeadersListener = (
   details: { url: string; requestHeaders: Record<string, string> },
@@ -15,14 +16,28 @@ type PermissionRequestHandler = (
   wc: StubWebContents,
   permission: string,
   callback: (allowed: boolean) => void,
-  details: { requestingUrl?: string; mediaTypes?: string[] }
+  details: { requestingUrl?: string; mediaTypes?: string[]; isMainFrame?: boolean }
 ) => void;
+
+/** What a fake server answers to `net.request`. */
+interface StubResponse {
+  status?: number;
+  redirect?: string;
+  body?: Buffer;
+}
 
 /** Test controls: what native dialogs answer, and what the code under test did. */
 export const stub = {
   userData: path.join(os.tmpdir(), 'orbit-stub-user-data'),
   dialogAnswers: [] as number[],
-  dialogs: [] as Array<{ title?: string; message?: string; detail?: string }>,
+  dialogs: [] as Array<{
+    title?: string;
+    message?: string;
+    detail?: string;
+    buttons?: string[];
+    defaultId?: number;
+    cancelId?: number;
+  }>,
   clearedPartitions: [] as string[],
   views: [] as WebContentsView[],
   beforeSendHeaders: new Map<string, BeforeSendHeadersListener>(),
@@ -36,7 +51,21 @@ export const stub = {
   clearGate: null as Promise<void> | null,
   /** Order of page closings and session clears. */
   timeline: [] as string[],
+  /** Addresses requested through `net.fetch`. */
+  netFetches: [] as string[],
+  /** Requests sent through `net.request`, each followed redirect included. */
+  netRequests: [] as Array<{ url: string; credentials?: string }>,
+  /** Answers of `net.request` by address; an address without one fails. */
+  netResponses: new Map<string, StubResponse>(),
+  abortedRequests: 0,
+  /** Items of the last native menu. */
+  menu: [] as Array<{ label?: string; type?: string }>,
   reset(): void {
+    this.netFetches = [];
+    this.netRequests = [];
+    this.netResponses.clear();
+    this.abortedRequests = 0;
+    this.menu = [];
     this.permissionRequests.clear();
     this.downloadListeners.clear();
     this.openedPaths = [];
@@ -82,6 +111,12 @@ export class StubWebContents extends EventEmitter {
     getEntryAtIndex: (i: number) => (i === 0 && this.url ? { url: this.url, title: '' } : null),
     restore: async () => undefined,
   };
+
+  /** Set by WebContentsView. */
+  session: unknown = undefined;
+  get mainFrame(): { url: string } {
+    return { url: this.url };
+  }
 
   isDestroyed = () => this.destroyed;
   getURL = () => this.url;
@@ -131,6 +166,7 @@ export class StubWebContents extends EventEmitter {
 export class WebContentsView {
   webContents = new StubWebContents();
   constructor(public options?: { webPreferences?: { partition?: string } }) {
+    this.webContents.session = session.fromPartition(options?.webPreferences?.partition ?? '');
     stub.views.push(this);
   }
   bounds: { x: number; y: number; width: number; height: number } | null = null;
@@ -158,6 +194,7 @@ export const session = {
   fromPartition(partition: string): unknown {
     if (!sessions.has(partition)) {
       sessions.set(partition, {
+        isPersistent: () => partition.startsWith('persist:'),
         setUserAgent: () => undefined,
         setPermissionCheckHandler: () => undefined,
         setPermissionRequestHandler: (handler: PermissionRequestHandler) =>
@@ -200,8 +237,72 @@ export const dialog = {
     answerDialog(options),
 };
 
-export const net = { fetch: async () => Promise.reject(new Error('offline')) };
+/** Behaves like Electron's ClientRequest with `redirect: 'manual'`. */
+class StubClientRequest extends EventEmitter {
+  private url: string;
+  private aborted = false;
+  private followed = false;
+  constructor(private options: { url: string; credentials?: string; redirect?: string }) {
+    super();
+    this.url = options.url;
+  }
+  end(): void {
+    setImmediate(() => {
+      this.emit('close'); // Electron's request closes when it is sent, before the response
+      this.send();
+    });
+  }
+  followRedirect(): void {
+    this.followed = true;
+  }
+  abort(): void {
+    if (this.aborted) return;
+    this.aborted = true;
+    stub.abortedRequests++;
+    this.emit('abort');
+  }
+  private send(): void {
+    if (this.aborted) return;
+    stub.netRequests.push({ url: this.url, credentials: this.options.credentials });
+    const answer = stub.netResponses.get(this.url);
+    if (!answer) {
+      this.emit('error', new Error('offline'));
+      return;
+    }
+    if (answer.redirect) {
+      if (this.options.redirect !== 'manual') throw new Error('redirects must be handled by hand');
+      this.followed = false;
+      this.emit('redirect', 302, 'GET', answer.redirect, {});
+      if (this.aborted) return;
+      if (!this.followed) {
+        this.emit('error', new Error('Redirect was cancelled'));
+        return;
+      }
+      this.url = answer.redirect;
+      this.send();
+      return;
+    }
+    this.emit('response', Object.assign(Readable.from([answer.body ?? Buffer.alloc(0)]), {
+      statusCode: answer.status ?? 200,
+      headers: { 'content-type': 'image/png' },
+    }));
+  }
+}
+
+export const net = {
+  fetch: async (url: string) => {
+    stub.netFetches.push(url);
+    throw new Error('offline');
+  },
+  request: (options: { url: string; credentials?: string; redirect?: string }) =>
+    new StubClientRequest(options),
+};
 export const shell = { openExternal: async () => undefined, openPath: async (p: string) => (stub.openedPaths.push(p), '') };
 export const clipboard = { writeText: () => undefined };
-export const Menu = { buildFromTemplate: () => ({ popup: () => undefined }) };
+export const Menu = {
+  buildFromTemplate: (items: typeof stub.menu) => {
+    stub.menu = items;
+    return { popup: () => undefined };
+  },
+};
 export const nativeImage = { createFromBuffer: () => ({ isEmpty: () => true }) };

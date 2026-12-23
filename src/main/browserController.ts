@@ -293,7 +293,7 @@ export class BrowserController {
       tabs: this.tabs,
       themeTemplates: this.themeTemplates,
       settings: this.getVisibleSettings(),
-      downloads: this.sessionPolicy.getDownloads(),
+      downloads: this.sessionPolicy.getDownloads(this.getWorkspacePartition(this.getActiveWorkspace())),
       isHtmlFullscreen: this.viewManager.isHtmlFullscreen(),
       fullscreenHintHost: this.viewManager.getFullscreenHintHost(),
       lastSaveError: this.storage.getLastSaveError(),
@@ -486,7 +486,9 @@ export class BrowserController {
     this.bookmarksVersion++;
     this.activeWorkspaceId = next.activeWorkspaceId;
     this.themeTemplates = next.themeTemplates;
+    const adblockWasOn = this.settings.adBlockerEnabled;
     this.settings = next.settings;
+    if (!adblockWasOn) this.sessionPolicy.updateAdblockLists();
     this.closedTabStack = (next.closedTabs ?? []).map((c) => ({
       ...c,
       pinned: Boolean(c.pinned),
@@ -962,6 +964,7 @@ export class BrowserController {
       (shouldClearWorkspaceDataOnDelete(deletedWs, deletedPartition, clearIsolatedData) ||
         (!deletedWs.isolated && this.hasLeftoverIsolatedData(deletedWs.id)));
     if (deletedWs.ephemeral) {
+      this.sessionPolicy.closePrivatePartition(deletedPartition);
       this.sessionPolicy.clearPartitionPermissions(deletedPartition);
       this.viewManager.clearPartitionFaviconCache(deletedPartition);
     } else if (purgeIsolated) {
@@ -2078,7 +2081,7 @@ export class BrowserController {
   }
 
   clearDownloads(): void {
-    this.sessionPolicy.clearFinishedDownloads();
+    this.sessionPolicy.clearFinishedDownloads(this.getWorkspacePartition(this.getActiveWorkspace()));
   }
 
   // --- Snapshots ---
@@ -2105,10 +2108,12 @@ export class BrowserController {
   // --- Settings, Adblock Allowlist & Metrics ---
 
   updateSettings(patch: Partial<BrowserSettings>): BrowserSettings {
+    const adblockWasOn = this.settings.adBlockerEnabled;
     this.settings = sanitizeSettings({
       ...this.settings,
       ...patch,
     });
+    if (!adblockWasOn) this.sessionPolicy.updateAdblockLists();
     this.persist(true);
     this.broadcastImmediate();
     return this.settings;
@@ -2205,7 +2210,7 @@ export class BrowserController {
 
     const isIsolatedPersistent = !ws.ephemeral && ws.isolated;
     const detail = ws.ephemeral
-      ? 'Bu alandaki açık sekmeler ve geçici oturum verileri RAM\'den kalıcı olarak temizlenir.'
+      ? 'Bu alandaki açık sekmeler ve geçici oturum verileri RAM\'den kalıcı olarak temizlenir. Süren indirmeler iptal edilir ve indirme listesi silinir; tamamlanan dosyalar diskte kalır.'
       : isIsolatedPersistent
         ? 'Workspace düzeni silinmeden önce snapshot olarak yedeklenir. İşaretliyse bu izole alana ait çerez, oturum, izin ve geçmiş verileri kalıcı olarak temizlenir (ortak oturum etkilenmez).'
         : 'Workspace düzeni silinmeden önce snapshot olarak yedeklenir. Bu alan ortak oturum kullandığı için ortak çerezler ve geçmiş korunur.';
@@ -2415,6 +2420,7 @@ export class BrowserController {
     this.storage.dispose();
     this.history.dispose();
     this.faviconStore.dispose();
+    this.sessionPolicy.dispose();
     this.viewManager.destroyAll();
     this.ephemeralZoomFactors.clear();
     for (const ws of this.workspaces) {

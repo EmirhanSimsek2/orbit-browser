@@ -104,6 +104,9 @@ function hardenDefaultSession(): void {
     }
     callback({ responseHeaders });
   });
+  // Only the shell runs in this session and it needs no web permission
+  def.setPermissionCheckHandler(() => false);
+  def.setPermissionRequestHandler((_wc, _permission, callback) => callback(false));
   void def.clearStorageData({ storages: ['cookies'] }).catch(() => {});
 }
 

@@ -1,6 +1,8 @@
 import fs from 'node:fs';
 import path from 'node:path';
-import { extractHostname, sanitizePageUrl } from './urlUtils';
+import { Readable } from 'node:stream';
+import type { ClientRequest, ClientRequestConstructorOptions } from 'electron';
+import { extractHostname, isPrivateHost, sanitizePageUrl } from './urlUtils';
 import { writeFileAtomicSync } from './storage';
 import type { BookmarkItem } from '../shared/types';
 
@@ -22,6 +24,77 @@ export interface FaviconFetchResponse {
 }
 
 export type FaviconFetcher = (url: string, signal: AbortSignal) => Promise<FaviconFetchResponse>;
+
+/** A page on a public host must not make the main process send requests into the local network. */
+export function isFaviconUrlAllowed(pageUrl: string, iconUrl: string): boolean {
+  const iconHost = sanitizePageUrl(iconUrl) && extractHostname(iconUrl);
+  if (!iconHost) return false;
+  if (!isPrivateHost(iconHost)) return true;
+  const pageHost = sanitizePageUrl(pageUrl) && extractHostname(pageUrl);
+  return Boolean(pageHost && isPrivateHost(pageHost));
+}
+
+function isSameOrigin(a: string, b: string): boolean {
+  try {
+    return new URL(a).origin === new URL(b).origin;
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * Fetches icons for one page through `net.request`, because Electron's `fetch` cannot inspect
+ * redirects. Cookies go only to the page's own origin.
+ */
+export function createFaviconFetcher(
+  pageUrl: string,
+  openRequest: (options: ClientRequestConstructorOptions) => ClientRequest
+): FaviconFetcher {
+  const fetchIcon = (
+    url: string,
+    signal: AbortSignal,
+    credentials: 'include' | 'omit'
+  ): Promise<FaviconFetchResponse> =>
+    new Promise((resolve, reject) => {
+      if (signal.aborted || !isFaviconUrlAllowed(pageUrl, url)) {
+        reject(new Error('Icon request refused'));
+        return;
+      }
+      const request = openRequest({ url, credentials, redirect: 'manual' });
+      const abort = () => {
+        reject(new Error('Icon request aborted'));
+        request.abort();
+      };
+      // Not removed on the request's 'close': that comes before the response, not after it
+      signal.addEventListener('abort', abort, { once: true });
+      request.on('error', reject);
+      request.on('redirect', (_status, _method, target) => {
+        if (!isFaviconUrlAllowed(pageUrl, target)) {
+          abort();
+        } else if (credentials === 'include' && !isSameOrigin(pageUrl, target)) {
+          // A request keeps its credentials mode, so go on with a new one that sends none
+          resolve(fetchIcon(target, signal, 'omit'));
+          request.abort();
+        } else {
+          request.followRedirect();
+        }
+      });
+      request.on('response', (response) => {
+        resolve({
+          ok: response.statusCode >= 200 && response.statusCode < 300,
+          headers: {
+            get: (name) => {
+              const value = response.headers[name.toLowerCase()];
+              return (Array.isArray(value) ? value[0] : value) ?? null;
+            },
+          },
+          body: Readable.toWeb(response as unknown as Readable) as unknown as ReadableStream<Uint8Array>,
+        });
+      });
+      request.end();
+    });
+  return (url, signal) => fetchIcon(url, signal, isSameOrigin(pageUrl, url) ? 'include' : 'omit');
+}
 
 export interface NativeImageLike {
   isEmpty: () => boolean;
@@ -453,6 +526,7 @@ export class FaviconCache {
             return null;
           } finally {
             clearTimeout(timeout);
+            controller.abort(); // stops a download whose body was refused
             this.inFlight.delete(key);
           }
         })();

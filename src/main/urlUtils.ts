@@ -1,3 +1,4 @@
+import { BlockList, isIP } from 'node:net';
 import type { SearchEngineId } from '../shared/types';
 
 export type NavigationIntent =
@@ -124,6 +125,34 @@ export function extractHostname(urlStr: string): string | null {
   } catch {
     return null;
   }
+}
+
+const PRIVATE_ADDRESSES = new BlockList(); // its IPv4 ranges also match IPv4-mapped IPv6 addresses
+for (const [net, prefix] of [
+  ['0.0.0.0', 8], ['10.0.0.0', 8], ['127.0.0.0', 8], ['169.254.0.0', 16], ['172.16.0.0', 12], ['192.168.0.0', 16],
+] as const) {
+  PRIVATE_ADDRESSES.addSubnet(net, prefix, 'ipv4');
+}
+PRIVATE_ADDRESSES.addAddress('::', 'ipv6');
+PRIVATE_ADDRESSES.addAddress('::1', 'ipv6');
+PRIVATE_ADDRESSES.addSubnet('fc00::', 7, 'ipv6');
+PRIVATE_ADDRESSES.addSubnet('fe80::', 10, 'ipv6');
+
+/**
+ * True for a host on this computer or the local network, judged by its name or address alone.
+ * Expects `URL.hostname`, which already turns forms like `2130706433` into `127.0.0.1`.
+ */
+export function isPrivateHost(hostname: string): boolean {
+  const host = hostname.toLowerCase().replace(/^\[|\]$/g, '').replace(/\.$/, '');
+  const family = isIP(host);
+  if (family) return PRIVATE_ADDRESSES.check(host, family === 6 ? 'ipv6' : 'ipv4');
+  return !host.includes('.') || host.endsWith('.localhost') || host.endsWith('.local');
+}
+
+/** An external address for the confirm dialog: complete, or with the size of the hidden part. */
+export function formatExternalUrlForPrompt(url: string): string {
+  if (url.length <= 1000) return url;
+  return `${url.slice(0, 700)}\n… (${url.length - 900} karakter gizlendi) …\n${url.slice(-200)}`;
 }
 
 const NON_TLD_FILE_EXTENSIONS = new Set([

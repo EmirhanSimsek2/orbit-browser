@@ -20,7 +20,7 @@ import {
   resolveMediaPermissionKeys,
   rewriteUserAgentHeader,
 } from './tabPolicy';
-import { extractHostname, isAllowedExternalScheme } from './urlUtils';
+import { extractHostname, formatExternalUrlForPrompt, isAllowedExternalScheme } from './urlUtils';
 
 export { buildChromeUserAgent };
 export const CHROME_USER_AGENT = buildChromeUserAgent();
@@ -60,6 +60,12 @@ function downloadSourceHost(url: string): string {
 
 /** After "İptal", the same site cannot raise another external-app dialog for this long. */
 const EXTERNAL_DENY_COOLDOWN_MS = 10_000;
+/** After "Şimdi Değil", the same permission request is refused without a dialog for this long. */
+const PERMISSION_DISMISS_COOLDOWN_MS = 60_000;
+/** How often to look for new filter lists; the engine downloads them only when they are 7 days old. */
+const ADBLOCK_CHECK_INTERVAL_MS = 6 * 60 * 60 * 1000;
+
+const isPrivatePartition = (partition: string): boolean => !partition.startsWith('persist:');
 
 export class SessionPolicy {
   private window: BaseWindow;
@@ -72,11 +78,18 @@ export class SessionPolicy {
   private onMediaGrantsChanged: (webContentsId: number) => void;
   /** Camera/microphone access given to the current page of each WebContents. */
   private mediaGrants = new Map<number, MediaGrant[]>();
-  private downloads = new Map<string, { state: DownloadItemState; item?: DownloadItem }>();
+  private downloads = new Map<
+    string,
+    { state: DownloadItemState; partition: string; item?: DownloadItem }
+  >();
+  /** Private sessions whose workspace is gone; a page that is still closing may start a download. */
+  private closedPartitions = new Set<string>();
   private externalPromptInFlight = false;
   private externalDeniedUntil = new Map<string, number>();
   private permissionPrompts = new Map<string, Promise<boolean>>();
+  private permissionDismissedUntil = new Map<string, number>();
   private adblockEngine: AdblockEngine;
+  private adblockTimer: NodeJS.Timeout;
 
   constructor(
     window: BaseWindow,
@@ -93,8 +106,19 @@ export class SessionPolicy {
     this.onDownloadsChanged = onDownloadsChanged;
     this.onMediaGrantsChanged = onMediaGrantsChanged;
     this.adblockEngine = new AdblockEngine(dataDir);
-    void this.adblockEngine.ensureUpToDate((url) => net.fetch(url));
+    this.updateAdblockLists();
+    this.adblockTimer = setInterval(() => this.updateAdblockLists(), ADBLOCK_CHECK_INTERVAL_MS);
     this.loadPermissions();
+  }
+
+  dispose(): void {
+    clearInterval(this.adblockTimer);
+  }
+
+  /** Download newer filter lists if they are due. Nothing is requested while the blocker is off. */
+  updateAdblockLists(): void {
+    if (!this.getSettings().adBlockerEnabled) return;
+    void this.adblockEngine.ensureUpToDate((url) => net.fetch(url));
   }
 
   private loadPermissions(): void {
@@ -174,6 +198,9 @@ export class SessionPolicy {
 
   clearPartitionPermissions(partition: string): void {
     const prefix = `${partition}|`;
+    for (const key of Array.from(this.permissionDismissedUntil.keys())) {
+      if (key.startsWith(prefix)) this.permissionDismissedUntil.delete(key);
+    }
     let changed = false;
     for (const key of Array.from(this.permissionMemory.keys())) {
       if (key.startsWith(prefix)) {
@@ -186,8 +213,10 @@ export class SessionPolicy {
     }
   }
 
-  getDownloads(): DownloadItemState[] {
+  /** Downloads of a private workspace are listed only while that workspace is active. */
+  getDownloads(activePartition: string): DownloadItemState[] {
     return Array.from(this.downloads.values())
+      .filter((d) => !isPrivatePartition(d.partition) || d.partition === activePartition)
       .map((d) => ({ ...d.state }))
       .sort((a, b) => b.startedAt - a.startedAt)
       .slice(0, 30);
@@ -233,10 +262,27 @@ export class SessionPolicy {
     }
   }
 
-  clearFinishedDownloads(): void {
+  /** Clears what getDownloads() lists: another private workspace's downloads are not touched. */
+  clearFinishedDownloads(activePartition: string): void {
     for (const [id, entry] of this.downloads) {
+      if (isPrivatePartition(entry.partition) && entry.partition !== activePartition) continue;
       if (entry.state.state !== 'progressing') {
         this.downloads.delete(id);
+      }
+    }
+    this.onDownloadsChanged();
+  }
+
+  /** A private workspace was closed: stop its running downloads and forget all of them. */
+  closePrivatePartition(partition: string): void {
+    this.closedPartitions.add(partition);
+    for (const [id, entry] of this.downloads) {
+      if (entry.partition !== partition) continue;
+      this.downloads.delete(id);
+      try {
+        entry.item?.cancel(); // an interrupted one too: it could still be resumed
+      } catch {
+        // already gone
       }
     }
     this.onDownloadsChanged();
@@ -319,6 +365,12 @@ export class SessionPolicy {
 
       const rawOrigin = details.requestingUrl || (!wc.isDestroyed() ? wc.getURL() : '');
       const origin = this.normalizeOrigin(rawOrigin);
+      // The user knows the page in the address bar, not the frame inside it. mainFrame.url is the
+      // loaded page; getURL() may already name the address the user is going to.
+      const embedderHost =
+        details.isMainFrame === false
+          ? (!wc.isDestroyed() && extractHostname(wc.mainFrame.url)) || 'Bilinmeyen sayfa'
+          : null;
 
       // Special strict handling for external protocol launches:
       // NEVER remembered permanently, blocks dangerous OS schemes, always shows exact target URL!
@@ -352,12 +404,16 @@ export class SessionPolicy {
           return;
         }
         const mediaLabel = getMediaPermissionLabel(undecided);
-        void this.promptForPermissionKeys(partition, origin, undecided, mediaLabel).then(
-          (allowed) => {
-            if (allowed && !wc.isDestroyed()) this.recordMediaGrants(wc.id, origin, subkeys);
-            callback(allowed);
-          }
-        );
+        void this.promptForPermissionKeys(
+          partition,
+          origin,
+          undecided,
+          mediaLabel,
+          embedderHost
+        ).then((allowed) => {
+          if (allowed && !wc.isDestroyed()) this.recordMediaGrants(wc.id, origin, subkeys);
+          callback(allowed);
+        });
         return;
       }
 
@@ -374,15 +430,23 @@ export class SessionPolicy {
         return;
       }
 
-      void this.promptForPermissionKeys(partition, origin, [permission], label).then(
-        (allowed) => {
-          callback(allowed);
-        }
-      );
+      void this.promptForPermissionKeys(
+        partition,
+        origin,
+        [permission],
+        label,
+        embedderHost
+      ).then((allowed) => {
+        callback(allowed);
+      });
     });
 
     // 4. Download Manager (`will-download`)
-    ses.on('will-download', (_event, item) => {
+    ses.on('will-download', (event, item) => {
+      if (this.closedPartitions.has(partition)) {
+        event.preventDefault();
+        return;
+      }
       const id = `dl-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 6)}`;
       const dlState: DownloadItemState = {
         id,
@@ -395,7 +459,7 @@ export class SessionPolicy {
         startedAt: Date.now(),
       };
 
-      this.downloads.set(id, { state: dlState, item });
+      this.downloads.set(id, { state: dlState, partition, item });
       this.onDownloadsChanged();
 
       let lastNotify = 0;
@@ -475,14 +539,13 @@ export class SessionPolicy {
     } catch {
       return false;
     }
-    const displayUrl = externalUrl.length > 180 ? `${externalUrl.slice(0, 180)}…` : externalUrl;
     this.externalPromptInFlight = true;
     try {
       const res = await dialog.showMessageBox(this.window, {
         type: 'warning',
         title: 'Harici Uygulama Açma İsteği',
         message: `${origin} harici bir uygulama açmak istiyor (${scheme})`,
-        detail: `Hedef adres:\n${displayUrl}\n\nGüvenlik nedeniyle bu izin kalıcı olarak hatırlanmaz.`,
+        detail: `Hedef adres:\n${formatExternalUrlForPrompt(externalUrl)}\n\nGüvenlik nedeniyle bu izin kalıcı olarak hatırlanmaz.`,
         buttons: ['Aç', 'İptal'],
         defaultId: 1,
         cancelId: 1,
@@ -504,14 +567,22 @@ export class SessionPolicy {
     partition: string,
     origin: string,
     permissionKeys: string[],
-    label: string
+    label: string,
+    embedderHost: string | null
   ): Promise<boolean> {
-    const promptKey = `${partition}|${origin}|${permissionKeys.join('+')}`;
+    const promptKey = `${partition}|${origin}|${permissionKeys.join('+')}|${embedderHost ?? ''}`;
     const pending = this.permissionPrompts.get(promptKey);
     if (pending) return pending;
-    const prompt = this.showPermissionPrompt(partition, origin, permissionKeys, label).finally(() =>
-      this.permissionPrompts.delete(promptKey)
-    );
+    // A page must not be able to bring the dialog back until the user gives in
+    if (Date.now() < (this.permissionDismissedUntil.get(promptKey) ?? 0)) return Promise.resolve(false);
+    const prompt = this.showPermissionPrompt(
+      partition,
+      origin,
+      permissionKeys,
+      label,
+      embedderHost,
+      promptKey
+    ).finally(() => this.permissionPrompts.delete(promptKey));
     this.permissionPrompts.set(promptKey, prompt);
     return prompt;
   }
@@ -520,20 +591,29 @@ export class SessionPolicy {
     partition: string,
     origin: string,
     permissionKeys: string[],
-    label: string
+    label: string,
+    embedderHost: string | null,
+    promptKey: string
   ): Promise<boolean> {
     try {
       const res = await dialog.showMessageBox(this.window, {
         type: 'question',
         title: 'Site İzni İsteği',
-        message: `${origin} şu izni istiyor: ${label}`,
-        detail: 'Bu karar yalnızca aktif workspace konteyneri için hatırlanır.',
-        buttons: ['İzin Ver', 'Reddet'],
-        defaultId: 1,
-        cancelId: 1,
+        message: embedderHost
+          ? `${origin} (${embedderHost} sayfasının içinde) şu izni istiyor: ${label}`
+          : `${origin} şu izni istiyor: ${label}`,
+        detail:
+          '"İzin Ver" ve "Reddet" yalnızca aktif workspace konteyneri için hatırlanır. "Şimdi Değil" hatırlanmaz; site en erken bir dakika sonra yeniden sorabilir.',
+        buttons: ['İzin Ver', 'Reddet', 'Şimdi Değil'],
+        defaultId: 2,
+        cancelId: 2,
         noLink: true,
       });
 
+      if (res.response === 2) {
+        this.permissionDismissedUntil.set(promptKey, Date.now() + PERMISSION_DISMISS_COOLDOWN_MS);
+        return false;
+      }
       const allowed = res.response === 0;
       const decision: PermissionDecision = allowed ? 'allow' : 'deny';
       for (const permKey of permissionKeys) {

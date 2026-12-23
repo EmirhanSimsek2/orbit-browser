@@ -65,7 +65,11 @@ State has **one owner**: the Electron main process. The React renderer is a pure
 - Keep `mainWindow` locked: block `will-navigate` away from `index.html`, deny `setWindowOpenHandler`, block external `dragover`/`drop` in the renderer, keep the strict CSP in `index.html`, and register every IPC handler through `handleSecure` (normalized case-insensitive `fileURLToPath` check on Windows).
 - Page-originated links (`setWindowOpenHandler`, context menu) must **only** allow `http:` / `https:`. Never let web pages load `file://` or `javascript:`.
 - Pages get a clean Chrome User-Agent, except `accounts.google.com` / `accounts.youtube.com`, whose requests carry Electron's own one (`rewriteUserAgentHeader`): Google rejects sign-in from a browser that claims to be Chrome.
-- Permissions are **deny by default**. `openExternal` must use the `ALLOWED_EXTERNAL_SCHEMES` allowlist, always prompt with the exact target URL, and **never** be remembered.
+- Permissions are **deny by default**. `openExternal` must use the `ALLOWED_EXTERNAL_SCHEMES` allowlist, always prompt with the exact target URL (`formatExternalUrlForPrompt` says how much of a very long one is hidden), and **never** be remembered.
+- A permission prompt for a frame also names the page around it. "Şimdi Değil" (default and Esc) is not remembered, but the same request is then refused silently for 60 s.
+- The default session runs only the shell and refuses every permission check and request.
+- Page icons are fetched by main, so a page on a public host must not name one on a private host (`isPrivateHost`), redirects included. Use `createFaviconFetcher` (`net.request`), never `session.fetch`; cookies go only to the page's own origin. Known limit: a public DNS name that resolves to a private IP is not detected.
+- Filter lists are requested only while the ad blocker is on (`updateAdblockLists`).
 - `did-navigate-in-page` and similar events fire for **iframes** too: check `isMainFrame` before using their URL. The OAuth popup title must only show the committed main-frame URL.
 - Pages may open a limited number of tabs and sign-in popups in a short time (`SlidingWindowLimiter`), and only an attached (visible) page may bring its new tab to the front.
 - `user:pass@` in an address is used for that one load only. Everything that is kept or shown (`tab.url`, `tab.error.url`, history, closed tabs) goes through `stripUrlCredentials`; load the full address with `loadUrlInTab(tab, url)`. Saved bookmarks keep theirs.
@@ -84,7 +88,7 @@ State has **one owner**: the Electron main process. The React renderer is a pure
 - Clear a web session only through `clearSessionData()`: it puts the session's pages to sleep, waits until they are gone (unload handlers can still write), blocks new loads, then clears storage, cache and HTTP logins. Say "temizlendi" only when it resolves true, and call `syncActiveView()` afterwards.
 - When the user clears history or purges a workspace, `.bak` must get the new content as well: `persist(true, true)` (`backupSyncPending` retries a failed write). Ordinary saves keep the previous state in `.bak`.
 - Snapshots are deleted one by one, after a native confirm, and only by a name that matches `SNAPSHOT_NAME_RE`.
-- Private (ephemeral) workspaces must leave nothing on disk: zoom and adblock overrides stay in memory. Essentials run in normal sessions, so they are hidden and refused (`activateTab`, `openSplitView`) while a private workspace is active.
+- Private (ephemeral) workspaces must leave nothing on disk: zoom and adblock overrides stay in memory, and the spelling dictionary cannot be extended. Their downloads are listed and cleared only while the workspace is active; closing it cancels the unfinished ones and forgets all (finished files stay). Essentials run in normal sessions, so they are hidden and refused (`activateTab`, `openSplitView`) while a private workspace is active.
 
 ### 3. `WebContentsView` & Windows Quirks
 - Native `WebContentsView` surfaces always render **above** HTML. Any overlay (modals, floating `CommandOmnibar`) must call `setOverlayOpen(true)` (detaching views while showing a `captureActivePage()` JPEG backdrop in `.viewport-frame`). Persistent UI such as toasts, Find-in-Page, Downloads, and History drawers must live inside the sidebar or top strip—never over the viewport.

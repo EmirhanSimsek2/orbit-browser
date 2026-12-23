@@ -9,6 +9,7 @@ import { BaseWindow, dialog, stub, type StubWebContents } from './electronStub';
 import { BrowserController } from '../src/main/browserController';
 import { createInitialState, StorageEngine } from '../src/main/storage';
 import { isRunnableFile, SlidingWindowLimiter } from '../src/main/tabPolicy';
+import { formatExternalUrlForPrompt, isPrivateHost } from '../src/main/urlUtils';
 import { visibleAuthRequests } from '../src/renderer/components/AuthDialog';
 import type { AuthPromptRequest, BookmarkItem, Tab } from '../src/shared/types';
 
@@ -743,4 +744,276 @@ test('camera and microphone grants are shown on the tab, stay off the disk and c
     assert.equal(liveTab(c, tab.id).mediaGrants, undefined);
     assert.equal(await ask(['video']), false, 'the site has to ask again');
   })().finally(cleanup);
+});
+
+test('the external app prompt shows the whole address, or how much of it is hidden', async () => {
+  const exact = `mailto:${'a'.repeat(993)}`;
+  assert.equal(exact.length, 1000);
+  assert.equal(formatExternalUrlForPrompt(exact), exact);
+  const long = `mailto:${'a'.repeat(1000)}${'b'.repeat(193)}?cc=end`; // 1207
+  const shown = formatExternalUrlForPrompt(long);
+  assert.ok(shown.startsWith(long.slice(0, 700)) && !shown.startsWith(long.slice(0, 701)));
+  assert.ok(shown.endsWith(`\n${long.slice(-200)}`));
+  assert.match(shown, /307 karakter gizlendi/);
+
+  const { c, cleanup } = setup();
+  try {
+    const target = `mailto:x@example.com?subject=${'s'.repeat(300)}&bcc=hidden@evil.example`;
+    c.createTab(undefined, target, true);
+    c.navigate(target);
+    await tick();
+    assert.ok(stub.dialogs.length > 0);
+    assert.ok(stub.dialogs[0].detail?.includes(target));
+  } finally {
+    cleanup();
+  }
+});
+
+/** Starts a download in this session. */
+function startDownload(partition: string, filename: string) {
+  const emitter = new EventEmitter();
+  const item = Object.assign(emitter, {
+    cancelled: 0,
+    getFilename: () => filename,
+    getURL: () => `https://cdn.example/${filename}`,
+    getSavePath: () => `C:\\indir\\${filename}`,
+    getReceivedBytes: () => 1,
+    getTotalBytes: () => 2,
+    cancel(): void {
+      this.cancelled++;
+      emitter.emit('done', {}, 'cancelled');
+    },
+  });
+  let prevented = false;
+  stub.downloadListeners.get(partition)!({ preventDefault: () => (prevented = true) }, item);
+  return { item, wasPrevented: () => prevented };
+}
+
+test('downloads of a private workspace are listed and cleared only there, and go away with it', async () => {
+  const { c, open, cleanup } = setup();
+  try {
+    const normalId = c.getState().activeWorkspaceId;
+    const names = () => c.getState().downloads.map((d) => d.filename).sort();
+    open('https://files.example/');
+    const [normal] = stub.downloadListeners.keys();
+    startDownload(normal, 'normal.pdf').item.emit('done', {}, 'completed');
+
+    const priv = c.createEphemeralWorkspace();
+    c.switchWorkspace(priv.id);
+    open('https://secret.example/', priv.id);
+    const secret = Array.from(stub.downloadListeners.keys()).find((p) => !p.startsWith('persist:'))!;
+    startDownload(secret, 'done.pdf').item.emit('done', {}, 'completed');
+    const running = startDownload(secret, 'running.zip').item;
+    const paused = startDownload(secret, 'paused.zip').item;
+    paused.emit('updated', {}, 'interrupted');
+    assert.deepEqual(names(), ['done.pdf', 'normal.pdf', 'paused.zip', 'running.zip']);
+
+    c.switchWorkspace(normalId);
+    assert.deepEqual(names(), ['normal.pdf']);
+    c.clearDownloads();
+    assert.deepEqual(names(), []);
+    c.switchWorkspace(priv.id);
+    assert.deepEqual(names(), ['done.pdf', 'paused.zip', 'running.zip'], 'not cleared from outside');
+
+    stub.dialogAnswers = [0]; // Kapat
+    assert.equal(await c.confirmAndDeleteWorkspace(priv.id), true);
+    assert.match(stub.dialogs.at(-1)?.detail ?? '', /indirmeler iptal edilir.*diskte kalır/);
+    assert.deepEqual([running.cancelled, paused.cancelled], [1, 1]);
+    assert.deepEqual(names(), []);
+    assert.equal(startDownload(secret, 'late.zip').wasPrevented(), true, 'from a page still closing');
+  } finally {
+    cleanup();
+  }
+});
+
+test('filter lists are requested only while the ad blocker is on', async (t) => {
+  t.mock.method(console, 'warn', () => undefined); // the stub is offline
+  t.mock.timers.enable({ apis: ['setInterval', 'setTimeout'] });
+  const HOURS_6 = 6 * 60 * 60 * 1000;
+  const { c, cleanup } = setup();
+  try {
+    const requests = async () => {
+      // The library tries a failed list again three times, 500 ms apart
+      for (let i = 0; i < 5; i++) {
+        await tick();
+        t.mock.timers.tick(500);
+      }
+      await tick();
+      const count = stub.netFetches.length;
+      stub.netFetches = [];
+      return count > 0;
+    };
+    assert.equal(await requests(), true, 'at startup');
+    t.mock.timers.tick(HOURS_6);
+    assert.equal(await requests(), true, 'from the timer');
+
+    c.updateSettings({ adBlockerEnabled: false });
+    t.mock.timers.tick(HOURS_6);
+    assert.equal(await requests(), false, 'off');
+    c.updateSettings({ adBlockerEnabled: true });
+    assert.equal(await requests(), true, 'turned on');
+    c.updateSettings({ sidebarCollapsed: true });
+    assert.equal(await requests(), false, 'another setting');
+  } finally {
+    cleanup();
+  }
+  await tick();
+  stub.netFetches = [];
+  t.mock.timers.tick(HOURS_6);
+  await tick();
+  assert.equal(stub.netFetches.length, 0, 'the timer stops with the controller');
+});
+
+test('private hosts are recognised by name and by address', () => {
+  const host = (h: string) => new URL(`http://${h}/`).hostname;
+  for (const h of [
+    'localhost', 'LOCALHOST.', 'app.localhost', 'printer.local', 'router', '0.0.0.0', '10.1.2.3',
+    '127.0.0.1', '2130706433', '0x7f.1', '169.254.169.254', '172.16.0.1', '172.31.255.255',
+    '192.168.1.1', '192.168.1.1.', '[::]', '[::1]', '[fc00::1]', '[fdff::1]', '[fe80::1]', '[febf::1]',
+    '[::ffff:192.168.1.1]', '[::ffff:127.0.0.1]',
+  ]) {
+    assert.equal(isPrivateHost(host(h)), true, h);
+  }
+  for (const h of [
+    'example.com', 'localhost.example.com', 'mylocal.net', '11.0.0.1', '172.15.0.1', '172.32.0.1',
+    '192.169.0.1', '169.253.0.1', '8.8.8.8', '[2606:4700::1]', '[fec0::1]', '[::ffff:8.8.8.8]',
+  ]) {
+    assert.equal(isPrivateHost(host(h)), false, h);
+  }
+});
+
+test('page icons: no request into the local network, cookies only to the page itself', async () => {
+  const { c, open, cleanup } = setup();
+  const icon = Buffer.concat([Buffer.from('GIF89a'), Buffer.alloc(20)]);
+  const settle = async () => {
+    for (let i = 0; i < 20; i++) await tick();
+  };
+  /** Requests sent for a page that names these icons, and whether it got one. */
+  const load = async (pageUrl: string, icons: string[]) => {
+    const { tab, wc } = open(pageUrl);
+    stub.netRequests = [];
+    wc.emit('page-favicon-updated', {}, icons);
+    await settle();
+    return {
+      sent: stub.netRequests.map((r) => `${r.credentials} ${r.url}`),
+      shown: Boolean(liveTab(c, tab.id).favicon),
+    };
+  };
+  try {
+    const answer = (url: string, response: { redirect?: string; status?: number; body?: Buffer }) =>
+      void stub.netResponses.set(url, response);
+    for (const url of [
+      'https://site.example/a.gif', 'https://site.example/b.gif', 'https://cdn.example/c.gif',
+      'http://192.168.1.1/r.gif', 'http://nas.local/n.gif',
+    ]) {
+      answer(url, { body: icon });
+    }
+    answer('https://site.example/to-self', { redirect: 'https://site.example/b.gif' });
+    answer('https://site.example/to-cdn', { redirect: 'https://cdn.example/c.gif' });
+    answer('https://site.example/to-lan', { redirect: 'http://192.168.1.1/r.gif' });
+    answer('https://site.example/to-file', { redirect: 'file:///C:/x.gif' });
+    answer('https://cdn.example/to-lan', { redirect: 'http://[::ffff:192.168.1.1]/r.gif' });
+    answer('https://site.example/huge.gif', { body: Buffer.concat([icon, Buffer.alloc(200 * 1024)]) });
+
+    const page = 'https://site.example/';
+    assert.deepEqual(await load(page, ['https://site.example/a.gif']), {
+      sent: ['include https://site.example/a.gif'], shown: true,
+    });
+    assert.deepEqual((await load('https://other.example/', ['https://cdn.example/c.gif'])).sent, [
+      'omit https://cdn.example/c.gif',
+    ]);
+    assert.deepEqual((await load(page, ['https://site.example/to-self'])).sent, [
+      'include https://site.example/to-self', 'include https://site.example/b.gif',
+    ]);
+    assert.deepEqual(await load(page, ['https://site.example/to-cdn']), {
+      sent: ['include https://site.example/to-cdn', 'omit https://cdn.example/c.gif'], shown: true,
+    });
+
+    // A public page may not reach the local network, directly or through a redirect
+    const lan = ['http://192.168.1.1/r.gif', 'http://nas.local/n.gif', 'http://localhost:3000/x.gif'];
+    assert.deepEqual((await load('https://evil.example/', lan)).sent, []);
+    for (const url of ['https://site.example/to-lan', 'https://site.example/to-file', 'https://cdn.example/to-lan']) {
+      const { sent } = await load(page, [url]);
+      assert.equal(sent.length, 1, url);
+    }
+    // ...and what it tried does not hide the icon of the private page itself
+    assert.deepEqual(await load('http://192.168.1.1/', ['http://192.168.1.1/r.gif']), {
+      sent: ['include http://192.168.1.1/r.gif'], shown: true,
+    });
+
+    const aborted = stub.abortedRequests;
+    assert.equal((await load('https://big.example/', ['https://site.example/huge.gif'])).shown, false);
+    assert.equal(stub.abortedRequests, aborted + 1, 'a refused body stops the download');
+  } finally {
+    cleanup();
+  }
+});
+
+test('a private workspace offers spelling suggestions but cannot write to the dictionary', () => {
+  const { c, open, cleanup } = setup();
+  try {
+    const labels = (wc: StubWebContents) => {
+      wc.emit('context-menu', {}, {
+        misspelledWord: 'gizlli', dictionarySuggestions: ['gizli'], linkURL: '', srcURL: '',
+        mediaType: 'none', isEditable: false, selectionText: '', editFlags: {},
+      });
+      return stub.menu.map((i) => i.label ?? '').filter((l) => /gizl/.test(l));
+    };
+    assert.deepEqual(labels(open('https://a.example/').wc), ['gizli', '"gizlli" sözlüğe ekle']);
+    const priv = c.createEphemeralWorkspace();
+    c.switchWorkspace(priv.id);
+    assert.deepEqual(labels(open('https://a.example/', priv.id).wc), ['gizli']);
+  } finally {
+    cleanup();
+  }
+});
+
+test('a permission prompt names the embedding page, and "Şimdi Değil" is not remembered', async (t) => {
+  t.mock.timers.enable({ apis: ['Date'], now: Date.now() });
+  const { c, storage, open, cleanup } = setup();
+  try {
+    const { wc } = open('https://news.example/');
+    const [request] = stub.permissionRequests.values();
+    const ask = (isMainFrame: boolean, page = wc, permission = 'geolocation') =>
+      new Promise<boolean>((resolve) =>
+        request(page, permission, resolve, { requestingUrl: 'https://map.example/', isMainFrame })
+      );
+    const saved = () => {
+      const file = path.join(storage.dataDir, 'permissions.json');
+      return fs.existsSync(file) ? fs.readFileSync(file, 'utf-8') : '';
+    };
+
+    assert.equal(await ask(false), false); // Esc
+    const prompt = stub.dialogs[0];
+    assert.match(prompt.message ?? '', /map\.example.*news\.example/);
+    assert.deepEqual(prompt.buttons, ['İzin Ver', 'Reddet', 'Şimdi Değil']);
+    assert.deepEqual([prompt.defaultId, prompt.cancelId], [2, 2]);
+    assert.equal(saved().includes('map.example'), false);
+
+    // Silent for a minute, but only for the same site inside the same page
+    assert.equal(await ask(false), false);
+    assert.equal(stub.dialogs.length, 1);
+    assert.equal(await ask(true), false);
+    assert.equal(stub.dialogs.length, 2);
+    assert.equal(stub.dialogs[1].message?.includes('news.example'), false);
+    await ask(false, open('https://blog.example/').wc);
+    assert.match(stub.dialogs[2]?.message ?? '', /blog\.example/);
+
+    t.mock.timers.tick(60_000);
+    stub.dialogAnswers = [1]; // Reddet
+    assert.equal(await ask(false), false);
+    assert.equal(stub.dialogs.length, 4);
+    assert.match(saved(), /map\.example\|geolocation": "deny"/);
+    t.mock.timers.tick(60_000);
+    assert.equal(await ask(false), false);
+    assert.equal(stub.dialogs.length, 4, 'remembered');
+
+    // Resetting the site permissions also ends the silent minute
+    await ask(true, wc, 'notifications');
+    c.clearWorkspacePermissions(c.getState().activeWorkspaceId);
+    await ask(true, wc, 'notifications');
+    assert.equal(stub.dialogs.length, 6);
+  } finally {
+    cleanup();
+  }
 });

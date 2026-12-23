@@ -1,6 +1,7 @@
 import {
   BaseWindow,
   nativeImage,
+  net,
   session,
   WebContentsView,
   type Input,
@@ -27,7 +28,12 @@ import {
   isTrustedAuthPopupUrl,
   SlidingWindowLimiter,
 } from './tabPolicy';
-import { encodeFaviconBufferWithNativeImage, FaviconCache } from './faviconService';
+import {
+  createFaviconFetcher,
+  encodeFaviconBufferWithNativeImage,
+  FaviconCache,
+  isFaviconUrlAllowed,
+} from './faviconService';
 
 export interface SavedTabHistory {
   entries: NavigationEntry[];
@@ -804,17 +810,22 @@ export class ViewManager {
       }
     });
 
+    // The loaded page. tab.url and getURL() may already name the address the user is going to.
+    let committedUrl = '';
+
     wc.on('page-favicon-updated', (_e, favicons) => {
       const current = this.callbacks.getTab(tab.id);
       if (!current || !favicons.length) return;
+      const pageUrl = committedUrl;
       const expectedHost = current.url ? extractHostname(current.url) : null;
       const tabPartition = this.callbacks.getTabPartition(tab.id);
       const tabSes = session.fromPartition(tabPartition);
       void this.faviconCache
         .resolveFavicon(
           tabPartition,
-          favicons,
-          (url, signal) => tabSes.fetch(url, { signal, credentials: 'same-origin' }),
+          // Refused here, so that a public page cannot put a failure in the cache for a private one
+          favicons.filter((url) => /^data:/i.test(url.trim()) || isFaviconUrlAllowed(pageUrl, url)),
+          createFaviconFetcher(pageUrl, (options) => net.request({ ...options, session: tabSes })),
           (buf) => encodeFaviconBufferWithNativeImage(buf, (b) => nativeImage.createFromBuffer(b))
         )
         .then((dataUrl) => {
@@ -838,6 +849,7 @@ export class ViewManager {
     let faviconHost = tab.url ? extractHostname(tab.url) : null;
 
     wc.on('did-navigate', (_e, rawUrl) => {
+      committedUrl = rawUrl;
       const current = this.callbacks.getTab(tab.id);
       if (!current) return;
       const url = stripUrlCredentials(rawUrl);
