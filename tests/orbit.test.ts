@@ -1232,6 +1232,20 @@ test('FaviconCache & limits (Y4-C): isolates partitions, enforces LRU cap, byte 
   );
 });
 
+test('App icon: assets/orbit.ico holds a transparent PNG for every Windows icon size', () => {
+  const ico = fs.readFileSync(path.resolve(process.cwd(), 'assets/orbit.ico'));
+  const sizes: number[] = [];
+  for (let i = 0; i < ico.readUInt16LE(4); i++) {
+    const at = 6 + i * 16;
+    const png = ico.subarray(ico.readUInt32LE(at + 12), ico.readUInt32LE(at + 12) + ico.readUInt32LE(at + 8));
+    assert.equal(png.toString('latin1', 1, 4), 'PNG');
+    assert.equal(png.readUInt32BE(16), ico[at] || 256, 'directory and PNG agree on the size');
+    assert.equal(png[25], 6, 'RGBA, so the background can be transparent');
+    sizes.push(png.readUInt32BE(16));
+  }
+  assert.deepEqual(sizes, [16, 20, 24, 32, 40, 48, 64, 128, 256]);
+});
+
 test('Favicon decoding (Y4 ICO/GIF/WebP/SVG): parses real assets/orbit.ico, handles BMP-ICO/GIF/WebP, rejects spoofed SVG', () => {
   const PNG_MAGIC = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
   // Realistic Electron 45 nativeImage decoder: returns isEmpty()=true for ICO/GIF/WebP, decodes PNG only
