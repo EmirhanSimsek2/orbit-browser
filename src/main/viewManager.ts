@@ -16,7 +16,11 @@ import type {
 import { SessionPolicy } from './sessionPolicy';
 import { showWebPageContextMenu } from './menuFactory';
 import { extractHostname, isAllowedExternalScheme, sanitizePageUrl } from './urlUtils';
-import { formatAuthPopupWindowTitle, isTrustedAuthPopupUrl } from './tabPolicy';
+import {
+  formatAuthPopupWindowTitle,
+  isTrustedAuthPopupUrl,
+  SlidingWindowLimiter,
+} from './tabPolicy';
 import { encodeFaviconBufferWithNativeImage, FaviconCache } from './faviconService';
 
 export interface SavedTabHistory {
@@ -42,6 +46,22 @@ export interface ViewManagerCallbacks {
   onAuthRequired: (req: AuthPromptRequest) => void;
   onAuthCancelled: (requestId: string) => void;
   onToast: (message: string) => void;
+  /** Ask the user whether to leave a page that has unsaved changes (true = leave). */
+  confirmLeavePage: (tabId: string) => boolean;
+  /** The page's WebContents is gone (close confirmed by the user, or window.close()). */
+  onPageClosed: (tabId: string) => void;
+  /** Known favicon for this URL inside the tab's own container, if any. */
+  getStoredFavicon: (tabId: string, url: string) => string | undefined;
+}
+
+const MAX_PAGE_OPENED_TABS = 6;
+const PAGE_OPENED_TABS_WINDOW_MS = 3000;
+/** A hung page must never keep its tab open forever. */
+const CLOSE_TIMEOUT_MS = 3000;
+
+/** `webContents` is undefined once a view's contents are destroyed (e.g. window.close()). */
+function isLive(view: WebContentsView | undefined): view is WebContentsView {
+  return Boolean(view?.webContents && !view.webContents.isDestroyed());
 }
 
 export class ViewManager {
@@ -56,6 +76,11 @@ export class ViewManager {
   private viewportBounds: ViewportBounds = { x: 266, y: 32, width: 1000, height: 780 };
   private activeSplit: { leftId: string; rightId: string; ratio: number } | null = null;
   private overlayOpen = false;
+  private pendingCloses = new Map<string, NodeJS.Timeout>();
+  private pageOpenLimiter = new SlidingWindowLimiter(
+    MAX_PAGE_OPENED_TABS,
+    PAGE_OPENED_TABS_WINDOW_MS
+  );
   private fullscreenTabId: string | null = null;
   private pendingAuth = new Map<
     string,
@@ -111,7 +136,7 @@ export class ViewManager {
 
     // Ensure background page exits DOM fullscreen if we switched away (e.g. Ctrl+Tab)
     const prevView = this.views.get(prevTabId);
-    if (prevView && !prevView.webContents.isDestroyed()) {
+    if (isLive(prevView)) {
       prevView.webContents
         .executeJavaScript('if (document.fullscreenElement) { document.exitFullscreen().catch(() => {}); }')
         .catch(() => {});
@@ -128,7 +153,7 @@ export class ViewManager {
 
   isTabProtectedFromSleep(tabId: string): boolean {
     const view = this.views.get(tabId);
-    if (!view || view.webContents.isDestroyed()) return false;
+    if (!isLive(view)) return false;
     if (view.webContents.isCurrentlyAudible()) return true;
     if (this.sessionPolicy.hasActiveMediaPermission(view.webContents.id)) return true;
     return false;
@@ -136,8 +161,7 @@ export class ViewManager {
 
   getView(tabId: string): WebContentsView | undefined {
     const v = this.views.get(tabId);
-    if (!v || v.webContents.isDestroyed()) return undefined;
-    return v;
+    return isLive(v) ? v : undefined;
   }
 
   setViewportBounds(bounds: ViewportBounds): void {
@@ -167,7 +191,7 @@ export class ViewManager {
     if (this.fullscreenTabId) {
       const content = this.window.getContentBounds();
       const view = this.views.get(this.fullscreenTabId);
-      if (view && !view.webContents.isDestroyed() && content.width > 0 && content.height > 0) {
+      if (isLive(view) && content.width > 0 && content.height > 0) {
         view.setBounds({ x: 0, y: 0, width: content.width, height: content.height });
       }
       return;
@@ -186,14 +210,14 @@ export class ViewManager {
       const leftView = this.attachedViewIds.has(this.activeSplit.leftId)
         ? this.views.get(this.activeSplit.leftId)
         : undefined;
-      if (leftView && !leftView.webContents.isDestroyed()) {
+      if (isLive(leftView)) {
         leftView.setBounds({ x: b.x, y: b.y, width: leftW, height: b.height });
       }
 
       const rightView = this.attachedViewIds.has(this.activeSplit.rightId)
         ? this.views.get(this.activeSplit.rightId)
         : undefined;
-      if (rightView && !rightView.webContents.isDestroyed()) {
+      if (isLive(rightView)) {
         rightView.setBounds({ x: rightX, y: b.y, width: rightW, height: b.height });
       }
       return;
@@ -201,7 +225,7 @@ export class ViewManager {
 
     for (const tabId of this.attachedViewIds) {
       const view = this.views.get(tabId);
-      if (view && !view.webContents.isDestroyed()) {
+      if (isLive(view)) {
         view.setBounds(b);
       }
     }
@@ -310,7 +334,7 @@ export class ViewManager {
   /** Save back/forward history before destroying view so hibernation preserves history! */
   sleepView(tabId: string): void {
     const view = this.views.get(tabId);
-    if (view && !view.webContents.isDestroyed()) {
+    if (isLive(view)) {
       try {
         const entries = view.webContents.navigationHistory.getAllEntries();
         const index = view.webContents.navigationHistory.getActiveIndex();
@@ -356,7 +380,40 @@ export class ViewManager {
     }
   }
 
+  focusView(tabId: string): void {
+    if (this.attachedViewIds.has(tabId)) {
+      this.getView(tabId)?.webContents.focus();
+    }
+  }
+
+  /**
+   * Close a page the way a browser does: `beforeunload` runs first, so the user can keep a page
+   * with unsaved changes. Returns false when there is no live page and the tab can go right away.
+   */
+  requestClose(tabId: string): boolean {
+    const view = this.getView(tabId);
+    if (!view) return false;
+    if (this.pendingCloses.has(tabId)) return true;
+    this.pendingCloses.set(
+      tabId,
+      setTimeout(() => {
+        this.cancelPendingClose(tabId);
+        this.callbacks.onPageClosed(tabId);
+      }, CLOSE_TIMEOUT_MS)
+    );
+    view.webContents.close({ waitForBeforeUnload: true });
+    return true;
+  }
+
+  private cancelPendingClose(tabId: string): void {
+    const timer = this.pendingCloses.get(tabId);
+    if (timer) clearTimeout(timer);
+    this.pendingCloses.delete(tabId);
+  }
+
   destroyView(tabId: string, clearSavedHistory = true): void {
+    this.cancelPendingClose(tabId);
+    this.pageOpenLimiter.clear(tabId);
     this.cancelPendingAuthForTab(tabId);
     this.exitFullscreenIfNeeded(tabId);
     if (clearSavedHistory) {
@@ -377,7 +434,7 @@ export class ViewManager {
     if (view) {
       this.views.delete(tabId);
       try {
-        if (!view.webContents.isDestroyed()) {
+        if (isLive(view)) {
           this.sessionPolicy.clearWebContentsTracking(view.webContents.id);
           view.webContents.close();
         }
@@ -387,7 +444,7 @@ export class ViewManager {
     }
   }
 
-  destroyAll(): void {
+  cancelAllPendingAuth(): void {
     for (const [reqId, entry] of this.pendingAuth) {
       this.callbacks.onAuthCancelled(reqId);
       try {
@@ -397,11 +454,18 @@ export class ViewManager {
       }
     }
     this.pendingAuth.clear();
+  }
+
+  destroyAll(): void {
+    for (const tabId of Array.from(this.pendingCloses.keys())) {
+      this.cancelPendingClose(tabId);
+    }
+    this.cancelAllPendingAuth();
     this.exitFullscreenIfNeeded();
     this.detachAll();
     for (const [, view] of this.views) {
       try {
-        if (!view.webContents.isDestroyed()) {
+        if (isLive(view)) {
           this.sessionPolicy.clearWebContentsTracking(view.webContents.id);
           view.webContents.close();
         }
@@ -415,7 +479,7 @@ export class ViewManager {
 
   ensureViewForTab(tab: Tab, loadCurrentUrl = true): WebContentsView {
     const existing = this.views.get(tab.id);
-    if (existing && !existing.webContents.isDestroyed()) {
+    if (isLive(existing)) {
       return existing;
     }
 
@@ -445,6 +509,7 @@ export class ViewManager {
 
     // Clicking inside a Split View pane automatically focuses that tab in the browser chrome
     wc.on('focus', () => {
+      if (!this.attachedViewIds.has(tab.id)) return;
       this.callbacks.onTabFocused(tab.id);
     });
 
@@ -485,28 +550,36 @@ export class ViewManager {
         };
       }
 
-      const activate = disposition !== 'background-tab';
+      if (!this.pageOpenLimiter.tryAcquire(tab.id)) {
+        this.callbacks.onToast('Bu sayfa çok fazla sekme açmaya çalıştı, fazlası engellendi.');
+        return { action: 'deny' };
+      }
+      // Only a page the user is looking at may bring its new tab to the front
+      const activate = disposition !== 'background-tab' && this.attachedViewIds.has(tab.id);
       this.callbacks.onOpenPageUrlInTab(tab.id, safeUrl, activate);
       return { action: 'deny' };
     });
 
     // Harden spawned OAuth popup windows too (always display real origin in title bar)
-    wc.on('did-create-window', (childWin, details) => {
+    wc.on('did-create-window', (childWin) => {
       childWin.setMenuBarVisibility(false);
-      const syncPopupTitle = (explicitUrl?: string, explicitTitle?: string) => {
+      // Always read the committed main-frame URL: navigation events also fire for iframes, and an
+      // iframe's URL in this title would let a phishing popup claim a trusted origin.
+      const syncPopupTitle = (explicitTitle?: string) => {
         if (childWin.isDestroyed()) return;
-        const navUrl = explicitUrl || childWin.webContents.getURL() || details.url || '';
+        const navUrl = childWin.webContents.getURL();
         const title = explicitTitle ?? childWin.webContents.getTitle();
         childWin.setTitle(formatAuthPopupWindowTitle(navUrl, title));
       };
-      syncPopupTitle(details.url, '');
+      syncPopupTitle('');
       childWin.on('page-title-updated', (event, title) => {
         event.preventDefault();
-        syncPopupTitle(undefined, title);
+        syncPopupTitle(title);
       });
-      childWin.webContents.on('did-navigate', (_e, navUrl) => syncPopupTitle(navUrl));
-      childWin.webContents.on('did-navigate-in-page', (_e, navUrl) => syncPopupTitle(navUrl));
-      childWin.webContents.on('did-redirect-navigation', (_e, navUrl) => syncPopupTitle(navUrl));
+      childWin.webContents.on('did-navigate', () => syncPopupTitle());
+      childWin.webContents.on('did-navigate-in-page', (_e, _url, isMainFrame) => {
+        if (isMainFrame) syncPopupTitle();
+      });
       childWin.webContents.setWindowOpenHandler(({ url }) => {
         if (isAllowedExternalScheme(url)) {
           const origin =
@@ -516,7 +589,7 @@ export class ViewManager {
           return { action: 'deny' };
         }
         const safeUrl = sanitizePageUrl(url);
-        if (safeUrl) {
+        if (safeUrl && this.pageOpenLimiter.tryAcquire(tab.id)) {
           this.callbacks.onOpenPageUrlInTab(tab.id, safeUrl, true);
         }
         return { action: 'deny' };
@@ -549,6 +622,31 @@ export class ViewManager {
         event.preventDefault();
         this.callbacks.onToast('Web sayfalarının yerel dosyalara yönlendirmesi engellendi.');
       }
+    });
+
+    // Unsaved form data: Electron silently blocks the navigation unless we ask the user
+    wc.on('will-prevent-unload', (event) => {
+      // The page answered, so it is not hung: never force-close it while the user is deciding
+      this.cancelPendingClose(tab.id);
+      if (this.callbacks.confirmLeavePage(tab.id)) {
+        event.preventDefault(); // ignore the page's beforeunload handler and leave
+        return;
+      }
+      const current = this.callbacks.getTab(tab.id);
+      if (!current) return;
+      current.loading = false;
+      // getURL() may still report the cancelled address, so put back the committed one
+      const history = wc.navigationHistory;
+      const committed = history.getEntryAtIndex(history.getActiveIndex())?.url;
+      if (committed) current.url = committed;
+      this.callbacks.onTabRuntimeChanged(tab.id, 'normal');
+    });
+
+    wc.once('destroyed', () => {
+      setImmediate(() => {
+        // destroyView() / destroyAll() already removed the view when we closed it ourselves
+        if (this.views.get(tab.id) === view) this.callbacks.onPageClosed(tab.id);
+      });
     });
 
     const syncNavFlags = (persist: TabPersistMode) => {
@@ -590,7 +688,7 @@ export class ViewManager {
       if (wc.isDestroyed()) return;
       const url = wc.getURL();
       if (!url || (!url.startsWith('http://') && !url.startsWith('https://'))) return;
-      const css = this.sessionPolicy.getCosmeticCssForPage(url);
+      const css = this.sessionPolicy.getCosmeticCssForPage(url, partition);
       if (css) {
         void wc.insertCSS(css).catch(() => {});
       }
@@ -639,9 +737,18 @@ export class ViewManager {
         });
     });
 
+    // Host of the page the current favicon belongs to
+    let faviconHost = tab.url ? extractHostname(tab.url) : null;
+
     wc.on('did-navigate', (_e, url) => {
       const current = this.callbacks.getTab(tab.id);
       if (!current) return;
+      const host = extractHostname(url);
+      if (host !== faviconHost) {
+        // Never show the previous site's icon on a new site
+        current.favicon = this.callbacks.getStoredFavicon(tab.id, url);
+        faviconHost = host;
+      }
       this.sessionPolicy.clearWebContentsTracking(wc.id);
       current.url = url;
       this.callbacks.onPageVisited(tab.id, url, current.title, current.favicon);
@@ -651,7 +758,8 @@ export class ViewManager {
       syncNavFlags('normal');
     });
 
-    wc.on('did-navigate-in-page', (_e, url) => {
+    wc.on('did-navigate-in-page', (_e, url, isMainFrame) => {
+      if (!isMainFrame) return; // iframes must not end up in history
       const current = this.callbacks.getTab(tab.id);
       if (!current) return;
       current.url = url;
@@ -746,7 +854,7 @@ export class ViewManager {
         },
         (extUrl) => {
           const origin = (!wc.isDestroyed() ? extractHostname(wc.getURL()) : null) || 'Bu sayfa';
-          void this.sessionPolicy.openExternalWithPrompt(origin, extUrl);
+          void this.sessionPolicy.openExternalWithPrompt(origin, extUrl, true);
         }
       );
     });
@@ -795,7 +903,7 @@ export class ViewManager {
     }
   }
 
-  findInPage(tabId: string, text: string, forward = true, findNext = false): void {
+  findInPage(tabId: string, text: string, forward = true, newSession = false): void {
     const view = this.getView(tabId);
     if (!view) return;
     if (!text) {
@@ -803,7 +911,7 @@ export class ViewManager {
       this.callbacks.onFindResult({ activeMatchOrdinal: 0, matches: 0, finalUpdate: true });
       return;
     }
-    view.webContents.findInPage(text, { forward, findNext });
+    view.webContents.findInPage(text, { forward, findNext: newSession });
   }
 
   stopFindInPage(tabId: string): void {

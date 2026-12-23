@@ -1,7 +1,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
-import { sanitizePageUrl } from './urlUtils';
-import { writeFileAtomicSync } from './storage';
+import { foldForSearch, sanitizePageUrl } from './urlUtils';
+import { readFileWithRetrySync, writeFileAtomicSync } from './storage';
 
 export const MAX_HISTORY_PER_SCOPE = 1500;
 export const MAX_HISTORY_TOTAL = 10000;
@@ -44,6 +44,10 @@ function enforceHistoryLimits(entries: HistoryEntry[]): HistoryEntry[] {
   return out;
 }
 
+type HistoryFileRead =
+  | { status: 'ok'; entries: HistoryEntry[]; raw: string }
+  | { status: 'missing' | 'corrupt' | 'unreadable' };
+
 export class HistoryStore {
   readonly filePath: string;
   readonly backupPath: string;
@@ -51,6 +55,12 @@ export class HistoryStore {
   private saveTimer: NodeJS.Timeout | null = null;
   private saveDueAt = 0;
   private lastWrittenRaw: string | null = null;
+  /** Newest history file that was locked at startup; its entries are merged in before the first write. */
+  private unreadPath: string | null = null;
+  /** Scopes cleared while that file was unread, so the merge does not bring them back. */
+  private clearedWhileUnread = new Set<string>();
+  /** A cleared scope must also leave .bak, even when the first attempt to write it failed. */
+  private backupSyncPending = false;
 
   constructor(dataDir: string) {
     this.filePath = path.join(dataDir, 'history.json');
@@ -58,13 +68,15 @@ export class HistoryStore {
     this.load();
   }
 
-  private tryReadHistoryFile(targetPath: string): { entries: HistoryEntry[] | null; raw: string | null } {
+  private readHistoryFile(targetPath: string, retryDelaysMs?: readonly number[]): HistoryFileRead {
+    const file = readFileWithRetrySync(targetPath, retryDelaysMs);
+    if (file.status === 'unreadable') {
+      console.error(`[HistoryStore] Could not read ${targetPath}:`, file.error);
+    }
+    if (file.status !== 'ok') return { status: file.status };
     try {
-      if (!fs.existsSync(targetPath)) return { entries: null, raw: null };
-      const rawText = fs.readFileSync(targetPath, 'utf-8');
-      if (!rawText.trim()) return { entries: null, raw: null };
-      const raw = JSON.parse(rawText);
-      if (!Array.isArray(raw)) return { entries: null, raw: null };
+      const raw = JSON.parse(file.raw);
+      if (!Array.isArray(raw)) return { status: 'corrupt' };
       const cleaned: HistoryEntry[] = [];
       for (const item of raw) {
         if (!item || typeof item !== 'object') continue;
@@ -79,9 +91,9 @@ export class HistoryStore {
           lastVisitedAt: typeof o.lastVisitedAt === 'number' && Number.isFinite(o.lastVisitedAt) ? o.lastVisitedAt : Date.now(),
         });
       }
-      return { entries: enforceHistoryLimits(cleaned), raw: rawText };
+      return { status: 'ok', entries: enforceHistoryLimits(cleaned), raw: file.raw };
     } catch {
-      return { entries: null, raw: null };
+      return { status: 'corrupt' };
     }
   }
 
@@ -96,26 +108,60 @@ export class HistoryStore {
   }
 
   private load(): void {
-    const primary = this.tryReadHistoryFile(this.filePath);
-    if (primary.entries) {
+    const primary = this.readHistoryFile(this.filePath);
+    if (primary.status === 'ok') {
       this.entries = primary.entries;
       this.lastWrittenRaw = primary.raw;
       return;
     }
 
     // IMPORTANT: Never let a corrupt history.json overwrite a valid .bak
-    if (fs.existsSync(this.filePath)) {
+    if (primary.status === 'corrupt') {
       this.quarantineCorruptFile(this.filePath);
     }
+    if (primary.status === 'unreadable') this.unreadPath = this.filePath;
 
-    const fallback = this.tryReadHistoryFile(this.backupPath);
-    if (fallback.entries) {
+    const fallback = this.readHistoryFile(this.backupPath);
+    if (fallback.status === 'ok') {
       this.entries = fallback.entries;
-      this.saveImmediate(false);
+      if (!this.unreadPath) this.saveImmediate(false);
       return;
     }
+    if (fallback.status === 'unreadable') this.unreadPath ??= this.backupPath;
 
     this.entries = [];
+  }
+
+  /**
+   * Bring in the entries of a history file that was locked at startup. Throws while it is still
+   * locked, so the caller must not overwrite it.
+   */
+  private mergeUnreadFile(): void {
+    if (!this.unreadPath) return;
+    const late = this.readHistoryFile(this.unreadPath, []);
+    if (late.status === 'unreadable') throw new Error(`${this.unreadPath} is still locked`);
+    if (late.status === 'corrupt') this.quarantineCorruptFile(this.unreadPath);
+    if (late.status === 'ok') {
+      const keyOf = (e: HistoryEntry) => `${e.scope}|${e.url}`;
+      const merged = new Map(this.entries.map((e) => [keyOf(e), e]));
+      for (const entry of late.entries) {
+        if (this.clearedWhileUnread.has(entry.scope)) continue;
+        const current = merged.get(keyOf(entry));
+        if (!current) {
+          merged.set(keyOf(entry), entry);
+        } else {
+          current.visitCount = Math.max(current.visitCount, entry.visitCount);
+          current.lastVisitedAt = Math.max(current.lastVisitedAt, entry.lastVisitedAt);
+        }
+      }
+      this.entries = enforceHistoryLimits([...merged.values()]);
+    }
+    this.unreadPath = null;
+    this.clearedWhileUnread.clear();
+  }
+
+  hasScope(scope: string): boolean {
+    return this.entries.some((e) => e.scope === scope);
   }
 
   recordVisit(scope: string, rawUrl: string, title?: string): void {
@@ -161,7 +207,7 @@ export class HistoryStore {
   }
 
   query(scope: string, rawQuery: string, limit = 6): HistoryEntry[] {
-    const q = rawQuery.trim().toLocaleLowerCase('tr');
+    const q = foldForSearch(rawQuery.trim());
     const scoped = this.entries.filter((e) => e.scope === scope);
 
     if (!q) {
@@ -174,11 +220,11 @@ export class HistoryStore {
     const scored: Array<{ entry: HistoryEntry; score: number }> = [];
 
     for (const entry of scoped) {
-      const lowerUrl = entry.url.toLocaleLowerCase('tr');
-      const lowerTitle = entry.title.toLocaleLowerCase('tr');
+      const lowerUrl = foldForSearch(entry.url);
+      const lowerTitle = foldForSearch(entry.title);
       let host = '';
       try {
-        host = new URL(entry.url).hostname.replace(/^www\./, '').toLocaleLowerCase('tr');
+        host = foldForSearch(new URL(entry.url).hostname.replace(/^www\./, ''));
       } catch {
         host = '';
       }
@@ -205,7 +251,8 @@ export class HistoryStore {
   clearScope(scope: string): void {
     const before = this.entries.length;
     this.entries = this.entries.filter((e) => e.scope !== scope);
-    if (this.entries.length !== before || fs.existsSync(this.backupPath)) {
+    if (this.unreadPath) this.clearedWhileUnread.add(scope);
+    if (this.entries.length !== before || this.unreadPath || fs.existsSync(this.backupPath)) {
       this.saveImmediate(false, true);
     }
   }
@@ -232,12 +279,16 @@ export class HistoryStore {
       this.saveTimer = null;
       this.saveDueAt = 0;
     }
+    if (syncBackupWithCurrent) this.backupSyncPending = true;
     try {
       fs.mkdirSync(path.dirname(this.filePath), { recursive: true });
-      const serialized = JSON.stringify(this.entries, null, 2);
+      this.mergeUnreadFile();
+      const serialized = JSON.stringify(this.entries);
 
-      if (syncBackupWithCurrent) {
+      if (this.backupSyncPending) {
         writeFileAtomicSync(this.backupPath, serialized);
+      } else if (serialized === this.lastWrittenRaw && fs.existsSync(this.filePath)) {
+        return; // unchanged: rewriting would only make .bak a copy of history.json
       } else if (copyPreviousToBak && fs.existsSync(this.filePath)) {
         if (this.lastWrittenRaw !== null) {
           writeFileAtomicSync(this.backupPath, this.lastWrittenRaw);
@@ -255,8 +306,10 @@ export class HistoryStore {
 
       writeFileAtomicSync(this.filePath, serialized);
       this.lastWrittenRaw = serialized;
-    } catch {
-      // non-fatal
+      this.backupSyncPending = false;
+    } catch (err) {
+      // Non-fatal: the entries stay in memory and the next save writes all of them again
+      console.error('[HistoryStore] Failed to save history:', err);
     }
   }
 

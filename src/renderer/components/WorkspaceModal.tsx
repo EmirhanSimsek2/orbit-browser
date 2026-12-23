@@ -1,4 +1,4 @@
-import React, { useEffect, useRef, useState, type CSSProperties, type PointerEvent as ReactPointerEvent } from 'react';
+import React, { useEffect, useId, useRef, useState, type CSSProperties, type PointerEvent as ReactPointerEvent } from 'react';
 import {
   BookmarkPlus,
   Check,
@@ -42,6 +42,9 @@ import {
   STUDIO_PRESETS,
   STUDIO_SWATCHES,
 } from '../../shared/themeModel';
+import { ipcErrorText } from '../ipcError';
+import { Dialog } from './Dialog';
+import { Switch } from './Switch';
 import { WorkspaceIcon } from './WorkspaceIcon';
 
 interface WorkspaceModalProps {
@@ -59,11 +62,14 @@ interface WorkspaceModalProps {
     isolated: boolean;
     ephemeral?: boolean;
     appearance: WorkspaceAppearance;
-  }) => Promise<void>;
+  }) => Promise<boolean>; // false: the user cancelled in main, keep editing
   onDelete?: (id: string) => Promise<boolean>;
   onClearSession?: (id: string) => Promise<void>;
   onClearPermissions?: (id: string) => Promise<void>;
-  onSaveTemplate: (name: string, appearance: WorkspaceAppearance) => Promise<void>;
+  onSaveTemplate: (
+    name: string,
+    appearance: WorkspaceAppearance
+  ) => Promise<{ ok: boolean; error?: string }>;
   onDeleteTemplate: (templateId: string) => Promise<void>;
   onToast: (msg: string) => void;
 }
@@ -106,6 +112,9 @@ export const WorkspaceModal: React.FC<WorkspaceModalProps> = ({
   const [selectedOrbIdx, setSelectedOrbIdx] = useState(0);
   const [templateName, setTemplateName] = useState('');
   const [saving, setSaving] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const [confirmDiscard, setConfirmDiscard] = useState(false);
+  const fieldId = useId();
 
   const padRef = useRef<HTMLDivElement | null>(null);
   const dialRef = useRef<HTMLDivElement | null>(null);
@@ -127,24 +136,22 @@ export const WorkspaceModal: React.FC<WorkspaceModalProps> = ({
     };
   }, [onPreviewAppearance]);
 
+  // Escape and the backdrop answer an open question with "keep editing"
   const tryClose = () => {
-    if (dirty && !window.confirm('Kaydedilmemiş değişiklikler iptal edilsin mi?')) {
-      return;
-    }
-    onClose();
+    if (confirmDiscard) setConfirmDiscard(false);
+    else if (dirty) setConfirmDiscard(true);
+    else onClose();
   };
 
-  // Close cleanly on Escape
-  useEffect(() => {
-    const onKey = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') {
-        e.preventDefault();
-        tryClose();
-      }
-    };
-    window.addEventListener('keydown', onKey);
-    return () => window.removeEventListener('keydown', onKey);
-  });
+  /** Runs one action; a rejected call becomes a visible message instead of an unhandled rejection. */
+  const run = async (failure: string, action: () => Promise<unknown>) => {
+    setError(null);
+    try {
+      await action();
+    } catch (err) {
+      setError(ipcErrorText(failure, err));
+    }
+  };
 
   const scheduleDrag = (fn: () => void) => {
     pendingDragRef.current = fn;
@@ -262,16 +269,24 @@ export const WorkspaceModal: React.FC<WorkspaceModalProps> = ({
       onToast('Şablon için bir ad yazın.');
       return;
     }
-    await onSaveTemplate(clean, appearance);
-    setTemplateName('');
-    onToast(`"${clean}" tema şablonu kaydedildi.`);
+    await run('Tema şablonu kaydedilemedi.', async () => {
+      const res = await onSaveTemplate(clean, appearance);
+      if (!res.ok) {
+        setError(res.error ? `Tema şablonu kaydedilemedi: ${res.error}` : 'Tema şablonu kaydedilemedi.');
+        return;
+      }
+      setTemplateName('');
+      onToast(`"${clean}" tema şablonu kaydedildi.`);
+    });
   };
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (saving) return;
     setSaving(true);
-    try {
-      await onSave({
+    setConfirmDiscard(false);
+    await run('Workspace kaydedilemedi.', async () => {
+      const saved = await onSave({
         name: name.trim() || (ephemeral ? 'Gizli Alan' : 'Yeni Alan'),
         iconType,
         icon: icon || 'compass',
@@ -280,766 +295,854 @@ export const WorkspaceModal: React.FC<WorkspaceModalProps> = ({
         ephemeral: mode === 'create' ? ephemeral : undefined,
         appearance,
       });
-      setDirty(false);
-      onClose();
-    } finally {
-      setSaving(false);
-    }
+      if (saved) onClose();
+    });
+    setSaving(false);
+  };
+
+  const handleDialKey = (e: React.KeyboardEvent) => {
+    const delta =
+      e.key === 'ArrowRight' || e.key === 'ArrowUp' ? 5 : e.key === 'ArrowLeft' || e.key === 'ArrowDown' ? -5 : 0;
+    if (!delta) return;
+    e.preventDefault();
+    updateCustomTheme({
+      angle: (ct.angle + delta + 360) % 360,
+      ...(ct.ambientMode === 'mesh' ? { stops: rotateStops(ct.stops, delta) } : {}),
+    });
+  };
+
+  const handleOrbKey = (idx: number, e: React.KeyboardEvent) => {
+    const step = e.shiftKey ? 10 : 2;
+    const dx = e.key === 'ArrowRight' ? step : e.key === 'ArrowLeft' ? -step : 0;
+    const dy = e.key === 'ArrowDown' ? step : e.key === 'ArrowUp' ? -step : 0;
+    if (!dx && !dy) return;
+    e.preventDefault();
+    const stop = ct.stops[idx];
+    setSelectedOrbIdx(idx);
+    updateStop(idx, {
+      x: Math.max(4, Math.min(96, stop.x + dx)),
+      y: Math.max(6, Math.min(94, stop.y + dy)),
+    });
   };
 
   const padPreview = buildAmbientBackground({ ...ct, enabled: true });
 
   return (
-    <div className="modal-backdrop" onMouseDown={tryClose}>
-      <form
-        className="modal-card"
-        onMouseDown={(e) => e.stopPropagation()}
-        onSubmit={handleSubmit}
-      >
-        <div className="modal-head">
-          <h2>
-            <WorkspaceIcon iconType={iconType} icon={icon} color={iconColor} size={18} />
-            {mode === 'create' ? 'Yeni Workspace' : workspace?.name || 'Workspace'}
-          </h2>
-          <button type="button" className="micro-btn" onClick={tryClose}>
-            <X size={16} />
-          </button>
-        </div>
+    <Dialog
+      label={mode === 'create' ? 'Yeni workspace' : `${workspace?.name || 'Workspace'} ayarları`}
+      onClose={tryClose}
+      onSubmit={(e) => void handleSubmit(e)}
+    >
+      <div className="modal-head">
+        <h2>
+          <WorkspaceIcon iconType={iconType} icon={icon} color={iconColor} size={18} />
+          {mode === 'create' ? 'Yeni Workspace' : workspace?.name || 'Workspace'}
+        </h2>
+        <button type="button" className="micro-btn" aria-label="Pencereyi kapat" title="Kapat (Esc)" onClick={tryClose}>
+          <X size={16} />
+        </button>
+      </div>
 
-        <div className="modal-tabs">
-          <button
-            type="button"
-            className={`modal-tab ${activeTab === 'general' ? 'active' : ''}`}
-            onClick={() => setActiveTab('general')}
-          >
-            <Sliders size={14} /> Genel & Container
-          </button>
-          <button
-            type="button"
-            className={`modal-tab ${activeTab === 'theme' ? 'active' : ''}`}
-            onClick={() => setActiveTab('theme')}
-          >
-            <Palette size={14} /> Tema & Stüdyo
-          </button>
-        </div>
+      <div className="modal-tabs" role="tablist">
+        <button
+          type="button"
+          role="tab"
+          aria-selected={activeTab === 'general'}
+          className={`modal-tab ${activeTab === 'general' ? 'active' : ''}`}
+          onClick={() => setActiveTab('general')}
+        >
+          <Sliders size={14} /> Genel & Container
+        </button>
+        <button
+          type="button"
+          role="tab"
+          aria-selected={activeTab === 'theme'}
+          className={`modal-tab ${activeTab === 'theme' ? 'active' : ''}`}
+          onClick={() => setActiveTab('theme')}
+        >
+          <Palette size={14} /> Tema & Stüdyo
+        </button>
+      </div>
 
-        <div className="modal-body">
-          {activeTab === 'general' ? (
-            <>
-              <div className="field">
-                <label className="field-label">Workspace adı</label>
-                <input
-                  className="text-input"
-                  autoFocus={mode === 'create'}
-                  value={name}
-                  onChange={(e) => {
-                    setDirty(true);
-                    setName(e.target.value);
-                  }}
-                  placeholder="Örn: Kişisel, İş, Araştırma..."
-                />
+      {error && (
+        <div className="modal-note" role="alert">
+          {error}
+        </div>
+      )}
+
+      <div className="modal-body">
+        {activeTab === 'general' ? (
+          <>
+            <div className="field">
+              <label className="field-label" htmlFor={`${fieldId}-name`}>
+                Workspace adı
+              </label>
+              <input
+                id={`${fieldId}-name`}
+                className="text-input"
+                data-autofocus
+                value={name}
+                onChange={(e) => {
+                  setDirty(true);
+                  setName(e.target.value);
+                }}
+                placeholder="Örn: Kişisel, İş, Araştırma..."
+              />
+            </div>
+
+            <div className="field">
+              <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between' }}>
+                <span className="field-label">İkon</span>
+                <div className="segmented">
+                  <button
+                    type="button"
+                    className={iconType === 'lucide' ? 'selected' : ''}
+                    aria-pressed={iconType === 'lucide'}
+                    onClick={() => {
+                      setDirty(true);
+                      setIconType('lucide');
+                      if (!LUCIDE_WORKSPACE_ICONS.some((i) => i.id === icon)) setIcon('compass');
+                    }}
+                  >
+                    Sade İkon
+                  </button>
+                  <button
+                    type="button"
+                    className={iconType === 'emoji' ? 'selected' : ''}
+                    aria-pressed={iconType === 'emoji'}
+                    onClick={() => {
+                      setDirty(true);
+                      setIconType('emoji');
+                      if (LUCIDE_WORKSPACE_ICONS.some((i) => i.id === icon)) setIcon('🌿');
+                    }}
+                  >
+                    Emoji
+                  </button>
+                </div>
               </div>
 
-              <div className="field">
-                <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between' }}>
-                  <label className="field-label">İkon</label>
-                  <div className="segmented">
-                    <button
-                      type="button"
-                      className={iconType === 'lucide' ? 'selected' : ''}
-                      onClick={() => {
-                        setDirty(true);
-                        setIconType('lucide');
-                        if (!LUCIDE_WORKSPACE_ICONS.some((i) => i.id === icon)) setIcon('compass');
-                      }}
-                    >
-                      Sade İkon
-                    </button>
-                    <button
-                      type="button"
-                      className={iconType === 'emoji' ? 'selected' : ''}
-                      onClick={() => {
-                        setDirty(true);
-                        setIconType('emoji');
-                        if (LUCIDE_WORKSPACE_ICONS.some((i) => i.id === icon)) setIcon('🌿');
-                      }}
-                    >
-                      Emoji
-                    </button>
-                  </div>
-                </div>
-
-                {iconType === 'lucide' ? (
-                  <>
-                    <div className="icon-grid">
-                      {LUCIDE_WORKSPACE_ICONS.map((item) => {
-                        const isSel = icon === item.id;
-                        return (
-                          <button
-                            key={item.id}
-                            type="button"
-                            className={`icon-choice ${isSel ? 'selected' : ''}`}
-                            title={item.label}
-                            onClick={() => {
-                              setDirty(true);
-                              setIcon(item.id);
-                            }}
-                          >
-                            <WorkspaceIcon
-                              iconType="lucide"
-                              icon={item.id}
-                              color={isSel ? iconColor : undefined}
-                              size={16}
-                            />
-                          </button>
-                        );
-                      })}
-                    </div>
-
-                    <div className="icon-color-bar">
-                      <span className="field-label">İkon rengi</span>
-                      <div className="ts-swatches">
+              {iconType === 'lucide' ? (
+                <>
+                  <div className="icon-grid">
+                    {LUCIDE_WORKSPACE_ICONS.map((item) => {
+                      const isSel = icon === item.id;
+                      return (
                         <button
+                          key={item.id}
                           type="button"
-                          className={`btn sm ${iconColor === null ? 'primary' : ''}`}
-                          style={{ height: 24, padding: '0 9px', fontSize: 11 }}
-                          title="Tema rengini kullan"
+                          className={`icon-choice ${isSel ? 'selected' : ''}`}
+                          aria-label={item.label}
+                          aria-pressed={isSel}
+                          title={item.label}
                           onClick={() => {
                             setDirty(true);
-                            setIconColor(null);
+                            setIcon(item.id);
                           }}
                         >
-                          Otomatik
-                        </button>
-                        {ICON_COLOR_SWATCHES.map((hex) => (
-                          <button
-                            key={hex}
-                            type="button"
-                            className={`ts-swatch ${iconColor === hex ? 'selected' : ''}`}
-                            style={{ background: hex }}
-                            title={hex}
-                            onClick={() => {
-                              setDirty(true);
-                              setIconColor(hex);
-                            }}
-                          >
-                            {iconColor === hex && <Check size={11} style={{ color: '#000' }} />}
-                          </button>
-                        ))}
-                        <label className="ts-swatch ts-swatch-custom" title="Özel ikon rengi seç">
-                          <Plus size={11} />
-                          <input
-                            type="color"
-                            value={iconColor || '#a4c5ac'}
-                            onChange={(e) => {
-                              setDirty(true);
-                              setIconColor(e.target.value);
-                            }}
+                          <WorkspaceIcon
+                            iconType="lucide"
+                            icon={item.id}
+                            color={isSel ? iconColor : undefined}
+                            size={16}
                           />
-                        </label>
-                      </div>
-                    </div>
-                  </>
-                ) : (
-                  <>
-                    <div className="icon-grid">
-                      {OPTIONAL_EMOJIS.map((em) => (
+                        </button>
+                      );
+                    })}
+                  </div>
+
+                  <div className="icon-color-bar">
+                    <span className="field-label">İkon rengi</span>
+                    <div className="ts-swatches">
+                      <button
+                        type="button"
+                        className={`btn sm ${iconColor === null ? 'primary' : ''}`}
+                        style={{ height: 24, padding: '0 9px', fontSize: 11 }}
+                        title="Tema rengini kullan"
+                        onClick={() => {
+                          setDirty(true);
+                          setIconColor(null);
+                        }}
+                      >
+                        Otomatik
+                      </button>
+                      {ICON_COLOR_SWATCHES.map((hex) => (
                         <button
-                          key={em}
+                          key={hex}
                           type="button"
-                          className={`icon-choice ${icon === em ? 'selected' : ''}`}
+                          className={`ts-swatch ${iconColor === hex ? 'selected' : ''}`}
+                          style={{ background: hex }}
+                          aria-label={`İkon rengi ${hex}`}
+                          aria-pressed={iconColor === hex}
+                          title={hex}
                           onClick={() => {
                             setDirty(true);
-                            setIcon(em);
+                            setIconColor(hex);
                           }}
                         >
-                          {em}
+                          {iconColor === hex && <Check size={11} style={{ color: '#000' }} />}
                         </button>
                       ))}
+                      <label className="ts-swatch ts-swatch-custom" title="Özel ikon rengi seç">
+                        <Plus size={11} />
+                        <input
+                          type="color"
+                          aria-label="Özel ikon rengi"
+                          value={iconColor || '#a4c5ac'}
+                          onChange={(e) => {
+                            setDirty(true);
+                            setIconColor(e.target.value);
+                          }}
+                        />
+                      </label>
                     </div>
-                    <div style={{ display: 'flex', alignItems: 'center', gap: 8, marginTop: 4 }}>
-                      <span className="field-label">Özel emoji:</span>
-                      <input
-                        className="text-input"
-                        style={{ width: 92, height: 30, textAlign: 'center' }}
-                        value={icon}
-                        maxLength={8}
-                        placeholder="✨"
-                        onChange={(e) => {
+                  </div>
+                </>
+              ) : (
+                <>
+                  <div className="icon-grid">
+                    {OPTIONAL_EMOJIS.map((em) => (
+                      <button
+                        key={em}
+                        type="button"
+                        className={`icon-choice ${icon === em ? 'selected' : ''}`}
+                        aria-pressed={icon === em}
+                        onClick={() => {
                           setDirty(true);
-                          setIcon(e.target.value);
+                          setIcon(em);
                         }}
-                      />
-                    </div>
-                  </>
-                )}
-              </div>
+                      >
+                        {em}
+                      </button>
+                    ))}
+                  </div>
+                  <div style={{ display: 'flex', alignItems: 'center', gap: 8, marginTop: 4 }}>
+                    <span className="field-label">Özel emoji:</span>
+                    <input
+                      className="text-input"
+                      style={{ width: 92, height: 30, textAlign: 'center' }}
+                      value={icon}
+                      maxLength={8}
+                      aria-label="Özel emoji"
+                      placeholder="✨"
+                      onChange={(e) => {
+                        setDirty(true);
+                        setIcon(e.target.value);
+                      }}
+                    />
+                  </div>
+                </>
+              )}
+            </div>
 
+            <div className="setting-row">
+              <div>
+                <div className="setting-title" style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
+                  <ShieldCheck size={14} style={{ color: 'var(--accent)' }} />
+                  Container izolasyonu (ayrı oturum ve çerezler)
+                </div>
+                <div className="setting-desc">
+                  Açıkken bu workspace içindeki hesap girişleri diğer workspace'lerden tamamen bağımsız saklanır.
+                </div>
+              </div>
+              <Switch
+                checked={isolated || ephemeral}
+                disabled={ephemeral}
+                label="Container izolasyonu"
+                onChange={() => {
+                  setDirty(true);
+                  setIsolated((v) => !v);
+                }}
+              />
+            </div>
+
+            {mode === 'create' && (
               <div className="setting-row">
                 <div>
                   <div className="setting-title" style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
-                    <ShieldCheck size={14} style={{ color: 'var(--accent)' }} />
-                    Container izolasyonu (ayrı oturum ve çerezler)
+                    <EyeOff size={14} style={{ color: 'var(--accent)' }} />
+                    Geçici gizli alan (Incognito)
                   </div>
                   <div className="setting-desc">
-                    Açıkken bu workspace içindeki hesap girişleri diğer workspace'lerden tamamen bağımsız saklanır.
+                    Çerezler, izinler ve geçmiş yalnızca RAM'de tutulur; alan kapatılınca tamamen silinir.
                   </div>
                 </div>
-                <button
-                  type="button"
-                  disabled={ephemeral}
-                  className={`switch ${isolated || ephemeral ? 'on' : ''}`}
-                  onClick={() => {
-                    if (ephemeral) return;
+                <Switch
+                  checked={ephemeral}
+                  label="Geçici gizli alan"
+                  onChange={(next) => {
                     setDirty(true);
-                    setIsolated((v) => !v);
+                    setEphemeral(next);
+                    if (next) {
+                      setIsolated(true);
+                      if (!name.trim()) setName('Gizli Alan');
+                      if (icon === 'compass') setIcon('eye-off');
+                    }
                   }}
                 />
               </div>
+            )}
 
-              {mode === 'create' && (
-                <div className="setting-row">
-                  <div>
-                    <div className="setting-title" style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
-                      <EyeOff size={14} style={{ color: 'var(--accent)' }} />
-                      Geçici gizli alan (Incognito)
-                    </div>
-                    <div className="setting-desc">
-                      Çerezler, izinler ve geçmiş yalnızca RAM'de tutulur; alan kapatılınca tamamen silinir.
-                    </div>
-                  </div>
-                  <button
-                    type="button"
-                    className={`switch ${ephemeral ? 'on' : ''}`}
-                    onClick={() => {
-                      setDirty(true);
-                      const next = !ephemeral;
-                      setEphemeral(next);
-                      if (next) {
-                        setIsolated(true);
-                        if (!name.trim()) setName('Gizli Alan');
-                        if (icon === 'compass') setIcon('eye-off');
-                      }
-                    }}
-                  />
-                </div>
-              )}
-
-              {mode === 'edit' && workspace && onClearPermissions && (
-                <div className="setting-row">
-                  <div>
-                    <div className="setting-title">Site izinlerini sıfırla</div>
-                    <div className="setting-desc">
-                      Bu workspace için hatırlanan kamera, mikrofon, konum ve bildirim izin kararlarını temizler.
-                    </div>
-                  </div>
-                  <button
-                    type="button"
-                    className="btn sm"
-                    onClick={() => void onClearPermissions(workspace.id)}
-                  >
-                    Sıfırla
-                  </button>
-                </div>
-              )}
-
-              {mode === 'edit' && workspace && onClearSession && (
-                <div className="setting-row">
-                  <div>
-                    <div className="setting-title">
-                      {isolated ? 'Bu workspace oturumunu temizle' : 'Ortak oturumu temizle'}
-                    </div>
-                    <div className="setting-desc">
-                      {isolated
-                        ? 'Yalnızca bu alandaki çerez ve önbelleği siler; onay istenir.'
-                        : 'Dikkat: Bu workspace ortak oturum kullandığı için diğer ortak workspace çerezleri de temizlenir.'}
-                    </div>
-                  </div>
-                  <button
-                    type="button"
-                    className="btn sm"
-                    onClick={() => void onClearSession(workspace.id)}
-                  >
-                    Temizle...
-                  </button>
-                </div>
-              )}
-            </>
-          ) : (
-            <>
-              {/* Saved Theme Templates Library */}
-              <div className="field">
-                <label className="field-label">Kaydedilmiş Tema Şablonları</label>
-                <div style={{ display: 'flex', gap: 8, alignItems: 'center', flexWrap: 'wrap' }}>
-                  <input
-                    className="text-input"
-                    style={{ flex: '1 1 200px', height: 34 }}
-                    placeholder="Bu temaya ad ver (ör. Gece Odak, Sade Orman)..."
-                    value={templateName}
-                    onChange={(e) => setTemplateName(e.target.value)}
-                    onKeyDown={(e) => {
-                      if (e.key === 'Enter') {
-                        e.preventDefault();
-                        void handleSaveTemplateClick();
-                      }
-                    }}
-                  />
-                  <button type="button" className="btn sm" onClick={() => void handleSaveTemplateClick()}>
-                    <BookmarkPlus size={13} /> Şablon Kaydet
-                  </button>
-                </div>
-                {themeTemplates.length > 0 && (
-                  <div style={{ display: 'flex', flexWrap: 'wrap', gap: 6, marginTop: 4 }}>
-                    {themeTemplates.map((tpl) => (
-                      <div key={tpl.id} className="template-chip">
-                        <button
-                          type="button"
-                          className="apply"
-                          onClick={() => {
-                            setDirty(true);
-                            setAppearance({
-                              ...tpl.appearance,
-                              customTheme: {
-                                ...tpl.appearance.customTheme,
-                                stops: tpl.appearance.customTheme.stops.map((s) => ({ ...s })),
-                              },
-                            });
-                            onToast(`"${tpl.name}" şablonu uygulandı.`);
-                          }}
-                        >
-                          <Sparkles size={11} style={{ color: 'var(--accent)' }} />
-                          <span>{tpl.name}</span>
-                        </button>
-                        <button
-                          type="button"
-                          className="del"
-                          title="Şablonu sil"
-                          onClick={() => void onDeleteTemplate(tpl.id)}
-                        >
-                          <X size={11} />
-                        </button>
-                      </div>
-                    ))}
-                  </div>
-                )}
-              </div>
-
-              {/* Mode + 7 Calm Ritim Palettes */}
-              <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', flexWrap: 'wrap', gap: 10 }}>
-                <span className="field-label">Ritim Paleti & Mod</span>
-                <div className="segmented">
-                  {(
-                    [
-                      { id: 'dark', label: 'Koyu', Icon: Moon },
-                      { id: 'light', label: 'Açık', Icon: Sun },
-                      { id: 'system', label: 'Sistem', Icon: Monitor },
-                    ] as const
-                  ).map(({ id, label, Icon }) => (
-                    <button
-                      key={id}
-                      type="button"
-                      className={appearance.mode === id ? 'selected' : ''}
-                      onClick={() => {
-                        setDirty(true);
-                        setAppearance((prev) => ({
-                          ...prev,
-                          mode: id as ThemeMode,
-                          customTheme: { ...prev.customTheme, bg: null, paper: null },
-                        }));
-                      }}
-                    >
-                      <Icon size={12} /> {label}
-                    </button>
-                  ))}
-                </div>
-              </div>
-
-              <div className="palette-grid">
-                {RITIM_PALETTES.map((p) => {
-                  const isLight = appearance.mode === 'light';
-                  const selected = appearance.palette === p.id && !ct.bg && !ct.paper;
-                  return (
-                    <button
-                      key={p.id}
-                      type="button"
-                      className={`palette-card ${selected ? 'selected' : ''}`}
-                      onClick={() => {
-                        setDirty(true);
-                        setAppearance((prev) => ({
-                          ...prev,
-                          palette: p.id,
-                          customTheme: { ...prev.customTheme, bg: null, paper: null, accent: null },
-                        }));
-                      }}
-                    >
-                      <span
-                        className="palette-swatch"
-                        style={{ background: isLight ? p.swatchLight : p.swatchDark }}
-                      >
-                        <span
-                          className="palette-swatch-accent"
-                          style={{ background: isLight ? p.accentLight : p.accentDark }}
-                        />
-                      </span>
-                      <span>{p.label}</span>
-                    </button>
-                  );
-                })}
-              </div>
-
-              {/* Optional Ritim Theme Studio */}
+            {mode === 'edit' && workspace && onClearPermissions && (
               <div className="setting-row">
                 <div>
-                  <div className="setting-title">Ritim Tema Stüdyosu (Ortam ışığı & buzlu cam)</div>
+                  <div className="setting-title">Site izinlerini sıfırla</div>
                   <div className="setting-desc">
-                    Kapalıyken tamamen sakin mat Ritim yüzeyi kullanılır. Açıldığında çok noktalı ortam ışığı, ince gren ve özel renkler etkinleşir.
+                    Bu workspace için hatırlanan kamera, mikrofon, konum ve bildirim izin kararlarını temizler.
                   </div>
                 </div>
                 <button
                   type="button"
-                  className={`switch ${ct.enabled ? 'on' : ''}`}
-                  onClick={() => {
-                    setDirty(true);
-                    setAppearance((prev) => ({
-                      ...prev,
-                      customTheme: { ...prev.customTheme, enabled: !prev.customTheme.enabled },
-                    }));
+                  className="btn sm"
+                  onClick={() =>
+                    void run('Site izinleri sıfırlanamadı.', () => onClearPermissions(workspace.id))
+                  }
+                >
+                  Sıfırla
+                </button>
+              </div>
+            )}
+
+            {mode === 'edit' && workspace && onClearSession && (
+              <div className="setting-row">
+                <div>
+                  <div className="setting-title">
+                    {isolated ? 'Bu workspace oturumunu temizle' : 'Ortak oturumu temizle'}
+                  </div>
+                  <div className="setting-desc">
+                    {isolated
+                      ? 'Yalnızca bu alandaki çerez ve önbelleği siler; onay istenir.'
+                      : 'Dikkat: Bu workspace ortak oturum kullandığı için diğer ortak workspace çerezleri de temizlenir.'}
+                  </div>
+                </div>
+                <button
+                  type="button"
+                  className="btn sm"
+                  onClick={() =>
+                    void run('Oturum temizlenemedi.', () => onClearSession(workspace.id))
+                  }
+                >
+                  Temizle...
+                </button>
+              </div>
+            )}
+          </>
+        ) : (
+          <>
+            {/* Saved Theme Templates Library */}
+            <div className="field">
+              <span className="field-label">Kaydedilmiş Tema Şablonları</span>
+              <div style={{ display: 'flex', gap: 8, alignItems: 'center', flexWrap: 'wrap' }}>
+                <input
+                  className="text-input"
+                  style={{ flex: '1 1 200px', height: 34 }}
+                  aria-label="Tema şablonu adı"
+                  placeholder="Bu temaya ad ver (ör. Gece Odak, Sade Orman)..."
+                  value={templateName}
+                  onChange={(e) => setTemplateName(e.target.value)}
+                  onKeyDown={(e) => {
+                    if (e.key === 'Enter') {
+                      e.preventDefault();
+                      void handleSaveTemplateClick();
+                    }
                   }}
                 />
+                <button type="button" className="btn sm" onClick={() => void handleSaveTemplateClick()}>
+                  <BookmarkPlus size={13} /> Şablon Kaydet
+                </button>
               </div>
-
-              {ct.enabled && (
-                <>
-                  <div className="ts-presets">
-                    {STUDIO_PRESETS.map((preset) => (
+              {themeTemplates.length > 0 && (
+                <div style={{ display: 'flex', flexWrap: 'wrap', gap: 6, marginTop: 4 }}>
+                  {themeTemplates.map((tpl) => (
+                    <div key={tpl.id} className="template-chip">
                       <button
-                        key={preset.id}
                         type="button"
-                        className="ts-preset-chip"
+                        className="apply"
                         onClick={() => {
                           setDirty(true);
-                          setSelectedOrbIdx(0);
                           setAppearance({
-                            palette: preset.palette,
-                            mode: preset.mode,
+                            ...tpl.appearance,
                             customTheme: {
-                              ...preset.config,
-                              stops: preset.config.stops.map((s) => ({ ...s })),
+                              ...tpl.appearance.customTheme,
+                              stops: tpl.appearance.customTheme.stops.map((s) => ({ ...s })),
                             },
                           });
+                          onToast(`"${tpl.name}" şablonu uygulandı.`);
                         }}
                       >
-                        <span className="ts-dots">
-                          {preset.config.stops.map((s) => (
-                            <i key={s.id} style={{ background: s.color }} />
-                          ))}
-                        </span>
-                        <span>{preset.label}</span>
+                        <Sparkles size={11} style={{ color: 'var(--accent)' }} />
+                        <span>{tpl.name}</span>
                       </button>
-                    ))}
+                      <button
+                        type="button"
+                        className="del"
+                        aria-label={`${tpl.name} şablonunu sil`}
+                        title="Şablonu sil"
+                        onClick={() =>
+                          void run('Tema şablonu silinemedi.', () => onDeleteTemplate(tpl.id))
+                        }
+                      >
+                        <X size={11} />
+                      </button>
+                    </div>
+                  ))}
+                </div>
+              )}
+            </div>
+
+            {/* Mode + 7 Calm Ritim Palettes */}
+            <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', flexWrap: 'wrap', gap: 10 }}>
+              <span className="field-label">Ritim Paleti & Mod</span>
+              <div className="segmented">
+                {(
+                  [
+                    { id: 'dark', label: 'Koyu', Icon: Moon },
+                    { id: 'light', label: 'Açık', Icon: Sun },
+                    { id: 'system', label: 'Sistem', Icon: Monitor },
+                  ] as const
+                ).map(({ id, label, Icon }) => (
+                  <button
+                    key={id}
+                    type="button"
+                    className={appearance.mode === id ? 'selected' : ''}
+                    aria-pressed={appearance.mode === id}
+                    onClick={() => {
+                      setDirty(true);
+                      setAppearance((prev) => ({
+                        ...prev,
+                        mode: id as ThemeMode,
+                        customTheme: { ...prev.customTheme, bg: null, paper: null },
+                      }));
+                    }}
+                  >
+                    <Icon size={12} /> {label}
+                  </button>
+                ))}
+              </div>
+            </div>
+
+            <div className="palette-grid">
+              {RITIM_PALETTES.map((p) => {
+                const isLight = appearance.mode === 'light';
+                const selected = appearance.palette === p.id && !ct.bg && !ct.paper;
+                return (
+                  <button
+                    key={p.id}
+                    type="button"
+                    className={`palette-card ${selected ? 'selected' : ''}`}
+                    aria-pressed={selected}
+                    onClick={() => {
+                      setDirty(true);
+                      setAppearance((prev) => ({
+                        ...prev,
+                        palette: p.id,
+                        customTheme: { ...prev.customTheme, bg: null, paper: null, accent: null },
+                      }));
+                    }}
+                  >
+                    <span
+                      className="palette-swatch"
+                      style={{ background: isLight ? p.swatchLight : p.swatchDark }}
+                    >
+                      <span
+                        className="palette-swatch-accent"
+                        style={{ background: isLight ? p.accentLight : p.accentDark }}
+                      />
+                    </span>
+                    <span>{p.label}</span>
+                  </button>
+                );
+              })}
+            </div>
+
+            {/* Optional Ritim Theme Studio */}
+            <div className="setting-row">
+              <div>
+                <div className="setting-title">Ritim Tema Stüdyosu (Ortam ışığı & buzlu cam)</div>
+                <div className="setting-desc">
+                  Kapalıyken tamamen sakin mat Ritim yüzeyi kullanılır. Açıldığında çok noktalı ortam ışığı, ince gren ve özel renkler etkinleşir.
+                </div>
+              </div>
+              <Switch
+                checked={ct.enabled}
+                label="Ritim Tema Stüdyosu"
+                onChange={() => {
+                  setDirty(true);
+                  setAppearance((prev) => ({
+                    ...prev,
+                    customTheme: { ...prev.customTheme, enabled: !prev.customTheme.enabled },
+                  }));
+                }}
+              />
+            </div>
+
+            {ct.enabled && (
+              <>
+                <div className="ts-presets">
+                  {STUDIO_PRESETS.map((preset) => (
                     <button
+                      key={preset.id}
                       type="button"
                       className="ts-preset-chip"
                       onClick={() => {
                         setDirty(true);
-                        setAppearance((prev) => ({
-                          ...prev,
+                        setSelectedOrbIdx(0);
+                        setAppearance({
+                          palette: preset.palette,
+                          mode: preset.mode,
                           customTheme: {
-                            ...DEFAULT_CUSTOM_THEME,
-                            stops: DEFAULT_CUSTOM_THEME.stops.map((s) => ({ ...s })),
-                            enabled: false,
+                            ...preset.config,
+                            stops: preset.config.stops.map((s) => ({ ...s })),
                           },
-                        }));
+                        });
                       }}
                     >
-                      <RotateCcw size={12} /> Sıfırla
+                      <span className="ts-dots">
+                        {preset.config.stops.map((s) => (
+                          <i key={s.id} style={{ background: s.color }} />
+                        ))}
+                      </span>
+                      <span>{preset.label}</span>
                     </button>
-                  </div>
+                  ))}
+                  <button
+                    type="button"
+                    className="ts-preset-chip"
+                    onClick={() => {
+                      setDirty(true);
+                      setAppearance((prev) => ({
+                        ...prev,
+                        customTheme: {
+                          ...DEFAULT_CUSTOM_THEME,
+                          stops: DEFAULT_CUSTOM_THEME.stops.map((s) => ({ ...s })),
+                          enabled: false,
+                        },
+                      }));
+                    }}
+                  >
+                    <RotateCcw size={12} /> Sıfırla
+                  </button>
+                </div>
 
-                  <div className="ts-layout">
-                    <div style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
-                      <div
-                        ref={padRef}
-                        className="ts-pad"
-                        style={{ '--pad-preview': padPreview } as CSSProperties}
-                        onPointerDown={handlePadPointerDown}
-                        onPointerMove={handlePadPointerMove}
-                        onPointerUp={handlePadPointerEnd}
-                        onPointerCancel={handlePadPointerEnd}
-                      >
-                        <div className="ts-pad-modes">
-                          {(
-                            [
-                              { id: 'mesh', label: 'Mesh' },
-                              { id: 'aurora', label: 'Aurora' },
-                              { id: 'linear', label: 'Doğrusal' },
-                            ] as { id: AmbientMode; label: string }[]
-                          ).map((m) => (
-                            <button
-                              key={m.id}
-                              type="button"
-                              className={ct.ambientMode === m.id ? 'selected' : ''}
-                              onClick={() => updateCustomTheme({ ambientMode: m.id })}
-                            >
-                              {m.label}
-                            </button>
-                          ))}
-                        </div>
-
-                        {ct.stops.map((stop, idx) => (
+                <div className="ts-layout">
+                  <div style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
+                    <div
+                      ref={padRef}
+                      className="ts-pad"
+                      style={{ '--pad-preview': padPreview } as CSSProperties}
+                      onPointerDown={handlePadPointerDown}
+                      onPointerMove={handlePadPointerMove}
+                      onPointerUp={handlePadPointerEnd}
+                      onPointerCancel={handlePadPointerEnd}
+                    >
+                      <div className="ts-pad-modes">
+                        {(
+                          [
+                            { id: 'mesh', label: 'Mesh' },
+                            { id: 'aurora', label: 'Aurora' },
+                            { id: 'linear', label: 'Doğrusal' },
+                          ] as { id: AmbientMode; label: string }[]
+                        ).map((m) => (
                           <button
-                            key={stop.id}
+                            key={m.id}
                             type="button"
-                            className={`ts-orb ${idx === safeIdx ? 'is-selected' : ''}`}
-                            style={{
-                              left: `${stop.x}%`,
-                              top: `${stop.y}%`,
-                              ['--orb-color' as string]: stop.color,
-                            }}
-                            title={`Işık ${idx + 1}`}
-                            onPointerDown={(e) => handleOrbPointerDown(idx, e)}
-                          />
-                        ))}
-
-                        <div className="ts-pad-actions">
-                          <button
-                            type="button"
-                            className="micro-btn"
-                            title="Işık noktası ekle (maks. 3)"
-                            disabled={ct.stops.length >= MAX_AMBIENT_STOPS}
-                            onClick={addStop}
+                            className={ct.ambientMode === m.id ? 'selected' : ''}
+                            aria-pressed={ct.ambientMode === m.id}
+                            onClick={() => updateCustomTheme({ ambientMode: m.id })}
                           >
-                            <Plus size={13} />
-                          </button>
-                          <button
-                            type="button"
-                            className="micro-btn"
-                            title="Seçili noktayı kaldır"
-                            disabled={ct.stops.length <= 1}
-                            onClick={removeStop}
-                          >
-                            <Minus size={13} />
-                          </button>
-                          <button
-                            type="button"
-                            className="micro-btn"
-                            title="Uyumlu renk üret"
-                            onClick={() =>
-                              updateCustomTheme({ stops: generateHarmoniousStops(ct.stops.length) })
-                            }
-                          >
-                            <Shuffle size={12} />
-                          </button>
-                        </div>
-                      </div>
-
-                      <div className="ts-swatches">
-                        {STUDIO_SWATCHES.map((hex) => (
-                          <button
-                            key={hex}
-                            type="button"
-                            className={`ts-swatch ${activeStop?.color === hex ? 'selected' : ''}`}
-                            style={{ background: hex }}
-                            onClick={() => updateStop(safeIdx, { color: hex })}
-                          >
-                            {activeStop?.color === hex && <Check size={11} style={{ color: '#000' }} />}
+                            {m.label}
                           </button>
                         ))}
-                        <label className="ts-swatch ts-swatch-custom" title="Özel renk">
-                          <Plus size={11} />
-                          <input
-                            type="color"
-                            value={activeStop?.color || '#486b51'}
-                            onChange={(e) => updateStop(safeIdx, { color: e.target.value })}
-                          />
-                        </label>
                       </div>
 
-                      <div className="ts-dial-row">
-                        <div
-                          ref={dialRef}
-                          className="ts-dial"
-                          title={`Açı: ${ct.angle}° (sürükle)`}
-                          onPointerDown={(e) => {
-                            draggingDialRef.current = true;
-                            dialStartRef.current = {
-                              angle: ct.angle,
-                              stops: ct.stops.map((s) => ({ ...s })),
-                            };
-                            e.currentTarget.setPointerCapture?.(e.pointerId);
-                            updateAngleFromPointer(e.clientX, e.clientY);
+                      {ct.stops.map((stop, idx) => (
+                        <button
+                          key={stop.id}
+                          type="button"
+                          className={`ts-orb ${idx === safeIdx ? 'is-selected' : ''}`}
+                          style={{
+                            left: `${stop.x}%`,
+                            top: `${stop.y}%`,
+                            ['--orb-color' as string]: stop.color,
                           }}
-                          onPointerMove={(e) => {
-                            if (!draggingDialRef.current) return;
-                            const { clientX, clientY } = e;
-                            scheduleDrag(() => updateAngleFromPointer(clientX, clientY));
-                          }}
-                          onPointerUp={() => {
-                            draggingDialRef.current = false;
-                            dialStartRef.current = null;
-                          }}
-                          onPointerCancel={() => {
-                            draggingDialRef.current = false;
-                            dialStartRef.current = null;
-                          }}
+                          aria-label={`Işık ${idx + 1}: yatay %${stop.x}, dikey %${stop.y}`}
+                          aria-pressed={idx === safeIdx}
+                          title={`Işık ${idx + 1} (sürükle veya ok tuşları)`}
+                          onClick={() => setSelectedOrbIdx(idx)}
+                          onKeyDown={(e) => handleOrbKey(idx, e)}
+                          onPointerDown={(e) => handleOrbPointerDown(idx, e)}
+                        />
+                      ))}
+
+                      <div className="ts-pad-actions">
+                        <button
+                          type="button"
+                          className="micro-btn"
+                          aria-label="Işık noktası ekle (maks. 3)"
+                          title="Işık noktası ekle (maks. 3)"
+                          disabled={ct.stops.length >= MAX_AMBIENT_STOPS}
+                          onClick={addStop}
                         >
-                          <span
-                            className="ts-dial-needle"
-                            style={{ transform: `translate(-50%, 0) rotate(${ct.angle + 180}deg)` }}
-                          />
-                        </div>
-
-                        <div className="ts-slider-row" style={{ flex: 1 }}>
-                          <div className="ts-slider-head">
-                            <span>Seçili ışık gücü</span>
-                            <span>%{stopStrength(activeStop)}</span>
-                          </div>
-                          <input
-                            type="range"
-                            min={0}
-                            max={100}
-                            value={stopStrength(activeStop)}
-                            onChange={(e) => updateStop(safeIdx, { strength: Number(e.target.value) })}
-                          />
-                        </div>
+                          <Plus size={13} />
+                        </button>
+                        <button
+                          type="button"
+                          className="micro-btn"
+                          aria-label="Seçili noktayı kaldır"
+                          title="Seçili noktayı kaldır"
+                          disabled={ct.stops.length <= 1}
+                          onClick={removeStop}
+                        >
+                          <Minus size={13} />
+                        </button>
+                        <button
+                          type="button"
+                          className="micro-btn"
+                          aria-label="Uyumlu renk üret"
+                          title="Uyumlu renk üret"
+                          onClick={() =>
+                            updateCustomTheme({ stops: generateHarmoniousStops(ct.stops.length) })
+                          }
+                        >
+                          <Shuffle size={12} />
+                        </button>
                       </div>
                     </div>
 
-                    <div className="ts-controls">
-                      <div className="ts-slider-row">
+                    <div className="ts-swatches">
+                      {STUDIO_SWATCHES.map((hex) => (
+                        <button
+                          key={hex}
+                          type="button"
+                          className={`ts-swatch ${activeStop?.color === hex ? 'selected' : ''}`}
+                          aria-label={`Işık rengi ${hex}`}
+                          aria-pressed={activeStop?.color === hex}
+                          style={{ background: hex }}
+                          onClick={() => updateStop(safeIdx, { color: hex })}
+                        >
+                          {activeStop?.color === hex && <Check size={11} style={{ color: '#000' }} />}
+                        </button>
+                      ))}
+                      <label className="ts-swatch ts-swatch-custom" title="Özel renk">
+                        <Plus size={11} />
+                        <input
+                          type="color"
+                          aria-label="Özel ışık rengi"
+                          value={activeStop?.color || '#486b51'}
+                          onChange={(e) => updateStop(safeIdx, { color: e.target.value })}
+                        />
+                      </label>
+                    </div>
+
+                    <div className="ts-dial-row">
+                      <div
+                        ref={dialRef}
+                        className="ts-dial"
+                        role="slider"
+                        aria-label="Işık açısı"
+                        aria-valuemin={0}
+                        aria-valuemax={360}
+                        aria-valuenow={ct.angle}
+                        aria-valuetext={`${ct.angle} derece`}
+                        tabIndex={0}
+                        title={`Açı: ${ct.angle}° (sürükle veya ok tuşları)`}
+                        onKeyDown={handleDialKey}
+                        onPointerDown={(e) => {
+                          draggingDialRef.current = true;
+                          dialStartRef.current = {
+                            angle: ct.angle,
+                            stops: ct.stops.map((s) => ({ ...s })),
+                          };
+                          e.currentTarget.setPointerCapture?.(e.pointerId);
+                          updateAngleFromPointer(e.clientX, e.clientY);
+                        }}
+                        onPointerMove={(e) => {
+                          if (!draggingDialRef.current) return;
+                          const { clientX, clientY } = e;
+                          scheduleDrag(() => updateAngleFromPointer(clientX, clientY));
+                        }}
+                        onPointerUp={() => {
+                          draggingDialRef.current = false;
+                          dialStartRef.current = null;
+                        }}
+                        onPointerCancel={() => {
+                          draggingDialRef.current = false;
+                          dialStartRef.current = null;
+                        }}
+                      >
+                        <span
+                          className="ts-dial-needle"
+                          style={{ transform: `translate(-50%, 0) rotate(${ct.angle + 180}deg)` }}
+                        />
+                      </div>
+
+                      <div className="ts-slider-row" style={{ flex: 1 }}>
                         <div className="ts-slider-head">
-                          <span>Ortam ışığı yoğunluğu</span>
-                          <span>%{ct.ambientOpacity}</span>
+                          <span>Seçili ışık gücü</span>
+                          <span>%{stopStrength(activeStop)}</span>
                         </div>
                         <input
                           type="range"
+                          aria-label="Seçili ışık gücü"
                           min={0}
                           max={100}
-                          value={ct.ambientOpacity}
-                          onChange={(e) => updateCustomTheme({ ambientOpacity: Number(e.target.value) })}
+                          value={stopStrength(activeStop)}
+                          onChange={(e) => updateStop(safeIdx, { strength: Number(e.target.value) })}
                         />
-                      </div>
-
-                      <div className="ts-slider-row">
-                        <div className="ts-slider-head">
-                          <span>Cam şeffaflığı</span>
-                          <span>%{ct.glassOpacity}</span>
-                        </div>
-                        <input
-                          type="range"
-                          min={25}
-                          max={95}
-                          value={ct.glassOpacity}
-                          onChange={(e) => updateCustomTheme({ glassOpacity: Number(e.target.value) })}
-                        />
-                      </div>
-
-                      <div className="ts-slider-row">
-                        <div className="ts-slider-head">
-                          <span>Bulanıklık (Blur)</span>
-                          <span>{ct.glassBlur} px</span>
-                        </div>
-                        <input
-                          type="range"
-                          min={0}
-                          max={40}
-                          value={ct.glassBlur}
-                          onChange={(e) => updateCustomTheme({ glassBlur: Number(e.target.value) })}
-                        />
-                      </div>
-
-                      <div className="ts-slider-row">
-                        <div className="ts-slider-head">
-                          <span>Köşe yumuşaklığı</span>
-                          <span>{ct.radius} px</span>
-                        </div>
-                        <input
-                          type="range"
-                          min={8}
-                          max={28}
-                          value={ct.radius}
-                          onChange={(e) => updateCustomTheme({ radius: Number(e.target.value) })}
-                        />
-                      </div>
-
-                      <div className="ts-slider-row">
-                        <div className="ts-slider-head">
-                          <span>İnce buzlu doku (Gren)</span>
-                          <span>%{ct.grain}</span>
-                        </div>
-                        <input
-                          type="range"
-                          min={0}
-                          max={100}
-                          value={ct.grain}
-                          onChange={(e) => updateCustomTheme({ grain: Number(e.target.value) })}
-                        />
-                      </div>
-
-                      <div className="ts-color-picks">
-                        <label className="ts-color-pill">
-                          <span>Vurgu</span>
-                          <input
-                            type="color"
-                            value={ct.accent || '#486b51'}
-                            onChange={(e) =>
-                              updateCustomTheme({ accent: e.target.value, accentFromOrb: false })
-                            }
-                          />
-                        </label>
-                        <label className="ts-color-pill">
-                          <span>Zemin</span>
-                          <input
-                            type="color"
-                            value={ct.bg || '#0f0f0f'}
-                            onChange={(e) => updateCustomTheme({ bg: e.target.value })}
-                          />
-                        </label>
-                        <label className="ts-color-pill">
-                          <span>Kart</span>
-                          <input
-                            type="color"
-                            value={ct.paper || '#1c1c1c'}
-                            onChange={(e) => updateCustomTheme({ paper: e.target.value })}
-                          />
-                        </label>
                       </div>
                     </div>
                   </div>
-                </>
-              )}
-            </>
+
+                  <div className="ts-controls">
+                    <div className="ts-slider-row">
+                      <div className="ts-slider-head">
+                        <span>Ortam ışığı yoğunluğu</span>
+                        <span>%{ct.ambientOpacity}</span>
+                      </div>
+                      <input
+                        type="range"
+                        aria-label="Ortam ışığı yoğunluğu"
+                        min={0}
+                        max={100}
+                        value={ct.ambientOpacity}
+                        onChange={(e) => updateCustomTheme({ ambientOpacity: Number(e.target.value) })}
+                      />
+                    </div>
+
+                    <div className="ts-slider-row">
+                      <div className="ts-slider-head">
+                        <span>Cam şeffaflığı</span>
+                        <span>%{ct.glassOpacity}</span>
+                      </div>
+                      <input
+                        type="range"
+                        aria-label="Cam şeffaflığı"
+                        min={25}
+                        max={95}
+                        value={ct.glassOpacity}
+                        onChange={(e) => updateCustomTheme({ glassOpacity: Number(e.target.value) })}
+                      />
+                    </div>
+
+                    <div className="ts-slider-row">
+                      <div className="ts-slider-head">
+                        <span>Bulanıklık (Blur)</span>
+                        <span>{ct.glassBlur} px</span>
+                      </div>
+                      <input
+                        type="range"
+                        aria-label="Bulanıklık"
+                        min={0}
+                        max={40}
+                        value={ct.glassBlur}
+                        onChange={(e) => updateCustomTheme({ glassBlur: Number(e.target.value) })}
+                      />
+                    </div>
+
+                    <div className="ts-slider-row">
+                      <div className="ts-slider-head">
+                        <span>Köşe yumuşaklığı</span>
+                        <span>{ct.radius} px</span>
+                      </div>
+                      <input
+                        type="range"
+                        aria-label="Köşe yumuşaklığı"
+                        min={8}
+                        max={28}
+                        value={ct.radius}
+                        onChange={(e) => updateCustomTheme({ radius: Number(e.target.value) })}
+                      />
+                    </div>
+
+                    <div className="ts-slider-row">
+                      <div className="ts-slider-head">
+                        <span>İnce buzlu doku (Gren)</span>
+                        <span>%{ct.grain}</span>
+                      </div>
+                      <input
+                        type="range"
+                        aria-label="İnce buzlu doku"
+                        min={0}
+                        max={100}
+                        value={ct.grain}
+                        onChange={(e) => updateCustomTheme({ grain: Number(e.target.value) })}
+                      />
+                    </div>
+
+                    <div className="ts-color-picks">
+                      <label className="ts-color-pill">
+                        <span>Vurgu</span>
+                        <input
+                          type="color"
+                          value={ct.accent || '#486b51'}
+                          onChange={(e) =>
+                            updateCustomTheme({ accent: e.target.value, accentFromOrb: false })
+                          }
+                        />
+                      </label>
+                      <label className="ts-color-pill">
+                        <span>Zemin</span>
+                        <input
+                          type="color"
+                          value={ct.bg || '#0f0f0f'}
+                          onChange={(e) => updateCustomTheme({ bg: e.target.value })}
+                        />
+                      </label>
+                      <label className="ts-color-pill">
+                        <span>Kart</span>
+                        <input
+                          type="color"
+                          value={ct.paper || '#1c1c1c'}
+                          onChange={(e) => updateCustomTheme({ paper: e.target.value })}
+                        />
+                      </label>
+                    </div>
+                  </div>
+                </div>
+              </>
+            )}
+          </>
+        )}
+      </div>
+
+      {confirmDiscard && (
+        <div className="modal-foot" role="alertdialog" aria-label="Kaydedilmemiş değişiklikler">
+          <span>Kaydedilmemiş değişiklikler iptal edilsin mi?</span>
+          <div style={{ display: 'flex', gap: 8 }}>
+            <button type="button" className="btn sm" autoFocus onClick={() => setConfirmDiscard(false)}>
+              Düzenlemeye dön
+            </button>
+            <button type="button" className="btn danger sm" onClick={onClose}>
+              Değişiklikleri at
+            </button>
+          </div>
+        </div>
+      )}
+
+      <div className="modal-foot" hidden={confirmDiscard}>
+        <div>
+          {mode === 'edit' && workspace && canDelete && onDelete && (
+            <button
+              type="button"
+              className="btn danger sm"
+              onClick={() =>
+                void run('Workspace silinemedi.', async () => {
+                  if (await onDelete(workspace.id)) onClose();
+                })
+              }
+            >
+              <Trash2 size={13} /> Workspace'i Sil
+            </button>
           )}
         </div>
-
-        <div className="modal-foot">
-          <div>
-            {mode === 'edit' && workspace && canDelete && onDelete && (
-              <button
-                type="button"
-                className="btn danger sm"
-                onClick={async () => {
-                  const deleted = await onDelete(workspace.id);
-                  if (deleted) {
-                    setDirty(false);
-                    onClose();
-                  }
-                }}
-              >
-                <Trash2 size={13} /> Workspace'i Sil
-              </button>
-            )}
-          </div>
-          <div style={{ display: 'flex', gap: 8 }}>
-            <button type="button" className="btn" onClick={tryClose}>
-              İptal
-            </button>
-            <button type="submit" className="btn primary" disabled={saving}>
-              {mode === 'create' ? 'Oluştur' : 'Kaydet'}
-            </button>
-          </div>
+        <div style={{ display: 'flex', gap: 8 }}>
+          <button type="button" className="btn" onClick={tryClose}>
+            İptal
+          </button>
+          <button type="submit" className="btn primary" disabled={saving}>
+            {mode === 'create' ? 'Oluştur' : 'Kaydet'}
+          </button>
         </div>
-      </form>
-    </div>
+      </div>
+    </Dialog>
   );
 };

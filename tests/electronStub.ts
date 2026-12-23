@@ -1,0 +1,147 @@
+/**
+ * Minimal in-memory stand-in for the `electron` module, so main process code can be tested with
+ * plain Node. `npm test` maps `electron` to this file (esbuild --alias).
+ */
+import { EventEmitter } from 'node:events';
+import os from 'node:os';
+import path from 'node:path';
+
+/** Test controls: what native dialogs answer, and what the code under test did. */
+export const stub = {
+  userData: path.join(os.tmpdir(), 'orbit-stub-user-data'),
+  dialogAnswers: [] as number[],
+  dialogs: [] as Array<{ title?: string; message?: string; detail?: string }>,
+  clearedPartitions: [] as string[],
+  views: [] as WebContentsView[],
+  reset(): void {
+    this.dialogAnswers = [];
+    this.dialogs = [];
+    this.clearedPartitions = [];
+    this.views = [];
+  },
+};
+
+function answerDialog(options: { title?: string; cancelId?: number }): number {
+  stub.dialogs.push(options);
+  return stub.dialogAnswers.shift() ?? options.cancelId ?? 0;
+}
+
+let nextWebContentsId = 1;
+
+export class StubWebContents extends EventEmitter {
+  id = nextWebContentsId++;
+  destroyed = false;
+  focused = 0;
+  url = '';
+  title = '';
+  /** Simulates a page whose `beforeunload` handler asks to stay. */
+  hasUnsavedChanges = false;
+  findCalls: Array<{ text: string; options: { forward?: boolean; findNext?: boolean } }> = [];
+  windowOpenHandler: ((details: { url: string; disposition: string }) => unknown) | null = null;
+  private zoom = 1;
+  navigationHistory = {
+    canGoBack: () => false,
+    canGoForward: () => false,
+    getAllEntries: () => (this.url ? [{ url: this.url, title: this.title }] : []),
+    getActiveIndex: () => (this.url ? 0 : -1),
+    getEntryAtIndex: (i: number) => (i === 0 && this.url ? { url: this.url, title: '' } : null),
+    restore: async () => undefined,
+  };
+
+  isDestroyed = () => this.destroyed;
+  getURL = () => this.url;
+  getTitle = () => this.title;
+  getZoomFactor = () => this.zoom;
+  setZoomFactor = (z: number) => void (this.zoom = z);
+  setAudioMuted = () => undefined;
+  isCurrentlyAudible = () => false;
+  insertCSS = async () => '';
+  executeJavaScript = async () => undefined;
+  stopFindInPage = () => undefined;
+  reload = () => undefined;
+  focus = () => void this.focused++;
+  setWindowOpenHandler = (h: typeof this.windowOpenHandler) => void (this.windowOpenHandler = h);
+  findInPage = (text: string, options: { forward?: boolean; findNext?: boolean }) =>
+    void this.findCalls.push({ text, options });
+
+  async loadURL(url: string): Promise<void> {
+    this.commit(url);
+  }
+
+  /** Simulate a finished main-frame navigation. */
+  commit(url: string): void {
+    this.url = url;
+    this.emit('did-navigate', {}, url);
+  }
+
+  close(opts?: { waitForBeforeUnload: boolean }): void {
+    if (this.destroyed) return;
+    if (opts?.waitForBeforeUnload && this.hasUnsavedChanges) {
+      let leave = false;
+      this.emit('will-prevent-unload', { preventDefault: () => (leave = true) });
+      if (!leave) return;
+    }
+    this.destroyed = true;
+    this.emit('destroyed');
+  }
+}
+
+export class WebContentsView {
+  webContents = new StubWebContents();
+  constructor(public options?: { webPreferences?: { partition?: string } }) {
+    stub.views.push(this);
+  }
+  setBounds(): void {}
+  setBackgroundColor(): void {}
+}
+
+export class BaseWindow extends EventEmitter {
+  children = new Set<unknown>();
+  contentView = {
+    addChildView: (v: unknown) => void this.children.add(v),
+    removeChildView: (v: unknown) => void this.children.delete(v),
+  };
+  isDestroyed = () => false;
+  isFullScreen = () => false;
+  setFullScreen = () => undefined;
+  getContentBounds = () => ({ x: 0, y: 0, width: 1200, height: 800 });
+}
+
+const sessions = new Map<string, unknown>();
+
+export const session = {
+  fromPartition(partition: string): unknown {
+    if (!sessions.has(partition)) {
+      sessions.set(partition, {
+        setUserAgent: () => undefined,
+        setPermissionCheckHandler: () => undefined,
+        setPermissionRequestHandler: () => undefined,
+        on: () => undefined,
+        webRequest: { onBeforeRequest: () => undefined },
+        clearStorageData: async () => void stub.clearedPartitions.push(partition),
+        clearCache: async () => undefined,
+        fetch: async () => Promise.reject(new Error('offline')),
+      });
+    }
+    return sessions.get(partition);
+  },
+};
+
+export const app = {
+  getPath: () => stub.userData,
+  getAppMetrics: () => [],
+};
+
+export const dialog = {
+  showMessageBox: async (_win: unknown, options: { title?: string; cancelId?: number }) => ({
+    response: answerDialog(options),
+  }),
+  showMessageBoxSync: (_win: unknown, options: { title?: string; cancelId?: number }) =>
+    answerDialog(options),
+};
+
+export const net = { fetch: async () => Promise.reject(new Error('offline')) };
+export const shell = { openExternal: async () => undefined, openPath: async () => '' };
+export const clipboard = { writeText: () => undefined };
+export const Menu = { buildFromTemplate: () => ({ popup: () => undefined }) };
+export const nativeImage = { createFromBuffer: () => ({ isEmpty: () => true }) };

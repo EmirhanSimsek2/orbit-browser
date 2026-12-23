@@ -1,6 +1,7 @@
 import { contextBridge, ipcRenderer } from 'electron';
 import type {
   AuthPromptRequest,
+  BookmarkItem,
   BrowserSettings,
   BrowserState,
   CreateWorkspaceInput,
@@ -18,6 +19,12 @@ const api: OrbitAPI = {
     const listener = (_e: Electron.IpcRendererEvent, state: BrowserState) => cb(state);
     ipcRenderer.on(IPC.STATE_CHANGED, listener);
     return () => ipcRenderer.removeListener(IPC.STATE_CHANGED, listener);
+  },
+  getBookmarks: () => ipcRenderer.invoke(IPC.GET_BOOKMARKS),
+  onBookmarksChanged: (cb) => {
+    const listener = (_e: Electron.IpcRendererEvent, bookmarks: BookmarkItem[]) => cb(bookmarks);
+    ipcRenderer.on(IPC.BOOKMARKS_CHANGED, listener);
+    return () => ipcRenderer.removeListener(IPC.BOOKMARKS_CHANGED, listener);
   },
   onShortcutAction: (cb) => {
     const listener = (_e: Electron.IpcRendererEvent, action: string) => cb(action);
@@ -54,7 +61,8 @@ const api: OrbitAPI = {
 
   setViewportBounds: (bounds: ViewportBounds) =>
     ipcRenderer.invoke(IPC.SET_VIEWPORT_BOUNDS, bounds),
-  setOverlayOpen: (open: boolean) => ipcRenderer.invoke(IPC.SET_OVERLAY_OPEN, open),
+  setOverlayOpen: (open, keepShellFocus) =>
+    ipcRenderer.invoke(IPC.SET_OVERLAY_OPEN, open, keepShellFocus),
   windowAction: (action) => ipcRenderer.invoke(IPC.WINDOW_ACTION, action),
   isWindowMaximized: () => ipcRenderer.invoke(IPC.IS_WINDOW_MAXIMIZED),
   onWindowMaximizedChanged: (cb) => {
@@ -88,7 +96,7 @@ const api: OrbitAPI = {
     ipcRenderer.invoke(IPC.CREATE_TAB, workspaceId, url, activate),
   activateTab: (tabId) => ipcRenderer.invoke(IPC.ACTIVATE_TAB, tabId),
   closeTab: (tabId) => ipcRenderer.invoke(IPC.CLOSE_TAB, tabId),
-  reopenClosedTab: () => ipcRenderer.invoke(IPC.REOPEN_CLOSED_TAB),
+  reopenClosedTab: (closedTabId) => ipcRenderer.invoke(IPC.REOPEN_CLOSED_TAB, closedTabId),
   togglePinTab: (tabId) => ipcRenderer.invoke(IPC.TOGGLE_PIN_TAB, tabId),
   toggleEssentialTab: (tabId) => ipcRenderer.invoke(IPC.TOGGLE_ESSENTIAL_TAB, tabId),
   duplicateTab: (tabId) => ipcRenderer.invoke(IPC.DUPLICATE_TAB, tabId),
@@ -132,11 +140,11 @@ const api: OrbitAPI = {
   print: (tabId) => ipcRenderer.invoke(IPC.PRINT, tabId),
   openDevTools: (tabId) => ipcRenderer.invoke(IPC.OPEN_DEVTOOLS, tabId),
   setZoom: (action, tabId) => ipcRenderer.invoke(IPC.SET_ZOOM, action, tabId),
-  findInPage: (text, forward, findNext) =>
-    ipcRenderer.invoke(IPC.FIND_IN_PAGE, text, forward, findNext),
-  stopFindInPage: () => ipcRenderer.invoke(IPC.STOP_FIND_IN_PAGE),
-  getSuggestions: (query, workspaceId) =>
-    ipcRenderer.invoke(IPC.GET_SUGGESTIONS, query, workspaceId),
+  findInPage: (text, forward, newSession) =>
+    ipcRenderer.invoke(IPC.FIND_IN_PAGE, text, forward, newSession),
+  stopFindInPage: (tabId) => ipcRenderer.invoke(IPC.STOP_FIND_IN_PAGE, tabId),
+  getSuggestions: (query, workspaceId, includeRemote) =>
+    ipcRenderer.invoke(IPC.GET_SUGGESTIONS, query, workspaceId, includeRemote),
   captureActivePage: () => ipcRenderer.invoke(IPC.CAPTURE_ACTIVE_PAGE),
 
   openDownload: (id) => ipcRenderer.invoke(IPC.OPEN_DOWNLOAD, id),
@@ -156,6 +164,8 @@ const api: OrbitAPI = {
   exportBackupToFile: () => ipcRenderer.invoke(IPC.EXPORT_BACKUP),
   importBackupFromFile: () => ipcRenderer.invoke(IPC.IMPORT_BACKUP),
   openBackupFolder: () => ipcRenderer.invoke(IPC.OPEN_BACKUP_FOLDER),
+  retrySave: () => ipcRenderer.invoke(IPC.RETRY_SAVE),
+  dismissStartupNotice: () => ipcRenderer.invoke(IPC.DISMISS_STARTUP_NOTICE),
 };
 
 contextBridge.exposeInMainWorld('orbit', api);

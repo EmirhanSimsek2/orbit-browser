@@ -43,12 +43,17 @@ State has **one owner**: the Electron main process. The React renderer is a pure
 ### `src/renderer/`
 - `App.tsx` — Shell layout, Windows top strip, animated `.sidebar-host` Auto-Hide focus mode, Split View divider, `rAF`-throttled `ResizeObserver` viewport bounds sync, live webpage JPEG backdrop for overlays.
 - `themeDom.ts` — Applies resolved Ritim palette/custom Theme Studio CSS variables to `:root`.
-- `useSuggestions.ts` — Debounced suggestion hook with request sequence guard.
+- `useSuggestions.ts` — Suggestion hook: local results first, then remote, with a request sequence guard.
+- `stateSharing.ts` — Reuses unchanged objects between broadcasts so `React.memo` works.
+- `bookmarkKey.ts` — Same logic as `bookmarkUrlKey` in `src/main/urlUtils.ts`; keep them in sync.
 - `styles.css` — Ritim 7-palette light/dark tokens, glass/studio rules, type scale, reduced-motion overrides.
-- `components/` — `Sidebar.tsx`, `CommandOmnibar.tsx`, `NewTabPage.tsx`, `WorkspaceModal.tsx`, `BackupSettingsModal.tsx`, `WorkspaceIcon.tsx`.
+- `components/` — `Sidebar.tsx`, `CommandOmnibar.tsx`, `NewTabPage.tsx`, `WorkspaceModal.tsx`, `BackupSettingsModal.tsx`, `WorkspaceIcon.tsx`, `TabRow.tsx`, `TopNotices.tsx` (save errors), `ErrorBoundary.tsx`, and `Dialog.tsx`, the shared modal shell (focus trap, Escape): every new overlay must use it.
 
 ### `tests/` & `scripts/`
-- `tests/orbit.test.ts` — Unit tests for URL security, storage recovery/quotas, sanitization, shortcuts, theme contrast math, history isolation, and suggestions.
+- `tests/orbit.test.ts` — Test entry (`npm test` bundles this file, so it must import the others). Unit tests for URL security, storage recovery/quotas, sanitization, shortcuts, theme contrast math, history isolation, and suggestions.
+- `tests/dataLayer.test.ts` — Storage failure paths, URL privacy, Turkish search folding, bookmark parsing.
+- `tests/theme.test.ts` — WCAG contrast of the `styles.css` tokens in all 7 palettes (light and dark) and Theme Studio surfaces.
+- `tests/controller.test.ts` — `BrowserController` + `ViewManager` behaviour against `tests/electronStub.ts`, which `npm test` substitutes for `electron`.
 - `scripts/launch.js` — Deletes inherited `ELECTRON_RUN_AS_NODE` before spawning Electron (required when launching from Electron-based IDEs).
 - `scripts/make-icon.js` — Generates `assets/orbit.ico` and `assets/orbit.png`.
 - `scripts/create-desktop-shortcut.ps1` — Creates/updates `Desktop\Orbit Browser.lnk` relative to the project folder.
@@ -60,15 +65,25 @@ State has **one owner**: the Electron main process. The React renderer is a pure
 - Keep `mainWindow` locked: block `will-navigate` away from `index.html`, deny `setWindowOpenHandler`, block external `dragover`/`drop` in the renderer, keep the strict CSP in `index.html`, and register every IPC handler through `handleSecure` (normalized case-insensitive `fileURLToPath` check on Windows).
 - Page-originated links (`setWindowOpenHandler`, context menu) must **only** allow `http:` / `https:`. Never let web pages load `file://` or `javascript:`.
 - Permissions are **deny by default**. `openExternal` must use the `ALLOWED_EXTERNAL_SCHEMES` allowlist, always prompt with the exact target URL, and **never** be remembered.
+- `did-navigate-in-page` and similar events fire for **iframes** too: check `isMainFrame` before using their URL. The OAuth popup title must only show the committed main-frame URL.
+- Pages may open a limited number of tabs in a short time (`SlidingWindowLimiter`), and only an attached (visible) page may bring its new tab to the front.
 
 ### 2. Storage & Durability
 - Never overwrite `.bak` with a corrupt `state.json`; quarantine bad files as `state.json.corrupt-<timestamp>`.
 - Keep ephemeral runtime fields (`loading`, `canGoBack`, `canGoForward`, `audible`, `loadError`, `crashed`) out of `PersistedTab` so transient UI events never trigger disk writes.
 - Keep `manual` snapshots and critical safety snapshots (`before-delete-workspace`, `before-restore`, `before-import`) in **separate** retention quotas.
 - Always wrap snapshot writes in atomic write + error handling so a disk error can never block startup or lose in-memory state.
+- `createSnapshot()` returns `null` on failure. Destructive actions (workspace delete, restore, import) must **stop** when their safety snapshot is `null`.
+- A locked `state.json` (`EBUSY`/`EPERM`/`EACCES`) is not corruption: never quarantine or overwrite it. A failed save stays pending and is retried; `lastSaveError` stays set until a save succeeds.
+- Clearing cookies never clears history. Clearing history always asks first and names every workspace it affects.
+- Private (ephemeral) workspaces must leave nothing on disk: zoom and adblock overrides stay in memory.
 
 ### 3. `WebContentsView` & Windows Quirks
 - Native `WebContentsView` surfaces always render **above** HTML. Any overlay (modals, floating `CommandOmnibar`) must call `setOverlayOpen(true)` (detaching views while showing a `captureActivePage()` JPEG backdrop in `.viewport-frame`). Persistent UI such as toasts, Find-in-Page, Downloads, and History drawers must live inside the sidebar or top strip—never over the viewport.
+- Keyboard focus is owned by main: it moves to the shell when an overlay or find opens and back to the page when it closes. Tab shortcuts are ignored while an overlay is open.
+- Close tabs through `closeTab()`: it lets the page run `beforeunload` first and finishes in `onPageClosed`. Electron blocks such navigations silently unless `will-prevent-unload` is handled.
+- A destroyed view has `webContents === undefined`; check views with `isLive()`.
+- Bookmarks are not part of `BrowserState`. They have their own channel (`GET_BOOKMARKS` / `BOOKMARKS_CHANGED`) and are sent only when they change.
 - Launching Electron from an IDE shell inherits `ELECTRON_RUN_AS_NODE=1`, which makes `electron.exe` act as plain Node and exit immediately. Always launch via `scripts/launch.js` (`npm start`).
 - When moving or closing tabs during HTML5 fullscreen, always clear `fullscreenTabId`, exit OS fullscreen, and exit DOM fullscreen so fullscreen never gets stuck.
 
@@ -79,6 +94,7 @@ State has **one owner**: the Electron main process. The React renderer is a pure
 
 ### 5. Keyboard Shortcuts (Turkish Q Layout)
 - On Turkish Q keyboards, `\` requires `AltGr` (`Ctrl+Alt`) and `=`/`+` requires `Shift`. Always keep `Alt+S` and `Ctrl+Shift+B` working for sidebar toggle, ignore `AltGr` (`Ctrl+Alt`) combos, and support Shift-tolerant + Numpad zoom keys.
+- The physical key `Equal` types `-` on Turkish Q, so decide by `input.key` first and use `input.code` only for Numpad keys. Test shortcuts with real `key` + `code` pairs.
 - Never intercept web editor shortcuts like `Ctrl+B` or `Ctrl+1..9` while a webpage has focus; guard destructive shortcuts with `isAutoRepeat`.
 
 ### 6. Design & Scope Boundaries

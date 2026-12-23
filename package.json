@@ -9,23 +9,24 @@
     "build:renderer": "vite build",
     "build": "npm run build:main && npm run build:preload && npm run build:renderer",
     "typecheck": "tsc --noEmit",
-    "test": "esbuild tests/orbit.test.ts --bundle --platform=node --target=node20 --outfile=dist/tests/orbit.test.cjs && node --test dist/tests/orbit.test.cjs",
+    "test": "esbuild tests/orbit.test.ts --bundle --platform=node --target=node20 --alias:electron=./tests/electronStub.ts --outfile=dist/tests/orbit.test.cjs && node --test dist/tests/orbit.test.cjs",
     "start": "npm run build && node scripts/launch.js"
   },
   "dependencies": {
-    "@ghostery/adblocker": "^2.20.3",
-    "lucide-react": "^0.468.0",
-    "react": "^19.0.0",
-    "react-dom": "^19.0.0"
+    "@ghostery/adblocker": "2.20.3",
+    "lucide-react": "0.468.0",
+    "react": "19.3.1",
+    "react-dom": "19.3.1",
+    "tldts-experimental": "7.6.9"
   },
   "devDependencies": {
-    "@types/node": "^22.10.0",
-    "@types/react": "^19.0.0",
-    "@types/react-dom": "^19.0.0",
-    "@vitejs/plugin-react": "^4.3.4",
-    "electron": "^45.8.0",
-    "esbuild": "^0.24.2",
-    "typescript": "^5.7.2",
-    "vite": "^6.0.6"
+    "@types/node": "22.20.8",
+    "@types/react": "19.3.4",
+    "@types/react-dom": "19.3.0",
+    "@vitejs/plugin-react": "4.7.0",
+    "electron": "45.8.0",
+    "esbuild": "0.24.2",
+    "typescript": "5.9.3",
+    "vite": "6.4.6"
   }
 }

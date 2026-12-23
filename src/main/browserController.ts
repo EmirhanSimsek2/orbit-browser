@@ -1,4 +1,6 @@
 import { app, BaseWindow, dialog, net, session, type Input } from 'electron';
+import fs from 'node:fs';
+import path from 'node:path';
 import type {
   AuthPromptRequest,
   BookmarkItem,
@@ -32,7 +34,13 @@ import { SessionPolicy } from './sessionPolicy';
 import { ViewManager } from './viewManager';
 import { routeKeyboardInput } from './shortcutRouter';
 import { showTabContextMenuPopup, showWorkspaceContextMenuPopup } from './menuFactory';
-import { extractHostname, resolveUserNavigation, sanitizePageUrl } from './urlUtils';
+import {
+  bookmarkUrlKey,
+  extractHostname,
+  resolveUserNavigation,
+  sanitizePageUrl,
+  sanitizeStoredTabUrl,
+} from './urlUtils';
 import { HistoryStore } from './historyStore';
 import {
   BookmarkHydrationCache,
@@ -89,12 +97,19 @@ export class BrowserController {
 
   private closedTabStack: Array<ClosedTabItem & { pinned: boolean }> = [];
   private ephemeralZoomFactors = new Map<string, Map<string, number>>();
+  /** Hosts whose adblock state differs from the saved allowlist in a private workspace (RAM only). */
+  private ephemeralAdblockOverrides = new Map<string, Set<string>>();
+  private lastSentBookmarks: BookmarkItem[] | null = null;
+  private suggestionAbort: AbortController | null = null;
+  private shuttingDown = false;
 
   private hibernationTimer: NodeJS.Timeout | null = null;
   private broadcastTimer: NodeJS.Timeout | null = null;
   private metadataPersistTimer: NodeJS.Timeout | null = null;
   private static readonly METADATA_PERSIST_MS = 15_000;
   private onStateBroadcast: (state: BrowserState) => void;
+  private onBookmarksChanged: (bookmarks: BookmarkItem[]) => void;
+  private onFocusShell: () => void;
   private onShortcut: (action: string) => void;
   private onToast: (message: string) => void;
   private onFindResult: (result: FindResultState) => void;
@@ -108,6 +123,8 @@ export class BrowserController {
     initial: PersistedBrowserState,
     hooks: {
       onStateBroadcast: (state: BrowserState) => void;
+      onBookmarksChanged: (bookmarks: BookmarkItem[]) => void;
+      onFocusShell: () => void;
       onShortcut: (action: string) => void;
       onToast: (message: string) => void;
       onFindResult: (result: FindResultState) => void;
@@ -119,6 +136,8 @@ export class BrowserController {
     this.window = window;
     this.storage = storage;
     this.onStateBroadcast = hooks.onStateBroadcast;
+    this.onBookmarksChanged = hooks.onBookmarksChanged;
+    this.onFocusShell = hooks.onFocusShell;
     this.onShortcut = hooks.onShortcut;
     this.onToast = hooks.onToast;
     this.onFindResult = hooks.onFindResult;
@@ -160,6 +179,7 @@ export class BrowserController {
       this.window,
       this.storage.dataDir,
       () => this.settings,
+      (partition, host) => this.isAdblockPaused(partition, host),
       () => this.scheduleBroadcast()
     );
 
@@ -239,6 +259,14 @@ export class BrowserController {
       onAuthRequired: (req) => this.onAuthRequired(req),
       onAuthCancelled: (requestId) => this.onAuthCancelled(requestId),
       onToast: (msg) => this.onToast(msg),
+      confirmLeavePage: (tabId) => this.confirmLeavePage(tabId),
+      onPageClosed: (tabId) => {
+        if (!this.shuttingDown) this.finalizeCloseTab(tabId);
+      },
+      getStoredFavicon: (tabId, url) => {
+        const scope = this.getTabHistoryScope(tabId);
+        return scope ? this.faviconStore.get(scope, extractHostname(url)) : undefined;
+      },
     });
 
     this.startHibernationWatcher();
@@ -247,15 +275,6 @@ export class BrowserController {
   }
 
   getState(): BrowserState {
-    const activeWs = this.getActiveWorkspace();
-    const activeScope = activeWs ? this.getWorkspaceHistoryScope(activeWs) : null;
-    const hydratedBookmarks = this.bookmarkHydrationCache.getHydrated(
-      this.bookmarks,
-      this.bookmarksVersion,
-      activeScope,
-      this.faviconStore
-    );
-
     return {
       version: 2,
       updatedAt: this.updatedAt,
@@ -263,13 +282,92 @@ export class BrowserController {
       workspaces: this.workspaces,
       folders: this.folders,
       tabs: this.tabs,
-      bookmarks: hydratedBookmarks,
       themeTemplates: this.themeTemplates,
-      settings: this.settings,
+      settings: this.getVisibleSettings(),
       downloads: this.sessionPolicy.getDownloads(),
       isHtmlFullscreen: this.viewManager.isHtmlFullscreen(),
       lastSaveError: this.storage.getLastSaveError(),
+      startupNotice: this.storage.getStartupNotice(),
     };
+  }
+
+  /** Bookmarks can be large, so they are sent on their own channel and only when they changed. */
+  getBookmarks(): BookmarkItem[] {
+    this.lastSentBookmarks = this.getHydratedBookmarks();
+    return this.lastSentBookmarks;
+  }
+
+  private getHydratedBookmarks(): BookmarkItem[] {
+    return this.bookmarkHydrationCache.getHydrated(
+      this.bookmarks,
+      this.bookmarksVersion,
+      this.getWorkspaceHistoryScope(this.getActiveWorkspace()),
+      this.faviconStore
+    );
+  }
+
+  private emitState(): void {
+    this.onStateBroadcast(this.getState());
+    const bookmarks = this.getHydratedBookmarks();
+    if (bookmarks !== this.lastSentBookmarks) {
+      this.lastSentBookmarks = bookmarks;
+      this.onBookmarksChanged(bookmarks);
+    }
+  }
+
+  /** Re-send state after something outside the controller changed it (e.g. save status). */
+  notifyStateChanged(): void {
+    this.scheduleBroadcast();
+  }
+
+  retrySave(): boolean {
+    const ok = this.storage.saveStateImmediate(this.toPersistedState());
+    this.broadcastImmediate();
+    return ok;
+  }
+
+  dismissStartupNotice(): void {
+    this.storage.clearStartupNotice();
+    this.broadcastImmediate();
+  }
+
+  private isAdblockPaused(partition: string, host: string): boolean {
+    const saved = this.settings.adBlockAllowlist.includes(host);
+    const ws = this.workspaces.find(
+      (w) => w.ephemeral && this.getWorkspacePartition(w) === partition
+    );
+    const overridden = Boolean(ws && this.ephemeralAdblockOverrides.get(ws.id)?.has(host));
+    return overridden ? !saved : saved;
+  }
+
+  /** Settings as the active workspace sees them (private workspaces may override adblock hosts). */
+  private getVisibleSettings(): BrowserSettings {
+    const overrides = this.ephemeralAdblockOverrides.get(this.getActiveWorkspace().id);
+    if (!overrides?.size) return this.settings;
+    const saved = this.settings.adBlockAllowlist;
+    return {
+      ...this.settings,
+      adBlockAllowlist: [
+        ...saved.filter((h) => !overrides.has(h)),
+        ...Array.from(overrides).filter((h) => !saved.includes(h)),
+      ],
+    };
+  }
+
+  private confirmLeavePage(tabId: string): boolean {
+    const tab = this.tabs.find((t) => t.id === tabId);
+    // Synchronous on purpose: Electron needs the answer before the event handler returns
+    const choice = dialog.showMessageBoxSync(this.window, {
+      type: 'question',
+      title: 'Sayfadan ayrılmak istiyor musunuz?',
+      message: `"${tab?.title || 'Bu sayfa'}" sayfasındaki değişiklikler kaydedilmemiş olabilir.`,
+      detail: 'Ayrılırsanız kaydedilmemiş değişiklikler kaybolur.',
+      buttons: ['Ayrıl', 'Sayfada Kal'],
+      defaultId: 1,
+      cancelId: 1,
+      noLink: true,
+    });
+    return choice === 0;
   }
 
   toPersistedState(): PersistedBrowserState {
@@ -356,10 +454,24 @@ export class BrowserController {
   }
 
   replaceState(next: PersistedBrowserState): void {
-    this.viewManager.destroyAll();
-    this.ephemeralZoomFactors.clear();
-    this.workspaces = next.workspaces;
-    this.folders = next.folders;
+    // Private workspaces are not part of any backup, so keep them open across a restore/import
+    const keptWorkspaces = this.workspaces.filter((w) => w.ephemeral);
+    const keptWsIds = new Set(keptWorkspaces.map((w) => w.id));
+    const keptTabs = this.tabs.filter((t) => keptWsIds.has(t.workspaceId));
+    for (const tab of this.tabs) {
+      if (!keptWsIds.has(tab.workspaceId)) this.viewManager.destroyView(tab.id);
+    }
+    const keptFolders = this.folders.filter((f) => keptWsIds.has(f.workspaceId));
+    const keptTabIds = new Set(keptTabs.map((t) => t.id));
+    for (const ws of keptWorkspaces) {
+      if (ws.splitTabIds?.some((id) => !keptTabIds.has(id))) ws.splitTabIds = null;
+      if (!ws.activeTabId || !keptTabIds.has(ws.activeTabId)) {
+        ws.activeTabId = keptTabs.find((t) => t.workspaceId === ws.id)?.id ?? null;
+      }
+    }
+
+    this.workspaces = [...next.workspaces, ...keptWorkspaces];
+    this.folders = [...next.folders, ...keptFolders];
     this.bookmarks = next.bookmarks ?? [];
     this.bookmarksVersion++;
     this.activeWorkspaceId = next.activeWorkspaceId;
@@ -373,7 +485,7 @@ export class BrowserController {
 
     this.seedFaviconStoreFromLegacy(next);
     const activeWs = this.getActiveWorkspace();
-    this.tabs = next.tabs.map((t) => {
+    const restoredTabs = next.tabs.map((t) => {
       const runtime = hydrateRuntimeTab(
         t,
         Boolean(activeWs && t.id === activeWs.activeTabId),
@@ -382,6 +494,7 @@ export class BrowserController {
       this.hydrateTabFavicon(runtime);
       return runtime;
     });
+    this.tabs = [...restoredTabs, ...keptTabs];
 
     this.storage.saveStateImmediate(this.toPersistedState());
     this.syncActiveView();
@@ -421,7 +534,7 @@ export class BrowserController {
     if (this.broadcastTimer) return;
     this.broadcastTimer = setTimeout(() => {
       this.broadcastTimer = null;
-      this.onStateBroadcast(this.getState());
+      this.emitState();
     }, 16);
   }
 
@@ -430,7 +543,7 @@ export class BrowserController {
       clearTimeout(this.broadcastTimer);
       this.broadcastTimer = null;
     }
-    this.onStateBroadcast(this.getState());
+    this.emitState();
   }
 
   private getWorkspacePartition(ws: Workspace): string {
@@ -548,11 +661,26 @@ export class BrowserController {
     this.viewManager.setViewportBounds(bounds);
   }
 
-  setOverlayOpen(open: boolean): void {
+  setOverlayOpen(open: boolean, keepShellFocus = false): void {
+    const wasOpen = this.viewManager.isOverlayOpen();
     this.viewManager.setOverlayOpen(open);
-    if (!open) {
-      this.syncActiveView();
+    if (open) {
+      this.onFocusShell();
+      return;
     }
+    this.syncActiveView();
+    if (wasOpen && !keepShellFocus) this.focusActivePage();
+  }
+
+  /** The shell renderer was (re)loaded, so any overlay or login prompt it was showing is gone. */
+  handleShellReloaded(): void {
+    this.viewManager.cancelAllPendingAuth();
+    if (this.viewManager.isOverlayOpen()) this.setOverlayOpen(false);
+  }
+
+  private focusActivePage(): void {
+    const tab = this.getActiveTab();
+    if (tab) this.viewManager.focusView(tab.id);
   }
 
   private syncActiveView(): void {
@@ -626,6 +754,53 @@ export class BrowserController {
     });
   }
 
+  /** Same as updateWorkspace, but asks what to do with private data before an isolated workspace joins the shared session. */
+  async updateWorkspaceWithPrompt(input: UpdateWorkspaceInput): Promise<Workspace | null> {
+    const ws = this.workspaces.find((w) => w.id === input.id);
+    if (!ws) return null;
+    if (ws.ephemeral || !ws.isolated || input.isolated !== false) return this.updateWorkspace(input);
+
+    const res = await dialog.showMessageBox(this.window, {
+      type: 'question',
+      title: 'Ortak Oturuma Geç',
+      message: `"${ws.name}" artık ortak oturumu kullanacak. Bu alana özel eski veriler silinsin mi?`,
+      detail:
+        'Çerezler, site izinleri ve geçmiş bu alana özeldi. Saklarsanız yalnızca alanı yeniden izole yaptığınızda geri gelir.',
+      buttons: ['Sil ve Geç', 'Sakla ve Geç', 'İptal'],
+      defaultId: 1,
+      cancelId: 2,
+      noLink: true,
+    });
+    if (res.response === 2) return null;
+    const updated = this.updateWorkspace(input);
+    if (updated && res.response === 0) {
+      this.purgeIsolatedData(ws.id);
+      this.persist(true);
+    }
+    return updated;
+  }
+
+  /** Permanently remove everything stored in a workspace's own container. */
+  private purgeIsolatedData(workspaceId: string): void {
+    const partition = `persist:ws-${workspaceId}`;
+    this.sessionPolicy.clearPartitionPermissions(partition);
+    this.viewManager.clearPartitionFaviconCache(partition);
+    const ses = session.fromPartition(partition);
+    void ses.clearStorageData().catch(() => {});
+    void ses.clearCache().catch(() => {});
+    this.history.clearScope(workspaceId);
+    this.faviconStore.clearScope(workspaceId);
+    this.closedTabStack = this.closedTabStack.filter((c) => c.workspaceId !== workspaceId);
+  }
+
+  /** True when a workspace that now uses the shared session still has data from when it was isolated. */
+  private hasLeftoverIsolatedData(workspaceId: string): boolean {
+    return (
+      this.history.hasScope(workspaceId) ||
+      fs.existsSync(path.join(app.getPath('userData'), 'Partitions', `ws-${workspaceId}`))
+    );
+  }
+
   updateWorkspace(input: UpdateWorkspaceInput): Workspace | null {
     const ws = this.workspaces.find((w) => w.id === input.id);
     if (!ws) return null;
@@ -687,7 +862,14 @@ export class BrowserController {
     const deletedPartition = this.getWorkspacePartition(deletedWs);
     if (!deletedWs.ephemeral) {
       // Protected snapshot before deleting persistent workspace
-      this.storage.createSnapshot(this.toPersistedState(), 'before-delete-workspace');
+      const snapshot = this.storage.createSnapshot(
+        this.toPersistedState(),
+        'before-delete-workspace'
+      );
+      if (!snapshot) {
+        this.onToast('Güvenlik yedeği alınamadığı için workspace silinmedi.');
+        return false;
+      }
     }
 
     for (const tab of this.tabs) {
@@ -697,20 +879,21 @@ export class BrowserController {
     }
 
     this.ephemeralZoomFactors.delete(workspaceId);
+    this.ephemeralAdblockOverrides.delete(workspaceId);
 
     if (shouldClearWorkspaceDataOnDelete(deletedWs, deletedPartition, clearIsolatedData)) {
-      this.sessionPolicy.clearPartitionPermissions(deletedPartition);
-      this.viewManager.clearPartitionFaviconCache(deletedPartition);
-      const ses = session.fromPartition(deletedPartition);
-      void ses.clearStorageData().catch(() => {});
-      void ses.clearCache().catch(() => {});
-      if (!deletedWs.ephemeral) {
-        const scope = this.getWorkspaceHistoryScope(deletedWs);
-        if (scope && scope !== 'shared') {
-          this.history.clearScope(scope);
-          this.faviconStore.clearScope(scope);
-        }
+      if (deletedWs.ephemeral) {
+        this.sessionPolicy.clearPartitionPermissions(deletedPartition);
+        this.viewManager.clearPartitionFaviconCache(deletedPartition);
+        const ses = session.fromPartition(deletedPartition);
+        void ses.clearStorageData().catch(() => {});
+        void ses.clearCache().catch(() => {});
+      } else {
+        this.purgeIsolatedData(deletedWs.id);
       }
+    } else if (!deletedWs.isolated && this.hasLeftoverIsolatedData(deletedWs.id)) {
+      // Data from when this workspace was isolated would be unreachable from now on
+      this.purgeIsolatedData(deletedWs.id);
     }
 
     this.tabs = this.tabs.filter((t) => t.workspaceId !== workspaceId || t.essential);
@@ -800,8 +983,8 @@ export class BrowserController {
         ? `"${ws.name}" workspace oturumu temizlensin mi?`
         : 'Ortak oturum çerezleri temizlensin mi?',
       detail: ws.isolated
-        ? 'Bu alandaki tüm açık hesap girişleri ve çerezler kalıcı olarak silinir. Diğer workspace\'ler etkilenmez.'
-        : 'Bu workspace "Ortak Oturum" kullandığı için ortak oturumu paylaşan TÜM workspace\'lerdeki girişler ve çerezler temizlenir.',
+        ? 'Bu alandaki tüm hesap girişleri, çerezler ve site izinleri kalıcı olarak silinir. Geçmiş korunur, diğer workspace\'ler etkilenmez.'
+        : 'Bu workspace "Ortak Oturum" kullandığı için ortak oturumu paylaşan TÜM workspace\'lerdeki girişler, çerezler ve site izinleri temizlenir. Geçmiş korunur.',
       buttons: ['Evet, Temizle', 'İptal'],
       defaultId: 1,
       cancelId: 1,
@@ -816,11 +999,6 @@ export class BrowserController {
     await ses.clearCache();
     this.sessionPolicy.clearPartitionPermissions(partition);
     this.viewManager.clearPartitionFaviconCache(partition);
-    const scope = this.getWorkspaceHistoryScope(ws);
-    if (scope) {
-      this.history.clearScope(scope);
-      this.faviconStore.clearScope(scope);
-    }
 
     const activeTab = this.getActiveTab();
     if (activeTab && activeTab.workspaceId === workspaceId && activeTab.url) {
@@ -839,9 +1017,12 @@ export class BrowserController {
 
   // --- Theme Templates ---
 
-  saveThemeTemplate(rawName: string, appearance: WorkspaceAppearance): SavedThemeTemplate[] {
+  saveThemeTemplate(
+    rawName: string,
+    appearance: WorkspaceAppearance
+  ): { ok: boolean; error?: string } {
     const name = rawName.replace(/\s+/g, ' ').trim().slice(0, 40);
-    if (!name) return this.themeTemplates;
+    if (!name) return { ok: false, error: 'Şablon için bir ad yazın.' };
 
     const clean = normalizeAppearance(appearance);
     const idx = this.themeTemplates.findIndex(
@@ -852,7 +1033,11 @@ export class BrowserController {
       this.themeTemplates[idx] = { ...this.themeTemplates[idx], name, appearance: clean };
     } else {
       if (this.themeTemplates.length >= MAX_THEME_TEMPLATES) {
-        this.themeTemplates.pop();
+        // Templates must never be lost silently, so refuse instead of dropping the oldest one
+        return {
+          ok: false,
+          error: `En fazla ${MAX_THEME_TEMPLATES} şablon saklanabilir. Önce birini silin.`,
+        };
       }
       this.themeTemplates.unshift({
         id: createId('tpl'),
@@ -864,7 +1049,7 @@ export class BrowserController {
 
     this.persist(true);
     this.broadcastImmediate();
-    return this.themeTemplates;
+    return { ok: true };
   }
 
   deleteThemeTemplate(templateId: string): SavedThemeTemplate[] {
@@ -943,7 +1128,13 @@ export class BrowserController {
     this.broadcastImmediate();
   }
 
+  /** Lets the page object first (unsaved changes), then removes the tab. */
   closeTab(tabId: string): void {
+    if (this.viewManager.requestClose(tabId)) return; // continues in onPageClosed
+    this.finalizeCloseTab(tabId);
+  }
+
+  private finalizeCloseTab(tabId: string): void {
     const tabIdx = this.tabs.findIndex((t) => t.id === tabId);
     if (tabIdx === -1) return;
 
@@ -956,7 +1147,8 @@ export class BrowserController {
     const visualBefore = ws ? this.getVisualWorkspaceTabs(ws.id) : [];
     const visualIdx = visualBefore.findIndex((t) => t.id === tabId);
 
-    if (tab.url && !ws?.ephemeral) {
+    const ownerWs = this.workspaces.find((w) => w.id === tab.workspaceId);
+    if (tab.url && !ownerWs?.ephemeral) {
       this.closedTabStack.push({
         id: createId('closed'),
         workspaceId: tab.workspaceId,
@@ -1010,12 +1202,20 @@ export class BrowserController {
     this.broadcastImmediate();
   }
 
-  reopenClosedTab(): Tab | null {
-    const last = this.closedTabStack.pop();
-    if (!last) return null;
+  reopenClosedTab(closedTabId?: string): Tab | null {
+    const idx = closedTabId
+      ? this.closedTabStack.findIndex((c) => c.id === closedTabId)
+      : this.closedTabStack.length - 1;
+    if (idx < 0) return null;
+    const [last] = this.closedTabStack.splice(idx, 1);
     const wsExists = this.workspaces.some((w) => w.id === last.workspaceId);
-    const wsId = wsExists ? last.workspaceId : this.activeWorkspaceId;
-    const safeUrl = sanitizePageUrl(last.url) || '';
+    // Never move a tab from a normal workspace into a private one
+    const activeWs = this.getActiveWorkspace();
+    const fallbackWs = activeWs.ephemeral
+      ? (this.workspaces.find((w) => !w.ephemeral) ?? activeWs)
+      : activeWs;
+    const wsId = wsExists ? last.workspaceId : fallbackWs.id;
+    const safeUrl = sanitizeStoredTabUrl(last.url, { allowFile: true });
     const tab = this.createTabFromSafeUrl(wsId, safeUrl, true);
     tab.title = last.title;
     const targetWs = this.workspaces.find((w) => w.id === wsId);
@@ -1234,6 +1434,37 @@ export class BrowserController {
       });
   }
 
+  async confirmAndClearWorkspaceHistory(workspaceId?: string): Promise<boolean> {
+    const ws =
+      (workspaceId && this.workspaces.find((w) => w.id === workspaceId)) ||
+      this.getActiveWorkspace();
+    if (ws.ephemeral) {
+      this.onToast('Gizli alanda geçmiş tutulmaz.');
+      return false;
+    }
+    const sharedNames = this.workspaces
+      .filter((w) => !w.ephemeral && !w.isolated)
+      .map((w) => w.name)
+      .join(', ');
+    const res = await dialog.showMessageBox(this.window, {
+      type: 'warning',
+      title: 'Geçmişi Temizle',
+      message: ws.isolated
+        ? `"${ws.name}" geçmişi temizlensin mi?`
+        : 'Ortak oturumun geçmişi temizlensin mi?',
+      detail: ws.isolated
+        ? 'Bu alanın geçmişi ve kapatılan sekme listesi kalıcı olarak silinir. Daha önce alınmış yedekler değişmez.'
+        : `Ortak oturum kullanan TÜM alanların (${sharedNames}) geçmişi ve kapatılan sekme listesi kalıcı olarak silinir. Daha önce alınmış yedekler değişmez.`,
+      buttons: ['Evet, Temizle', 'İptal'],
+      defaultId: 1,
+      cancelId: 1,
+      noLink: true,
+    });
+    if (res.response !== 0) return false;
+    this.clearWorkspaceHistory(ws.id);
+    return true;
+  }
+
   clearWorkspaceHistory(workspaceId?: string): void {
     const ws =
       (workspaceId && this.workspaces.find((w) => w.id === workspaceId)) ||
@@ -1242,8 +1473,14 @@ export class BrowserController {
     if (scope) {
       this.history.clearScope(scope);
       this.faviconStore.clearScope(scope);
+      // Recently closed tabs are history too (tabs of deleted workspaces belong to the shared list)
+      this.closedTabStack = this.closedTabStack.filter((c) => {
+        const owner = this.workspaces.find((w) => w.id === c.workspaceId);
+        return (owner ? this.getWorkspaceHistoryScope(owner) : 'shared') !== scope;
+      });
+      this.persist(true);
     }
-    this.onToast(`"${ws.name}" geçmişi temizlendi.`);
+    this.onToast(ws.isolated ? `"${ws.name}" geçmişi temizlendi.` : 'Ortak geçmiş temizlendi.');
   }
 
   // --- Bookmarks & Import ---
@@ -1263,11 +1500,11 @@ export class BrowserController {
       return { added: false };
     }
 
-    const norm = safeUrl.replace(/\/+$/, '').toLowerCase();
+    const norm = bookmarkUrlKey(safeUrl);
     const targetWsId = input?.workspaceId !== undefined ? input.workspaceId : null;
     const existingIdx = this.bookmarks.findIndex(
       (b) =>
-        b.url.replace(/\/+$/, '').toLowerCase() === norm &&
+        bookmarkUrlKey(b.url) === norm &&
         (b.workspaceId === targetWsId || b.workspaceId === null)
     );
 
@@ -1420,10 +1657,10 @@ export class BrowserController {
 
     const activeTab = this.getActiveTab();
     if (activeTab && activeTab.id === tab.id) {
-      const visual = this.getVisualWorkspaceTabs(tab.workspaceId);
-      const other = visual.find((t) => t.id !== tab.id);
+      // An Essential tab may belong to another workspace: stay inside the active one
+      const ws = this.getActiveWorkspace();
+      const other = this.getVisualWorkspaceTabs(ws.id).find((t) => t.id !== tab.id);
       if (other) {
-        const ws = this.getActiveWorkspace();
         ws.activeTabId = other.id;
       }
       // If it is the ONLY tab in the workspace, leave it parked with `explicitlySlept = true`
@@ -1650,19 +1887,27 @@ export class BrowserController {
     return next;
   }
 
-  findInPage(text: string, forward = true, findNext = false): void {
+  findInPage(text: string, forward = true, newSession = false): void {
     const tab = this.getActiveTab();
     if (!tab || !tab.url) return;
-    this.viewManager.findInPage(tab.id, text, forward, findNext);
+    this.viewManager.findInPage(tab.id, text, forward, newSession);
   }
 
-  stopFindInPage(): void {
-    const tab = this.getActiveTab();
-    if (!tab) return;
-    this.viewManager.stopFindInPage(tab.id);
+  stopFindInPage(tabId?: string): void {
+    const id = tabId ?? this.getActiveTab()?.id;
+    if (id) this.viewManager.stopFindInPage(id);
+    this.focusActivePage();
   }
 
-  async getSuggestions(query: string, workspaceId?: string): Promise<SuggestionItem[]> {
+  async getSuggestions(
+    query: string,
+    workspaceId?: string,
+    includeRemote = true
+  ): Promise<SuggestionItem[]> {
+    // A newer query makes the previous remote request useless
+    this.suggestionAbort?.abort();
+    const abort = new AbortController();
+    this.suggestionAbort = abort;
     const ws =
       (workspaceId && this.workspaces.find((w) => w.id === workspaceId)) ||
       this.getActiveWorkspace();
@@ -1673,29 +1918,25 @@ export class BrowserController {
           favicon: this.faviconStore.get(scope, extractHostname(h.url)),
         }))
       : [];
-    const hydratedBookmarks = this.bookmarkHydrationCache.getHydrated(
-      this.bookmarks,
-      this.bookmarksVersion,
-      scope,
-      this.faviconStore
-    );
     const wsTabs = this.tabs.filter((t) => t.workspaceId === ws.id);
 
-    const remoteQueries = shouldFetchRemoteSuggestions(
-      this.settings.searchSuggestionsEnabled,
-      ws.ephemeral
-    )
-      ? await fetchRemoteSearchSuggestions(query, this.settings.searchEngine, (url, signal) =>
-          net.fetch(url, { signal })
-        )
-      : [];
+    const remoteQueries =
+      includeRemote &&
+      shouldFetchRemoteSuggestions(this.settings.searchSuggestionsEnabled, ws.ephemeral)
+        ? await fetchRemoteSearchSuggestions(
+            query,
+            this.settings.searchEngine,
+            (url, signal) => net.fetch(url, { signal }),
+            abort.signal
+          )
+        : [];
 
     return buildMergedSuggestions({
       query,
       workspace: ws,
       workspaceTabs: wsTabs,
       activeTabId: ws.activeTabId,
-      bookmarks: hydratedBookmarks,
+      bookmarks: this.getHydratedBookmarks(),
       historyMatches,
       remoteQueries,
     });
@@ -1740,13 +1981,21 @@ export class BrowserController {
   toggleAdblockSite(rawHost: string): boolean {
     const host = rawHost.trim().toLowerCase();
     if (!host) return false;
-    const exists = this.settings.adBlockAllowlist.includes(host);
-    const nextList = exists
-      ? this.settings.adBlockAllowlist.filter((h) => h !== host)
-      : [...this.settings.adBlockAllowlist, host];
+    const activeWs = this.getActiveWorkspace();
+    const exists = this.isAdblockPaused(this.getWorkspacePartition(activeWs), host);
 
-    this.settings = { ...this.settings, adBlockAllowlist: nextList };
-    this.persist(true);
+    if (activeWs.ephemeral) {
+      // Hosts visited in a private workspace must never reach the disk
+      const overrides = this.ephemeralAdblockOverrides.get(activeWs.id) ?? new Set<string>();
+      if (!overrides.delete(host)) overrides.add(host);
+      this.ephemeralAdblockOverrides.set(activeWs.id, overrides);
+    } else {
+      const nextList = exists
+        ? this.settings.adBlockAllowlist.filter((h) => h !== host)
+        : [...this.settings.adBlockAllowlist, host];
+      this.settings = { ...this.settings, adBlockAllowlist: nextList };
+      this.persist(true);
+    }
     this.broadcastImmediate();
 
     // Reload active tab if on that host so change takes effect immediately
@@ -1897,46 +2146,57 @@ export class BrowserController {
 
   // --- Keyboard Shortcuts ---
 
+  /** Shortcuts that open something with a text field: typing must go there, not to the page. */
+  private sendShellShortcut(action: string): void {
+    this.onFocusShell();
+    this.onShortcut(action);
+  }
+
   handleKeyboardInput(input: Input, source: 'shell' | 'page'): boolean {
+    // The page is hidden behind an overlay: do not close or change tabs the user cannot see
+    const whenVisible = (run: () => void) => () => {
+      if (!this.viewManager.isOverlayOpen()) run();
+    };
     return routeKeyboardInput(input, source, {
-      newTab: () => {
+      newTab: whenVisible(() => {
         const active = this.getActiveTab();
         if (active?.url) {
-          this.onShortcut('open-new-tab-omnibar');
+          this.sendShellShortcut('open-new-tab-omnibar');
         } else {
           this.createTab(this.activeWorkspaceId, '', true);
-          this.onShortcut('focus-address');
+          this.sendShellShortcut('focus-address');
         }
-      },
-      closeActiveTab: () => {
+      }),
+      closeActiveTab: whenVisible(() => {
         const active = this.getActiveTab();
         if (active) this.closeTab(active.id);
-      },
-      reopenClosedTab: () => void this.reopenClosedTab(),
-      focusAddress: () => this.onShortcut('focus-address'),
-      openCommandPalette: () => this.onShortcut('open-command-palette'),
-      openFind: () => this.onShortcut('open-find'),
-      openHistory: () => this.onShortcut('open-history'),
-      openDownloads: () => this.onShortcut('open-downloads'),
-      openBookmarks: () => this.onShortcut('open-bookmarks'),
-      toggleBookmark: () => void this.toggleBookmark(),
-      newEphemeralWorkspace: () => {
+      }),
+      reopenClosedTab: whenVisible(() => void this.reopenClosedTab()),
+      focusAddress: () => this.sendShellShortcut('focus-address'),
+      openCommandPalette: () => this.sendShellShortcut('open-command-palette'),
+      openFind: whenVisible(() => this.sendShellShortcut('open-find')),
+      openHistory: whenVisible(() => this.onShortcut('open-history')),
+      openDownloads: whenVisible(() => this.onShortcut('open-downloads')),
+      openBookmarks: whenVisible(() => this.onShortcut('open-bookmarks')),
+      toggleBookmark: whenVisible(() => void this.toggleBookmark()),
+      newEphemeralWorkspace: whenVisible(() => {
         this.createEphemeralWorkspace();
         this.onToast('Geçici gizli alan açıldı (çerez ve geçmiş diske yazılmaz).');
-      },
-      reloadActiveTab: (ignoreCache) => this.reload(undefined, Boolean(ignoreCache)),
-      printPage: () => this.printActiveTab(),
+      }),
+      reloadActiveTab: (ignoreCache) =>
+        whenVisible(() => this.reload(undefined, Boolean(ignoreCache)))(),
+      printPage: whenVisible(() => this.printActiveTab()),
       toggleSidebar: () =>
         void this.updateSettings({ sidebarCollapsed: !this.settings.sidebarCollapsed }),
       switchWorkspaceByIndex: (idx) => {
-        if (this.workspaces[idx]) {
+        if (this.workspaces[idx] && !this.viewManager.isOverlayOpen()) {
           this.switchWorkspace(this.workspaces[idx].id);
         }
       },
-      cycleTab: (dir) => this.cycleTab(dir),
-      goBack: () => this.goBack(),
-      goForward: () => this.goForward(),
-      zoom: (action) => void this.setZoom(action),
+      cycleTab: (dir) => whenVisible(() => this.cycleTab(dir))(),
+      goBack: whenVisible(() => this.goBack()),
+      goForward: whenVisible(() => this.goForward()),
+      zoom: (action) => whenVisible(() => void this.setZoom(action))(),
       toggleDevTools: () => this.openDevTools(),
     });
   }
@@ -1981,7 +2241,9 @@ export class BrowserController {
     }, 30_000);
   }
 
+  /** Last save before the window or the OS session goes away. */
   flushAndSave(): void {
+    this.shuttingDown = true;
     if (this.metadataPersistTimer) {
       clearTimeout(this.metadataPersistTimer);
       this.metadataPersistTimer = null;
@@ -1992,6 +2254,8 @@ export class BrowserController {
   }
 
   dispose(): void {
+    this.shuttingDown = true;
+    this.suggestionAbort?.abort();
     if (this.hibernationTimer) {
       clearInterval(this.hibernationTimer);
       this.hibernationTimer = null;

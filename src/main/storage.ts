@@ -23,7 +23,7 @@ import {
   MAX_THEME_TEMPLATES,
   normalizeAppearance,
 } from '../shared/themeModel';
-import { sanitizeStoredTabUrl } from './urlUtils';
+import { bookmarkUrlKey, sanitizeStoredTabUrl } from './urlUtils';
 
 const DEBOUNCE_MS = 350;
 const MAX_WAIT_MS = 2000;
@@ -31,6 +31,9 @@ const MAX_RECENT_SNAPSHOTS = 24;
 const MAX_DAILY_SNAPSHOTS = 14;
 const MAX_CRITICAL_SNAPSHOTS = 15;
 const MAX_MANUAL_SNAPSHOTS = 15;
+const MAX_PRE_SANITIZE_COPIES = 3;
+const SAVE_RETRY_DELAYS_MS = [2000, 5000, 15000, 30000]; // the last one repeats
+const READ_RETRY_DELAYS_MS = [20, 40, 80, 160, 300];
 const CRITICAL_PROTECTED_REASONS = new Set([
   'before-delete-workspace',
   'before-restore',
@@ -103,9 +106,7 @@ function sanitizeFavicon(raw: unknown): string | undefined {
   if (typeof raw !== 'string') return undefined;
   const trimmed = raw.trim();
   if (!trimmed) return undefined;
-  if (/^https:\/\//i.test(trimmed) && trimmed.length <= 2048) {
-    return trimmed;
-  }
+  // Remote icons are dropped: the renderer CSP only allows data URLs, and FaviconStore supplies those.
   // Cap inline raster data URLs so state.json & snapshots never bloat or execute SVG
   if (
     /^data:image\/(png|jpeg|webp|x-icon|vnd\.microsoft\.icon|gif|bmp);base64,/i.test(trimmed) &&
@@ -143,7 +144,8 @@ function sanitizeShortcuts(raw: unknown): WorkspaceShortcut[] {
 function sanitizeBookmarks(
   raw: unknown,
   wsIdSet: Set<string>,
-  wsIdRemap: Map<string, string>
+  wsIdRemap: Map<string, string>,
+  report?: SanitizeReport
 ): BookmarkItem[] {
   if (!Array.isArray(raw)) return [];
   const out: BookmarkItem[] = [];
@@ -152,13 +154,15 @@ function sanitizeBookmarks(
   for (const item of raw) {
     if (out.length >= MAX_BOOKMARKS) {
       console.warn(`[StorageEngine] Bookmarks truncated to ${MAX_BOOKMARKS}`);
+      noteDropped(report);
       break;
     }
-    if (!item || typeof item !== 'object') continue;
-    const b = item as Partial<BookmarkItem>;
-    if (typeof b.url !== 'string') continue;
+    const b = (item && typeof item === 'object' ? item : {}) as Partial<BookmarkItem>;
     const cleanUrl = sanitizeStoredTabUrl(b.url);
-    if (!cleanUrl) continue;
+    if (!cleanUrl) {
+      noteDropped(report);
+      continue;
+    }
 
     let workspaceId: string | null = null;
     if (typeof b.workspaceId === 'string' && b.workspaceId) {
@@ -168,7 +172,7 @@ function sanitizeBookmarks(
       }
     }
 
-    const dedupeKey = `${workspaceId ?? '*'}|${cleanUrl.replace(/\/+$/, '').toLowerCase()}`;
+    const dedupeKey = `${workspaceId ?? '*'}|${bookmarkUrlKey(cleanUrl)}`;
     if (seenKeys.has(dedupeKey)) continue;
     seenKeys.add(dedupeKey);
 
@@ -190,7 +194,7 @@ function sanitizeBookmarks(
   return out;
 }
 
-function sanitizeClosedTabs(raw: unknown): ClosedTabItem[] {
+function sanitizeClosedTabs(raw: unknown, allowFile: boolean): ClosedTabItem[] {
   if (!Array.isArray(raw)) return [];
   const out: ClosedTabItem[] = [];
   const seenIds = new Set<string>();
@@ -200,7 +204,7 @@ function sanitizeClosedTabs(raw: unknown): ClosedTabItem[] {
     if (!item || typeof item !== 'object') continue;
     const c = item as Partial<ClosedTabItem>;
     if (typeof c.url !== 'string') continue;
-    const cleanUrl = sanitizeStoredTabUrl(c.url);
+    const cleanUrl = sanitizeStoredTabUrl(c.url, { allowFile });
     if (!cleanUrl) continue;
     const id = sanitizeSafeId(c.id, 'closed', seenIds);
     const workspaceId =
@@ -401,23 +405,51 @@ export function createInitialState(): PersistedBrowserState {
   };
 }
 
-export function sanitizeState(raw: unknown): PersistedBrowserState | null {
+/** Counts user content that sanitizing could not keep, so the caller can preserve the raw file. */
+export interface SanitizeReport {
+  dropped: number;
+}
+
+export interface SanitizeOptions {
+  /** Keep file: URLs of tabs and closed tabs. Only for the user's own state files, never for imports. */
+  allowFileUrls?: boolean;
+  report?: SanitizeReport;
+}
+
+function noteDropped(report?: SanitizeReport): void {
+  if (report) report.dropped++;
+}
+
+// Page-internal addresses that cannot be reopened anyway; clearing them loses nothing
+const UNRESTORABLE_URL_RE = /^(about|blob|data|javascript|chrome|chrome-error|devtools|orbit):/i;
+
+export function sanitizeState(raw: unknown, opts: SanitizeOptions = {}): PersistedBrowserState | null {
+  const { report } = opts;
+  const allowFile = Boolean(opts.allowFileUrls);
   if (!raw || typeof raw !== 'object') return null;
   const obj = raw as Record<string, unknown>;
   if (!Array.isArray(obj.workspaces) || obj.workspaces.length === 0) return null;
 
   const usedWsIds = new Set<string>();
   const wsIdRemap = new Map<string, string>();
+  const ephemeralWsIds = new Set<unknown>();
   const workspaces: Workspace[] = [];
 
   if (obj.workspaces.length > MAX_WORKSPACES) {
     console.warn(`[StorageEngine] Workspaces truncated from ${obj.workspaces.length} to ${MAX_WORKSPACES}`);
+    noteDropped(report);
   }
   for (let idx = 0; idx < obj.workspaces.length && workspaces.length < MAX_WORKSPACES; idx++) {
     const w = obj.workspaces[idx] as Record<string, unknown> | null;
-    if (!w || typeof w !== 'object') continue;
+    if (!w || typeof w !== 'object') {
+      noteDropped(report);
+      continue;
+    }
     // Ephemeral/incognito workspaces are RAM-only and must never persist across restarts
-    if (w.ephemeral === true) continue;
+    if (w.ephemeral === true) {
+      ephemeralWsIds.add(w.id);
+      continue;
+    }
     const rawId = typeof w.id === 'string' ? w.id : '';
     const safeId = sanitizeSafeId(rawId, 'ws', usedWsIds);
     if (rawId && !wsIdRemap.has(rawId)) {
@@ -483,15 +515,18 @@ export function sanitizeState(raw: unknown): PersistedBrowserState | null {
   const rawFolders = Array.isArray(obj.folders) ? obj.folders : [];
   if (rawFolders.length > MAX_FOLDERS) {
     console.warn(`[StorageEngine] Folders truncated from ${rawFolders.length} to ${MAX_FOLDERS}`);
+    noteDropped(report);
   }
   const folders: TabFolder[] = [];
   for (const item of rawFolders) {
     if (folders.length >= MAX_FOLDERS) break;
-    if (!item || typeof item !== 'object') continue;
-    const f = item as Record<string, unknown>;
+    const f = (item && typeof item === 'object' ? item : {}) as Record<string, unknown>;
     const rawWsId = typeof f.workspaceId === 'string' ? f.workspaceId : '';
     const mappedWsId = wsIdRemap.get(rawWsId) ?? rawWsId;
-    if (!wsIdSet.has(mappedWsId)) continue;
+    if (!wsIdSet.has(mappedWsId)) {
+      if (!ephemeralWsIds.has(f.workspaceId)) noteDropped(report);
+      continue;
+    }
     const rawFId = typeof f.id === 'string' ? f.id : '';
     const safeFId = sanitizeSafeId(rawFId, 'fld', usedFolderIds);
     if (rawFId && !folderIdRemap.has(rawFId)) folderIdRemap.set(rawFId, safeFId);
@@ -509,16 +544,19 @@ export function sanitizeState(raw: unknown): PersistedBrowserState | null {
   const rawTabs = Array.isArray(obj.tabs) ? obj.tabs : [];
   if (rawTabs.length > MAX_TABS) {
     console.warn(`[StorageEngine] Tabs truncated from ${rawTabs.length} to ${MAX_TABS}`);
+    noteDropped(report);
   }
   const tabs: PersistedTab[] = [];
 
   for (const item of rawTabs) {
     if (tabs.length >= MAX_TABS) break;
-    if (!item || typeof item !== 'object') continue;
-    const t = item as Record<string, unknown>;
+    const t = (item && typeof item === 'object' ? item : {}) as Record<string, unknown>;
     const rawWsId = typeof t.workspaceId === 'string' ? t.workspaceId : '';
     const mappedWsId = wsIdRemap.get(rawWsId) ?? rawWsId;
-    if (!wsIdSet.has(mappedWsId)) continue;
+    if (!wsIdSet.has(mappedWsId)) {
+      if (!ephemeralWsIds.has(t.workspaceId)) noteDropped(report);
+      continue;
+    }
 
     const rawTabId = typeof t.id === 'string' ? t.id : '';
     const safeTabId = sanitizeSafeId(rawTabId, 'tab', usedTabIds);
@@ -526,7 +564,10 @@ export function sanitizeState(raw: unknown): PersistedBrowserState | null {
       tabIdRemap.set(rawTabId, safeTabId);
     }
 
-    const cleanUrl = sanitizeStoredTabUrl(t.url);
+    const cleanUrl = sanitizeStoredTabUrl(t.url, { allowFile });
+    if (!cleanUrl && typeof t.url === 'string' && t.url.trim() && !UNRESTORABLE_URL_RE.test(t.url.trim())) {
+      noteDropped(report);
+    }
     const title =
       typeof t.title === 'string' && t.title.trim()
         ? t.title.trim().slice(0, 200)
@@ -607,8 +648,8 @@ export function sanitizeState(raw: unknown): PersistedBrowserState | null {
     workspaces,
     folders,
     tabs,
-    bookmarks: sanitizeBookmarks(obj.bookmarks, wsIdSet, wsIdRemap),
-    closedTabs: sanitizeClosedTabs(obj.closedTabs),
+    bookmarks: sanitizeBookmarks(obj.bookmarks, wsIdSet, wsIdRemap, report),
+    closedTabs: sanitizeClosedTabs(obj.closedTabs, allowFile),
     themeTemplates: sanitizeThemeTemplates(obj.themeTemplates),
     settings: sanitizeSettings(obj.settings),
   };
@@ -623,11 +664,50 @@ function sleepSync(ms: number): void {
   }
 }
 
-export function writeFileAtomicSync(destPath: string, content: string): void {
+function isTransientLockError(err: unknown): boolean {
+  const code = (err as NodeJS.ErrnoException | null)?.code;
+  return code === 'EPERM' || code === 'EBUSY' || code === 'EACCES';
+}
+
+export type FileReadResult =
+  | { status: 'ok'; raw: string }
+  | { status: 'missing' }
+  | { status: 'unreadable'; error: unknown };
+
+/**
+ * Read a text file, waiting briefly for antivirus/backup locks to clear.
+ * `unreadable` says nothing about the content, so callers must not treat the file as corrupt.
+ */
+export function readFileWithRetrySync(
+  filePath: string,
+  retryDelaysMs: readonly number[] = READ_RETRY_DELAYS_MS
+): FileReadResult {
+  for (let attempt = 0; ; attempt++) {
+    try {
+      return { status: 'ok', raw: fs.readFileSync(filePath, 'utf-8') };
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException)?.code === 'ENOENT') return { status: 'missing' };
+      if (!isTransientLockError(error) || attempt >= retryDelaysMs.length) {
+        return { status: 'unreadable', error };
+      }
+      sleepSync(retryDelaysMs[attempt]);
+    }
+  }
+}
+
+/** `<file>.<label>-<timestamp>`, with a suffix when that name is already taken. */
+function asidePath(filePath: string, label: string): string {
+  const base = `${filePath}.${label}-${Date.now()}`;
+  let candidate = base;
+  for (let n = 1; fs.existsSync(candidate); n++) candidate = `${base}-${n}`;
+  return candidate;
+}
+
+export function writeFileAtomicSync(destPath: string, content: string | Uint8Array): void {
   const tmpPath = `${destPath}.${process.pid}.${Date.now()}.${Math.random().toString(36).slice(2, 6)}.tmp`;
   const fd = fs.openSync(tmpPath, 'w');
   try {
-    fs.writeSync(fd, content, 0, 'utf-8');
+    fs.writeFileSync(fd, content, 'utf-8'); // unlike writeSync, loops until every byte is written
     fs.fsyncSync(fd);
   } catch (err) {
     try {
@@ -653,8 +733,7 @@ export function writeFileAtomicSync(destPath: string, content: string): void {
       return;
     } catch (err) {
       lastErr = err;
-      const code = (err as NodeJS.ErrnoException)?.code;
-      if (code !== 'EPERM' && code !== 'EBUSY') {
+      if (!isTransientLockError(err)) {
         break;
       }
       sleepSync(15 * (attempt + 1));
@@ -669,6 +748,29 @@ export function writeFileAtomicSync(destPath: string, content: string): void {
   throw lastErr;
 }
 
+// Names produced by writeFileAtomicSync (and the adblock cache): <file>.<pid>.<ms>[.<random>].tmp
+const ORPHAN_TMP_RE = /\.\d+\.\d{13}(\.[a-z0-9]{0,4})?\.tmp$/;
+
+/** Remove temp files left by a crash between write and rename. Run at startup, before any writer. */
+function sweepOrphanedTempFiles(dir: string): void {
+  try {
+    for (const name of fs.readdirSync(dir)) {
+      if (ORPHAN_TMP_RE.test(name)) fs.rmSync(path.join(dir, name), { force: true });
+    }
+  } catch (err) {
+    console.warn('[StorageEngine] Could not sweep temp files:', err);
+  }
+}
+
+const SNAPSHOT_NAME_RE =
+  /^snap-(\d{4})(\d{2})(\d{2})-(\d{2})(\d{2})(\d{2})-[0-9a-f]+__([a-zA-Z0-9_-]+)\.json$/;
+
+type SnapshotIndexEntry = Pick<SnapshotMeta, 'filename' | 'timestamp' | 'reason'>;
+
+type StateFileRead =
+  | { status: 'ok'; state: PersistedBrowserState; raw: string; lossy: boolean; newerVersion: boolean }
+  | { status: 'missing' | 'corrupt' | 'unreadable' };
+
 export class StorageEngine {
   readonly dataDir: string;
   readonly statePath: string;
@@ -682,16 +784,34 @@ export class StorageEngine {
   private dirtySinceLastSnapshot = false;
   private lastSnapshotAt = 0;
   private snapshotCache = new Map<string, { key: string; meta: SnapshotMeta }>();
+  private corruptSnapshots = new Set<string>();
   private onSaveError?: (message: string) => void;
+  private onSaveStatusChanged?: () => void;
   private lastError: string | null = null;
+  private retryTimer: NodeJS.Timeout | null = null;
+  private failedSaves = 0;
   private lastWrittenStateRaw: string | null = null;
+  /** Serialized state on disk without `updatedAt`, used to skip saves that change nothing. */
+  private lastSavedBody: string | null = null;
+  /** Files whose content is not safe elsewhere yet; they must be set aside before being overwritten. */
+  private unpreserved = new Set<string>();
+  private startupNotice: string | null = null;
 
-  constructor(dataDir: string, onSaveError?: (message: string) => void) {
+  /**
+   * `onSaveError` fires once per failure streak; `onSaveStatusChanged` fires whenever
+   * `getLastSaveError()` switches between null and an error.
+   */
+  constructor(
+    dataDir: string,
+    onSaveError?: (message: string) => void,
+    onSaveStatusChanged?: () => void
+  ) {
     this.dataDir = dataDir;
     this.statePath = path.join(this.dataDir, 'state.json');
     this.backupPath = path.join(this.dataDir, 'state.json.bak');
     this.snapshotsDir = path.join(this.dataDir, 'snapshots');
     this.onSaveError = onSaveError;
+    this.onSaveStatusChanged = onSaveStatusChanged;
     this.ensureDirs();
   }
 
@@ -699,81 +819,176 @@ export class StorageEngine {
     return this.lastError;
   }
 
+  /** Turkish message for the user when startup had to recover or could not keep everything. */
+  getStartupNotice(): string | null {
+    return this.startupNotice;
+  }
+
+  clearStartupNotice(): void {
+    this.startupNotice = null;
+  }
+
   private ensureDirs(): void {
     fs.mkdirSync(this.dataDir, { recursive: true });
     fs.mkdirSync(this.snapshotsDir, { recursive: true });
   }
 
-  private tryReadJson(filePath: string): PersistedBrowserState | null {
-    return this.tryReadJsonWithRaw(filePath).state;
-  }
-
-  private tryReadJsonWithRaw(filePath: string): { state: PersistedBrowserState | null; raw: string | null } {
+  private readStateFile(filePath: string, allowFileUrls: boolean): StateFileRead {
+    const file = readFileWithRetrySync(filePath);
+    if (file.status === 'unreadable') {
+      console.error(`[StorageEngine] Could not read ${filePath}:`, file.error);
+    }
+    if (file.status !== 'ok') return { status: file.status };
     try {
-      if (!fs.existsSync(filePath)) return { state: null, raw: null };
-      const raw = fs.readFileSync(filePath, 'utf-8');
-      if (!raw.trim()) return { state: null, raw: null };
-      const parsed = JSON.parse(raw);
-      const state = sanitizeState(parsed);
-      return { state, raw: state ? raw : null };
+      const parsed = JSON.parse(file.raw);
+      const report: SanitizeReport = { dropped: 0 };
+      const state = sanitizeState(parsed, { allowFileUrls, report });
+      if (!state) return { status: 'corrupt' };
+      return {
+        status: 'ok',
+        state,
+        raw: file.raw,
+        lossy: report.dropped > 0,
+        newerVersion: typeof parsed.version === 'number' && parsed.version > 2,
+      };
     } catch {
-      return { state: null, raw: null };
+      return { status: 'corrupt' };
     }
   }
 
-  private quarantineCorruptFile(filePath: string): void {
+  private quarantineCorruptFile(filePath: string): boolean {
     try {
-      if (!fs.existsSync(filePath)) return;
-      const quarantinePath = `${filePath}.corrupt-${Date.now()}`;
-      fs.renameSync(filePath, quarantinePath);
+      if (!fs.existsSync(filePath)) return true;
+      fs.renameSync(filePath, asidePath(filePath, 'corrupt'));
+      return true;
     } catch (err) {
       console.error('[StorageEngine] Failed to quarantine corrupt file:', err);
+      return false;
     }
+  }
+
+  /**
+   * Set a file aside before its first overwrite when startup could not read or quarantine it.
+   * Throws while the content cannot be preserved, so the caller must not overwrite the file.
+   */
+  private preserveBeforeOverwrite(filePath: string): void {
+    if (!this.unpreserved.has(filePath)) return;
+    if (fs.existsSync(filePath)) {
+      const target = asidePath(filePath, 'recovered');
+      let original: Buffer | null = null;
+      try {
+        original = fs.readFileSync(filePath);
+      } catch {
+        // still unreadable: moving the file keeps its content without reading it
+      }
+      if (original) writeFileAtomicSync(target, original);
+      else fs.renameSync(filePath, target);
+    }
+    this.unpreserved.delete(filePath);
+  }
+
+  /** Keep the raw file when sanitizing could not carry everything over (newest 3 copies). */
+  private keepPreSanitizeCopy(sourcePath: string, raw: string): void {
+    const prefix = `${path.basename(this.statePath)}.pre-sanitize-`;
+    try {
+      const listCopies = () =>
+        fs
+          .readdirSync(this.dataDir)
+          .filter((f) => f.startsWith(prefix) && !f.endsWith('.tmp'))
+          .sort((a, b) => b.localeCompare(a, 'en', { numeric: true }));
+      const newest = listCopies()[0];
+      // The same file is seen again when nothing was saved since the last launch
+      if (newest && fs.readFileSync(path.join(this.dataDir, newest), 'utf-8') === raw) return;
+      writeFileAtomicSync(asidePath(this.statePath, 'pre-sanitize'), raw);
+      for (const old of listCopies().slice(MAX_PRE_SANITIZE_COPIES)) {
+        fs.rmSync(path.join(this.dataDir, old), { force: true });
+      }
+    } catch (err) {
+      console.error('[StorageEngine] Failed to keep the original state file:', err);
+      this.unpreserved.add(sourcePath); // try again before the first overwrite
+    }
+  }
+
+  /** Read state.json or .bak; anything that cannot be used is kept, never silently replaced. */
+  private loadOwnFile(filePath: string): StateFileRead {
+    const result = this.readStateFile(filePath, true);
+    if (result.status === 'unreadable') {
+      this.unpreserved.add(filePath);
+    } else if (result.status === 'corrupt') {
+      // Move it aside FIRST so a corrupt state.json never overwrites .bak
+      if (!this.quarantineCorruptFile(filePath)) this.unpreserved.add(filePath);
+    } else if (result.status === 'ok' && (result.lossy || result.newerVersion)) {
+      this.keepPreSanitizeCopy(filePath, result.raw);
+      this.startupNotice = result.newerVersion
+        ? 'Kayıtlar daha yeni bir Orbit sürümüne ait. Orijinal dosyanın kopyası veri klasöründe saklandı.'
+        : 'Bazı kayıtlar okunamadı ve atlandı. Orijinal dosyanın kopyası veri klasöründe saklandı.';
+    }
+    return result;
   }
 
   loadState(): PersistedBrowserState {
     this.ensureDirs();
+    sweepOrphanedTempFiles(this.dataDir);
+    sweepOrphanedTempFiles(this.snapshotsDir);
+    this.startupNotice = null;
 
     // 1. Try canonical state.json
-    const primary = this.tryReadJsonWithRaw(this.statePath);
-    if (primary.state) {
+    const primary = this.loadOwnFile(this.statePath);
+    if (primary.status === 'ok') {
       this.lastWrittenStateRaw = primary.raw;
+      if (!primary.lossy && !primary.newerVersion) {
+        this.lastSavedBody = this.serializeBody(primary.state);
+      }
       this.ensureStartupSnapshot(primary.state);
       return primary.state;
     }
 
-    // IMPORTANT: If state.json existed but was corrupt, move it aside FIRST so it NEVER overwrites .bak!
-    if (fs.existsSync(this.statePath)) {
-      this.quarantineCorruptFile(this.statePath);
-    }
+    // While state.json is only locked it may hold newer data than any fallback, so recover in
+    // memory and leave the file alone; the first real save sets it aside (preserveBeforeOverwrite).
+    const isLocked = primary.status === 'unreadable';
+    const lockedPrefix = 'Kayıt dosyası şu anda okunamıyor (başka bir program kilitlemiş olabilir). ';
+    const lockedSuffix = ' Orijinal dosya korunuyor.';
+    const recover = (state: PersistedBrowserState, source: string): PersistedBrowserState => {
+      if (!isLocked) this.saveStateImmediate(state, false);
+      this.startupNotice = isLocked
+        ? `${lockedPrefix}Düzeniniz ${source} açıldı.${lockedSuffix}`
+        : `Kayıt dosyası okunamadı. Düzeniniz ${source} geri yüklendi.`;
+      return state;
+    };
 
     // 2. Fallback to state.json.bak
-    const fallback = this.tryReadJson(this.backupPath);
-    if (fallback) {
-      this.saveStateImmediate(fallback, false);
-      return fallback;
+    const backup = this.loadOwnFile(this.backupPath);
+    if (backup.status === 'ok') {
+      return recover(backup.state, 'son yedekten');
     }
 
     // 3. Fallback to newest valid snapshot
-    const snapshots = this.listSnapshots();
+    const snapshots = this.indexSnapshots();
     for (const snap of snapshots) {
-      const recovered = this.tryReadJson(path.join(this.snapshotsDir, snap.filename));
+      const recovered = this.readSnapshot(snap.filename);
       if (recovered) {
-        this.saveStateImmediate(recovered, false);
-        return recovered;
+        const date = new Date(snap.timestamp).toLocaleString('tr-TR');
+        return recover(recovered, `${date} tarihli anlık yedekten`);
       }
     }
 
-    // 4. Brand new installation
+    // 4. Brand new installation, or nothing usable is left
     const initial = createInitialState();
+    if (isLocked) {
+      this.startupNotice = `${lockedPrefix}Orbit varsayılan düzenle açıldı.${lockedSuffix}`;
+      return initial;
+    }
+    if (primary.status !== 'missing' || backup.status !== 'missing' || snapshots.length > 0) {
+      this.startupNotice =
+        'Kayıtlar ve yedekler okunamadı. Orbit varsayılan düzenle açıldı; eski dosyalar silinmedi.';
+    }
     this.saveStateImmediate(initial, false);
     this.createSnapshot(initial, 'initial');
     return initial;
   }
 
   private ensureStartupSnapshot(state: PersistedBrowserState): void {
-    const snapshots = this.listSnapshots();
-    const newest = snapshots[0];
+    const newest = this.indexSnapshots()[0];
     if (newest) {
       this.lastSnapshotAt = newest.timestamp;
     }
@@ -818,66 +1033,81 @@ export class StorageEngine {
   }
 
   flushPendingSave(): void {
-    if (this.saveTimer) {
-      clearTimeout(this.saveTimer);
-      this.saveTimer = null;
-    }
-    if (this.maxWaitTimer) {
-      clearTimeout(this.maxWaitTimer);
-      this.maxWaitTimer = null;
-    }
     if (this.pendingState) {
-      const toSave = this.pendingState;
-      this.pendingState = null;
-      this.saveStateImmediate(toSave);
+      this.saveStateImmediate(this.pendingState);
+    } else {
+      this.clearSaveTimers();
     }
   }
 
-  saveStateImmediate(state: PersistedBrowserState, copyPreviousToBak = true): boolean {
-    this.ensureDirs();
-    if (this.saveTimer) {
-      clearTimeout(this.saveTimer);
-      this.saveTimer = null;
+  private clearSaveTimers(): void {
+    for (const timer of [this.saveTimer, this.maxWaitTimer, this.retryTimer]) {
+      if (timer) clearTimeout(timer);
     }
-    if (this.maxWaitTimer) {
-      clearTimeout(this.maxWaitTimer);
-      this.maxWaitTimer = null;
-    }
-    this.pendingState = null;
-    this.dirtySinceLastSnapshot = true;
+    this.saveTimer = null;
+    this.maxWaitTimer = null;
+    this.retryTimer = null;
+  }
 
-    const payload: PersistedBrowserState = {
-      ...state,
-      version: 2,
-      updatedAt: Date.now(),
-    };
-    const serialized = JSON.stringify(payload, null, 2);
+  private serializeBody(state: PersistedBrowserState): string {
+    const { updatedAt: _updatedAt, ...content } = state;
+    return JSON.stringify({ ...content, version: 2 });
+  }
+
+  private setLastError(message: string | null): void {
+    const changed = (message === null) !== (this.lastError === null);
+    this.lastError = message;
+    if (changed) this.onSaveStatusChanged?.();
+  }
+
+  /** Copy the previous valid state.json to .bak (the cached raw string avoids a disk read and parse). */
+  private refreshBackup(): void {
+    if (!fs.existsSync(this.statePath)) return;
+    try {
+      const prevRaw = this.lastWrittenStateRaw ?? fs.readFileSync(this.statePath, 'utf-8');
+      // Do not overwrite good .bak with unreadable state.json
+      if (this.lastWrittenStateRaw === null) JSON.parse(prevRaw);
+      this.preserveBeforeOverwrite(this.backupPath);
+      writeFileAtomicSync(this.backupPath, prevRaw);
+    } catch (err) {
+      // A locked .bak must not keep the newest state off the disk
+      console.error('[StorageEngine] Failed to refresh state.json.bak:', err);
+    }
+  }
+
+  /** Returns true when `state` is on disk. On failure it stays pending and is retried with backoff. */
+  saveStateImmediate(state: PersistedBrowserState, copyPreviousToBak = true): boolean {
+    this.clearSaveTimers();
+    this.pendingState = null;
 
     try {
-      // Copy previous valid state.json -> .bak (reuse cached raw string to avoid redundant disk read+parse)
-      if (copyPreviousToBak && fs.existsSync(this.statePath)) {
-        if (this.lastWrittenStateRaw !== null) {
-          writeFileAtomicSync(this.backupPath, this.lastWrittenStateRaw);
-        } else {
-          try {
-            const prevRaw = fs.readFileSync(this.statePath, 'utf-8');
-            JSON.parse(prevRaw);
-            writeFileAtomicSync(this.backupPath, prevRaw);
-          } catch {
-            // Do not overwrite good .bak with unreadable state.json
-          }
-        }
+      const body = this.serializeBody(state);
+      // Rewriting identical content would only replace .bak with a copy of state.json
+      if (body !== this.lastSavedBody || !fs.existsSync(this.statePath)) {
+        this.dirtySinceLastSnapshot = true;
+        this.ensureDirs();
+        const serialized = `{"updatedAt":${Date.now()},${body.slice(1)}`;
+        this.preserveBeforeOverwrite(this.statePath);
+        if (copyPreviousToBak) this.refreshBackup();
+        writeFileAtomicSync(this.statePath, serialized);
+        this.lastWrittenStateRaw = serialized;
+        this.lastSavedBody = body;
       }
-
-      writeFileAtomicSync(this.statePath, serialized);
-      this.lastWrittenStateRaw = serialized;
-      this.lastError = null;
+      this.failedSaves = 0;
+      this.setLastError(null);
       return true;
     } catch (err) {
       const msg = err instanceof Error ? err.message : String(err);
-      this.lastError = `Kaydetme hatası: ${msg}`;
       console.error('[StorageEngine] Failed to save state atomically:', err);
-      this.onSaveError?.(this.lastError);
+
+      this.pendingState = state;
+      const delay = SAVE_RETRY_DELAYS_MS[Math.min(this.failedSaves, SAVE_RETRY_DELAYS_MS.length - 1)];
+      this.failedSaves++;
+      this.retryTimer = setTimeout(() => this.flushPendingSave(), delay);
+
+      const isNewStreak = this.lastError === null;
+      this.setLastError(`Kaydetme hatası: ${msg}`);
+      if (isNewStreak) this.onSaveError?.(`Kaydetme hatası: ${msg}`);
       return false;
     }
   }
@@ -952,7 +1182,7 @@ export class StorageEngine {
    * - Routine snapshots (startup/hourly): newest 24 + 1 per calendar day for up to 14 older days
    */
   private pruneSnapshots(): void {
-    const all = this.listSnapshots();
+    const all = this.indexSnapshots();
     const keep = new Set<string>();
 
     // 1. Critical safety snapshots (never evicted by manual or routine bursts)
@@ -1024,66 +1254,108 @@ export class StorageEngine {
         }
       }
       if (isCorrupt) {
-        this.quarantineCorruptFile(fullPath);
+        if (this.quarantineCorruptFile(fullPath)) this.corruptSnapshots.delete(filename);
         this.snapshotCache.delete(filename);
       }
     }
   }
 
-  listSnapshots(): SnapshotMeta[] {
+  private snapshotFiles(): string[] {
     this.ensureDirs();
-    let files: string[] = [];
     try {
-      files = fs.readdirSync(this.snapshotsDir).filter((f) => f.endsWith('.json'));
+      return fs.readdirSync(this.snapshotsDir).filter((f) => f.endsWith('.json'));
     } catch {
       return [];
     }
+  }
+
+  /**
+   * Newest-first snapshot list for startup and pruning. Uses the file name, so retained snapshots
+   * are not parsed; only files with an unknown name are opened. Known-corrupt and empty files are left out.
+   */
+  private indexSnapshots(): SnapshotIndexEntry[] {
+    const entries: SnapshotIndexEntry[] = [];
+    for (const filename of this.snapshotFiles()) {
+      if (this.corruptSnapshots.has(filename)) continue;
+      const cached = this.snapshotCache.get(filename)?.meta;
+      if (cached) {
+        entries.push(cached);
+        continue;
+      }
+      const match = SNAPSHOT_NAME_RE.exec(filename);
+      if (!match) {
+        const meta = this.readSnapshotMeta(filename);
+        if (meta) entries.push(meta);
+        continue;
+      }
+      try {
+        const stat = fs.statSync(path.join(this.snapshotsDir, filename));
+        if (stat.size === 0) continue;
+        const [year, month, day, hour, minute, second] = match.slice(1, 7).map(Number);
+        const named = new Date(year, month - 1, day, hour, minute, second).getTime();
+        // The name has 1 s resolution; the file time orders snapshots taken within the same second
+        const withinSecond = stat.mtimeMs >= named && stat.mtimeMs < named + 1000;
+        entries.push({ filename, timestamp: withinSecond ? stat.mtimeMs : named, reason: match[7] });
+      } catch {
+        // skip a file that disappeared or cannot be inspected
+      }
+    }
+    return entries.sort((a, b) => b.timestamp - a.timestamp);
+  }
+
+  listSnapshots(): SnapshotMeta[] {
+    const files = this.snapshotFiles();
 
     const activeFiles = new Set(files);
     for (const key of this.snapshotCache.keys()) {
       if (!activeFiles.has(key)) this.snapshotCache.delete(key);
     }
 
-    const metas: SnapshotMeta[] = [];
-    for (const filename of files) {
-      const fullPath = path.join(this.snapshotsDir, filename);
-      try {
-        const stat = fs.statSync(fullPath);
-        const cacheKey = `${stat.mtimeMs}:${stat.size}`;
-        const cached = this.snapshotCache.get(filename);
-        if (cached && cached.key === cacheKey) {
-          metas.push(cached.meta);
-          continue;
-        }
+    return files
+      .map((filename) => this.readSnapshotMeta(filename))
+      .filter((meta): meta is SnapshotMeta => meta !== null)
+      .sort((a, b) => b.timestamp - a.timestamp);
+  }
 
-        const raw = JSON.parse(fs.readFileSync(fullPath, 'utf-8'));
-        const reasonFromName = filename.includes('__')
-          ? filename.split('__')[1].replace(/\.json$/, '')
-          : 'snapshot';
-        const reason = raw?._snapshotMeta?.reason || reasonFromName;
-        const meta: SnapshotMeta = {
-          id: raw?._snapshotMeta?.id || filename.replace(/\.json$/, ''),
-          filename,
-          timestamp: raw?._snapshotMeta?.timestamp || raw?.updatedAt || stat.mtimeMs,
-          reason,
-          workspaceCount: Array.isArray(raw?.workspaces) ? raw.workspaces.length : 0,
-          tabCount: Array.isArray(raw?.tabs) ? raw.tabs.length : 0,
-          sizeBytes: stat.size,
-          pinned: PROTECTED_REASONS.has(reason),
-        };
-        this.snapshotCache.set(filename, { key: cacheKey, meta });
-        metas.push(meta);
-      } catch {
-        // skip unreadable
+  private readSnapshotMeta(filename: string): SnapshotMeta | null {
+    const fullPath = path.join(this.snapshotsDir, filename);
+    try {
+      const stat = fs.statSync(fullPath);
+      const cacheKey = `${stat.mtimeMs}:${stat.size}`;
+      const cached = this.snapshotCache.get(filename);
+      if (cached && cached.key === cacheKey) {
+        return cached.meta;
       }
-    }
 
-    return metas.sort((a, b) => b.timestamp - a.timestamp);
+      const raw = JSON.parse(fs.readFileSync(fullPath, 'utf-8'));
+      const reasonFromName = filename.includes('__')
+        ? filename.split('__')[1].replace(/\.json$/, '')
+        : 'snapshot';
+      const reason = raw?._snapshotMeta?.reason || reasonFromName;
+      const meta: SnapshotMeta = {
+        id: raw?._snapshotMeta?.id || filename.replace(/\.json$/, ''),
+        filename,
+        timestamp: raw?._snapshotMeta?.timestamp || raw?.updatedAt || stat.mtimeMs,
+        reason,
+        workspaceCount: Array.isArray(raw?.workspaces) ? raw.workspaces.length : 0,
+        tabCount: Array.isArray(raw?.tabs) ? raw.tabs.length : 0,
+        sizeBytes: stat.size,
+        pinned: PROTECTED_REASONS.has(reason),
+      };
+      this.snapshotCache.set(filename, { key: cacheKey, meta });
+      return meta;
+    } catch (err) {
+      // The next pruning run quarantines files that are really corrupt; a locked file is only skipped
+      if (err instanceof SyntaxError) this.corruptSnapshots.add(filename);
+      return null;
+    }
   }
 
   readSnapshot(filename: string): PersistedBrowserState | null {
     const safeName = path.basename(filename);
-    return this.tryReadJson(path.join(this.snapshotsDir, safeName));
+    const result = this.readStateFile(path.join(this.snapshotsDir, safeName), true);
+    if (result.status === 'corrupt') this.corruptSnapshots.add(safeName);
+    return result.status === 'ok' ? result.state : null;
   }
 
   exportToFile(state: PersistedBrowserState, destPath: string): void {
@@ -1096,11 +1368,13 @@ export class StorageEngine {
   }
 
   importFromFile(srcPath: string): PersistedBrowserState | null {
-    return this.tryReadJson(srcPath);
+    const result = this.readStateFile(srcPath, false);
+    return result.status === 'ok' ? result.state : null;
   }
 
   dispose(): void {
     this.stopPeriodicSnapshots();
-    this.flushPendingSave();
+    this.flushPendingSave(); // final attempt, also for a save that was waiting for its retry
+    this.clearSaveTimers();
   }
 }

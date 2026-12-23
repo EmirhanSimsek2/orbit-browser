@@ -214,13 +214,13 @@ export interface BrowserState {
   activeWorkspaceId: string;
   workspaces: Workspace[];
   folders: TabFolder[];
-  tabs: Tab[];
-  bookmarks: BookmarkItem[];
+  tabs: Tab[]; // bookmarks travel on their own channel (getBookmarks / onBookmarksChanged)
   themeTemplates: SavedThemeTemplate[];
   settings: BrowserSettings;
   downloads: DownloadItemState[];
   isHtmlFullscreen: boolean;
-  lastSaveError?: string | null;
+  lastSaveError?: string | null; // set while the newest state is NOT safely on disk
+  startupNotice?: string | null; // e.g. state was recovered from a backup at launch
 }
 
 export interface SnapshotMeta {
@@ -274,6 +274,8 @@ export interface OrbitAPI {
   // State & events
   getState: () => Promise<BrowserState>;
   onStateChanged: (cb: (state: BrowserState) => void) => () => void;
+  getBookmarks: () => Promise<BookmarkItem[]>;
+  onBookmarksChanged: (cb: (bookmarks: BookmarkItem[]) => void) => () => void;
   onShortcutAction: (cb: (action: string) => void) => () => void;
   onToast: (cb: (message: string) => void) => () => void;
   onFindResult: (cb: (result: FindResultState) => void) => () => void;
@@ -287,7 +289,8 @@ export interface OrbitAPI {
 
   // Layout & Window
   setViewportBounds: (bounds: ViewportBounds) => Promise<void>;
-  setOverlayOpen: (open: boolean) => Promise<void>;
+  /** On close the keyboard returns to the page, unless `keepShellFocus` (a shell field takes over). */
+  setOverlayOpen: (open: boolean, keepShellFocus?: boolean) => Promise<void>;
   windowAction: (action: 'minimize' | 'maximize' | 'close') => Promise<void>;
   isWindowMaximized: () => Promise<boolean>;
   onWindowMaximizedChanged: (cb: (maximized: boolean) => void) => () => void;
@@ -303,14 +306,18 @@ export interface OrbitAPI {
   clearWorkspacePermissions: (workspaceId: string) => Promise<void>;
 
   // Saved Theme Templates
-  saveThemeTemplate: (name: string, appearance: WorkspaceAppearance) => Promise<SavedThemeTemplate[]>;
+  saveThemeTemplate: (
+    name: string,
+    appearance: WorkspaceAppearance
+  ) => Promise<{ ok: boolean; error?: string }>;
   deleteThemeTemplate: (templateId: string) => Promise<SavedThemeTemplate[]>;
 
   // Tabs
   createTab: (workspaceId?: string, url?: string, activate?: boolean) => Promise<Tab>;
   activateTab: (tabId: string) => Promise<void>;
   closeTab: (tabId: string) => Promise<void>;
-  reopenClosedTab: () => Promise<Tab | null>;
+  /** Reopens the newest closed tab, or a specific one by id, in the workspace it came from. */
+  reopenClosedTab: (closedTabId?: string) => Promise<Tab | null>;
   togglePinTab: (tabId: string) => Promise<void>;
   toggleEssentialTab: (tabId: string) => Promise<void>;
   duplicateTab: (tabId: string) => Promise<Tab | null>;
@@ -338,7 +345,8 @@ export interface OrbitAPI {
   // History & Closed Tabs
   getHistory: (query?: string, workspaceId?: string) => Promise<HistoryItem[]>;
   getClosedTabs: () => Promise<ClosedTabItem[]>;
-  clearWorkspaceHistory: (workspaceId?: string) => Promise<void>;
+  /** Asks for confirmation in the main process; resolves true only when history was cleared. */
+  clearWorkspaceHistory: (workspaceId?: string) => Promise<boolean>;
 
   // Bookmarks & Import
   toggleBookmark: (input?: {
@@ -365,9 +373,15 @@ export interface OrbitAPI {
   print: (tabId?: string) => Promise<void>;
   openDevTools: (tabId?: string) => Promise<void>;
   setZoom: (action: 'in' | 'out' | 'reset', tabId?: string) => Promise<number>;
-  findInPage: (text: string, forward?: boolean, findNext?: boolean) => Promise<void>;
-  stopFindInPage: () => Promise<void>;
-  getSuggestions: (query: string, workspaceId?: string) => Promise<SuggestionItem[]>;
+  /** `newSession` must be true for a new query and false when stepping to the next/previous match. */
+  findInPage: (text: string, forward?: boolean, newSession?: boolean) => Promise<void>;
+  stopFindInPage: (tabId?: string) => Promise<void>;
+  /** `includeRemote: false` answers instantly from local data; `true` also waits for the search engine. */
+  getSuggestions: (
+    query: string,
+    workspaceId?: string,
+    includeRemote?: boolean
+  ) => Promise<SuggestionItem[]>;
   captureActivePage: () => Promise<string | null>;
 
   // Downloads
@@ -384,10 +398,14 @@ export interface OrbitAPI {
   // Crash-proof Snapshots & Export/Import
   listSnapshots: () => Promise<SnapshotMeta[]>;
   createSnapshot: (reason?: string) => Promise<SnapshotMeta | null>;
-  restoreSnapshot: (filename: string) => Promise<boolean>;
-  exportBackupToFile: () => Promise<{ ok: boolean; filePath?: string }>;
+  // `ok: false` without `error` means the user cancelled.
+  restoreSnapshot: (filename: string) => Promise<{ ok: boolean; error?: string }>;
+  exportBackupToFile: () => Promise<{ ok: boolean; filePath?: string; error?: string }>;
   importBackupFromFile: () => Promise<{ ok: boolean; error?: string }>;
   openBackupFolder: () => Promise<void>;
+  /** Writes the current state now; resolves true when it reached the disk. */
+  retrySave: () => Promise<boolean>;
+  dismissStartupNotice: () => Promise<void>;
 }
 
 declare global {

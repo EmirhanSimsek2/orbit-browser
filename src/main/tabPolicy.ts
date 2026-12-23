@@ -169,6 +169,31 @@ export function migratePermissionEntries(
   return { entries: Array.from(map.entries()), migrated };
 }
 
+/**
+ * Counts events per key inside a sliding time window. Used to stop a page from opening
+ * an unlimited number of tabs (Electron has no built-in popup blocker).
+ */
+export class SlidingWindowLimiter {
+  private events = new Map<string, number[]>();
+
+  constructor(
+    private readonly maxEvents: number,
+    private readonly windowMs: number
+  ) {}
+
+  tryAcquire(key: string, now = Date.now()): boolean {
+    const recent = (this.events.get(key) ?? []).filter((t) => now - t < this.windowMs);
+    const allowed = recent.length < this.maxEvents;
+    if (allowed) recent.push(now);
+    this.events.set(key, recent);
+    return allowed;
+  }
+
+  clear(key: string): void {
+    this.events.delete(key);
+  }
+}
+
 export type MediaTypeKind = 'video' | 'audio';
 
 /**

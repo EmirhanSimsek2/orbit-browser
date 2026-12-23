@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from 'react';
+import React, { memo, useEffect, useMemo, useRef, useState } from 'react';
 import {
   Bookmark,
   ChevronDown,
@@ -6,7 +6,6 @@ import {
   ChevronUp,
   Clock,
   Code2,
-  Columns2,
   Cpu,
   Download,
   ExternalLink,
@@ -14,9 +13,7 @@ import {
   FolderOpen,
   FolderPlus,
   Globe,
-  Loader2,
   Lock,
-  Moon,
   Palette,
   Plus,
   RotateCcw,
@@ -27,8 +24,6 @@ import {
   Star,
   Trash2,
   Upload,
-  Volume2,
-  VolumeX,
   X,
 } from 'lucide-react';
 import type {
@@ -43,7 +38,17 @@ import type {
   Workspace,
 } from '../../shared/types';
 import { getWorkspaceAccentPreview } from '../../shared/themeModel';
+import { bookmarkKey } from '../bookmarkKey';
+import { useStableCallback } from '../hooks';
+import { TabRow } from './TabRow';
 import { WorkspaceIcon } from './WorkspaceIcon';
+
+export const SIDEBAR_MIN_WIDTH = 204;
+export const SIDEBAR_MAX_WIDTH = 360;
+
+const HISTORY_PAGE = 25;
+const CLOSED_PAGE = 20;
+const BOOKMARK_PAGE = 40;
 
 interface SidebarProps {
   workspaces: Workspace[];
@@ -60,15 +65,13 @@ interface SidebarProps {
   memory: MemoryStats | null;
   toast: string | null;
   findOpen: boolean;
+  findFocusSeq: number;
   findQuery: string;
   findResult: FindResultState | null;
   folderCreateTrigger: number;
   drawerCommand?: { target: 'history' | 'downloads' | 'bookmarks'; seq: number } | null;
-  urlInputRef: React.RefObject<HTMLInputElement | null>;
-  findInputRef: React.RefObject<HTMLInputElement | null>;
   onOpenOmnibar: () => void;
   onRequestNewTab: () => void;
-  onNavigate: (input: string) => void;
   onFindQueryChange: (q: string) => void;
   onFindStep: (forward: boolean) => void;
   onCloseFind: () => void;
@@ -79,8 +82,7 @@ interface SidebarProps {
   onSleepInactive: () => void;
   onToggleAdblockForCurrentSite: () => void;
   onStartResize: (e: React.MouseEvent) => void;
-  onMouseEnterSidebar?: () => void;
-  onMouseLeaveSidebar?: () => void;
+  onResizeTo: (width: number) => void;
   onToast?: (msg: string) => void;
 }
 
@@ -99,7 +101,85 @@ function formatBytes(bytes: number): string {
   return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
 }
 
-export const Sidebar: React.FC<SidebarProps> = ({
+interface FindBarProps {
+  query: string;
+  result: FindResultState | null;
+  focusSeq: number;
+  onQueryChange: (q: string) => void;
+  onStep: (forward: boolean) => void;
+  onClose: () => void;
+}
+
+/** Focuses itself on mount, so it also works when the sidebar had to expand first. */
+const FindBar: React.FC<FindBarProps> = ({ query, result, focusSeq, onQueryChange, onStep, onClose }) => {
+  const inputRef = useRef<HTMLInputElement | null>(null);
+  useEffect(() => {
+    inputRef.current?.focus();
+    inputRef.current?.select();
+  }, [focusSeq]);
+
+  return (
+    <div className="find-bar" role="search" aria-label="Sayfada ara">
+      <input
+        ref={inputRef}
+        className="find-input"
+        value={query}
+        aria-label="Sayfada ara"
+        placeholder="Sayfada ara..."
+        onChange={(e) => onQueryChange(e.target.value)}
+        onKeyDown={(e) => {
+          if (e.key === 'Enter') {
+            e.preventDefault();
+            onStep(!e.shiftKey);
+          } else if (e.key === 'Escape') {
+            e.preventDefault();
+            onClose();
+          }
+        }}
+      />
+      {query && result && (
+        <span className="find-count" role="status">
+          {result.matches > 0 ? `${result.activeMatchOrdinal}/${result.matches}` : '0/0'}
+        </span>
+      )}
+      <button
+        type="button"
+        className="micro-btn"
+        aria-label="Önceki eşleşme"
+        title="Önceki (Shift+Enter)"
+        onClick={() => onStep(false)}
+      >
+        <ChevronUp size={13} />
+      </button>
+      <button
+        type="button"
+        className="micro-btn"
+        aria-label="Sonraki eşleşme"
+        title="Sonraki (Enter)"
+        onClick={() => onStep(true)}
+      >
+        <ChevronDown size={13} />
+      </button>
+      <button
+        type="button"
+        className="micro-btn"
+        aria-label="Sayfada aramayı kapat"
+        title="Kapat (Esc)"
+        onClick={onClose}
+      >
+        <X size={13} />
+      </button>
+    </div>
+  );
+};
+
+const MoreButton: React.FC<{ onClick: () => void }> = ({ onClick }) => (
+  <button type="button" className="more-row" onClick={onClick}>
+    Daha fazla göster
+  </button>
+);
+
+const SidebarImpl: React.FC<SidebarProps> = ({
   workspaces,
   activeWorkspace,
   activeTab,
@@ -114,15 +194,13 @@ export const Sidebar: React.FC<SidebarProps> = ({
   memory,
   toast,
   findOpen,
+  findFocusSeq,
   findQuery,
   findResult,
   folderCreateTrigger,
   drawerCommand,
-  urlInputRef,
-  findInputRef,
   onOpenOmnibar,
   onRequestNewTab,
-  onNavigate,
   onFindQueryChange,
   onFindStep,
   onCloseFind,
@@ -133,17 +211,16 @@ export const Sidebar: React.FC<SidebarProps> = ({
   onSleepInactive,
   onToggleAdblockForCurrentSite,
   onStartResize,
-  onMouseEnterSidebar,
-  onMouseLeaveSidebar,
+  onResizeTo,
   onToast,
 }) => {
-  const [urlValue, setUrlValue] = useState(activeTab?.url || '');
   const [drawer, setDrawer] = useState<'none' | 'downloads' | 'history' | 'bookmarks'>('none');
   const [historyTab, setHistoryTab] = useState<'history' | 'closed'>('history');
   const [historyQuery, setHistoryQuery] = useState('');
   const [bookmarkQuery, setBookmarkQuery] = useState('');
   const [historyItems, setHistoryItems] = useState<HistoryItem[]>([]);
   const [closedItems, setClosedItems] = useState<ClosedTabItem[]>([]);
+  const [listLimit, setListLimit] = useState(1); // pages shown in the open drawer
 
   const [addingFolder, setAddingFolder] = useState(false);
   const [newFolderName, setNewFolderName] = useState('');
@@ -155,8 +232,8 @@ export const Sidebar: React.FC<SidebarProps> = ({
   const [dragOverWsId, setDragOverWsId] = useState<string | null>(null);
 
   useEffect(() => {
-    setUrlValue(activeTab?.url || '');
-  }, [activeTab?.id, activeTab?.url]);
+    setListLimit(1);
+  }, [drawer, historyTab, historyQuery, bookmarkQuery, activeWorkspace.id]);
 
   useEffect(() => {
     if (folderCreateTrigger > 0) {
@@ -182,11 +259,13 @@ export const Sidebar: React.FC<SidebarProps> = ({
         if (active) setClosedItems(list);
       }
     };
-    void load();
+    load().catch(() => {
+      if (active) onToast?.('Geçmiş okunamadı.');
+    });
     return () => {
       active = false;
     };
-  }, [drawer, historyTab, historyQuery, activeWorkspace.id, tabs.length]);
+  }, [drawer, historyTab, historyQuery, activeWorkspace.id, tabs.length, onToast]);
 
   const essentialTabs = tabs.filter((t) => t.essential);
   const wsTabs = tabs.filter((t) => t.workspaceId === activeWorkspace.id && !t.essential);
@@ -194,30 +273,34 @@ export const Sidebar: React.FC<SidebarProps> = ({
   const wsFolders = folders.filter((f) => f.workspaceId === activeWorkspace.id);
   const rootRegularTabs = wsTabs.filter((t) => !t.pinned && !t.folderId);
 
-  const splitSet = new Set<string>(activeWorkspace.splitTabIds ?? []);
   const isHttps = (activeTab?.url || '').startsWith('https://');
   const currentHost = getHost(activeTab?.url);
   const isSiteAllowlisted = Boolean(currentHost && adBlockAllowlist.includes(currentHost));
   const activeDownloadsCount = downloads.filter((d) => d.state === 'progressing').length;
-  const activeNormUrl = activeTab?.url ? activeTab.url.replace(/\/+$/, '').toLowerCase() : '';
-  const isActiveBookmarked = Boolean(
-    activeNormUrl &&
-      bookmarks.some(
-        (b) =>
-          (b.workspaceId === null || b.workspaceId === activeWorkspace.id) &&
-          b.url.replace(/\/+$/, '').toLowerCase() === activeNormUrl
-      )
-  );
-  const visibleBookmarks = bookmarks.filter((b) => {
-    if (b.workspaceId !== null && b.workspaceId !== activeWorkspace.id) return false;
-    const q = bookmarkQuery.trim().toLocaleLowerCase('tr');
-    if (!q) return true;
-    return (
-      b.title.toLocaleLowerCase('tr').includes(q) ||
-      b.url.toLocaleLowerCase('tr').includes(q) ||
-      (b.folder ? b.folder.toLocaleLowerCase('tr').includes(q) : false)
+  const activeUrl = activeTab?.url ?? '';
+  const isActiveBookmarked = useMemo(() => {
+    if (!activeUrl) return false;
+    const key = bookmarkKey(activeUrl);
+    return bookmarks.some(
+      (b) =>
+        (b.workspaceId === null || b.workspaceId === activeWorkspace.id) && bookmarkKey(b.url) === key
     );
-  });
+  }, [bookmarks, activeUrl, activeWorkspace.id]);
+
+  const bookmarksOpen = drawer === 'bookmarks' && !collapsed;
+  const visibleBookmarks = useMemo(() => {
+    if (!bookmarksOpen) return [];
+    const q = bookmarkQuery.trim().toLocaleLowerCase('tr');
+    return bookmarks.filter((b) => {
+      if (b.workspaceId !== null && b.workspaceId !== activeWorkspace.id) return false;
+      return (
+        !q ||
+        b.title.toLocaleLowerCase('tr').includes(q) ||
+        b.url.toLocaleLowerCase('tr').includes(q) ||
+        Boolean(b.folder?.toLocaleLowerCase('tr').includes(q))
+      );
+    });
+  }, [bookmarksOpen, bookmarks, bookmarkQuery, activeWorkspace.id]);
 
   const handleCreateFolder = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -228,116 +311,58 @@ export const Sidebar: React.FC<SidebarProps> = ({
     setAddingFolder(false);
   };
 
-  const renderTabRow = (tab: Tab, indented = false) => {
-    const isActive = activeWorkspace.activeTabId === tab.id;
-    const isInSplit = splitSet.has(tab.id);
-    return (
-      <div
-        key={tab.id}
-        role="tab"
-        aria-selected={isActive}
-        aria-label={tab.title || 'Yeni Sekme'}
-        tabIndex={0}
-        draggable
-        className={`tab-row ${collapsed ? 'collapsed-row' : ''} ${indented && !collapsed ? 'indented' : ''} ${isActive ? 'active' : ''} ${tab.sleeping ? 'sleeping' : ''} ${dragOverTabId === tab.id ? 'drag-over' : ''}`}
-        title={`${tab.title}${tab.url ? `\n${tab.url}` : ''}${tab.sleeping ? '\n(Uyuyor · 0 RAM)' : ''}`}
-        onDragStart={(e) => {
-          setDragTabId(tab.id);
-          e.dataTransfer.setData('text/x-orbit-tab', tab.id);
-          e.dataTransfer.effectAllowed = 'move';
-        }}
-        onDragOver={(e) => {
-          if (dragTabId && dragTabId !== tab.id) {
-            e.preventDefault();
-            setDragOverTabId(tab.id);
-          }
-        }}
-        onDragLeave={() => {
-          if (dragOverTabId === tab.id) setDragOverTabId(null);
-        }}
-        onDrop={(e) => {
-          e.preventDefault();
-          if (dragTabId && dragTabId !== tab.id) {
-            void window.orbit.reorderTab(dragTabId, tab.id);
-          }
-          setDragTabId(null);
-          setDragOverTabId(null);
-        }}
-        onDragEnd={() => {
-          setDragTabId(null);
-          setDragOverTabId(null);
-          setDragOverFolderId(null);
-        }}
-        onClick={() => void window.orbit.activateTab(tab.id)}
-        onKeyDown={(e) => {
-          if (e.key === 'Enter' || e.key === ' ') {
-            e.preventDefault();
-            void window.orbit.activateTab(tab.id);
-          }
-        }}
-        onAuxClick={(e) => {
-          if (e.button === 1) {
-            e.preventDefault();
-            void window.orbit.closeTab(tab.id);
-          }
-        }}
-        onContextMenu={(e) => {
-          e.preventDefault();
-          void window.orbit.showTabContextMenu(tab.id);
-        }}
-      >
-        {tab.loading ? (
-          <Loader2 size={14} className="spin" />
-        ) : tab.favicon ? (
-          <img className="tab-favicon" src={tab.favicon} alt="" />
-        ) : (
-          <Globe size={14} />
-        )}
+  const handleTabDragStart = useStableCallback((tab: Tab, e: React.DragEvent) => {
+    setDragTabId(tab.id);
+    e.dataTransfer.setData('text/x-orbit-tab', tab.id);
+    e.dataTransfer.effectAllowed = 'move';
+  });
+  const handleTabDragOver = useStableCallback((tab: Tab, e: React.DragEvent) => {
+    if (dragTabId && dragTabId !== tab.id) {
+      e.preventDefault();
+      setDragOverTabId(tab.id);
+    }
+  });
+  const handleTabDragLeave = useStableCallback((tab: Tab) => {
+    if (dragOverTabId === tab.id) setDragOverTabId(null);
+  });
+  const handleTabDragEnd = useStableCallback(() => {
+    setDragTabId(null);
+    setDragOverTabId(null);
+    setDragOverFolderId(null);
+  });
+  // The dropped tab takes the place of the target, which includes the target's folder (or none)
+  const handleTabDrop = useStableCallback(async (target: Tab, e: React.DragEvent) => {
+    e.preventDefault();
+    const dragged = tabs.find((t) => t.id === dragTabId);
+    handleTabDragEnd();
+    if (!dragged || dragged.id === target.id) return;
+    const targetFolder = target.folderId ?? null;
+    try {
+      if (!dragged.pinned && !target.pinned && (dragged.folderId ?? null) !== targetFolder) {
+        await window.orbit.setTabFolder(dragged.id, targetFolder);
+      }
+      await window.orbit.reorderTab(dragged.id, target.id);
+    } catch {
+      onToast?.('Sekme taşınamadı.');
+    }
+  });
 
-        {!collapsed && (
-          <>
-            <span className="tab-label">{tab.title || 'Yeni Sekme'}</span>
-            <div className="tab-actions">
-              {isInSplit && (
-                <span title="Bölünmüş ekranda açık" style={{ color: 'var(--accent)', display: 'inline-flex' }}>
-                  <Columns2 size={11} />
-                </span>
-              )}
-              {tab.sleeping && tab.url && (
-                <span title="Uyuyor (0 RAM)" style={{ display: 'inline-flex' }}>
-                  <Moon size={11} />
-                </span>
-              )}
-              {(tab.audible || tab.muted) && (
-                <button
-                  className="tab-mini visible"
-                  aria-label={tab.muted ? 'Sekmenin sesini aç' : 'Sekmeyi sessize al'}
-                  title={tab.muted ? 'Sesi Aç' : 'Sessize Al'}
-                  onClick={(e) => {
-                    e.stopPropagation();
-                    void window.orbit.toggleMuteTab(tab.id);
-                  }}
-                >
-                  {tab.muted ? <VolumeX size={12} /> : <Volume2 size={12} />}
-                </button>
-              )}
-              <button
-                className="tab-mini"
-                aria-label={`${tab.title || 'Sekmeyi'} kapat`}
-                title="Kapat (Ctrl+W)"
-                onClick={(e) => {
-                  e.stopPropagation();
-                  void window.orbit.closeTab(tab.id);
-                }}
-              >
-                <X size={12} />
-              </button>
-            </div>
-          </>
-        )}
-      </div>
-    );
-  };
+  const renderTabRow = (tab: Tab, indented = false) => (
+    <TabRow
+      key={tab.id}
+      tab={tab}
+      collapsed={collapsed}
+      indented={indented}
+      isActive={activeWorkspace.activeTabId === tab.id}
+      isInSplit={Boolean(activeWorkspace.splitTabIds?.includes(tab.id))}
+      isDragOver={dragOverTabId === tab.id}
+      onDragStart={handleTabDragStart}
+      onDragOver={handleTabDragOver}
+      onDragLeave={handleTabDragLeave}
+      onDrop={handleTabDrop}
+      onDragEnd={handleTabDragEnd}
+    />
+  );
 
   return (
     <>
@@ -345,37 +370,25 @@ export const Sidebar: React.FC<SidebarProps> = ({
         className={`sidebar ${collapsed ? 'collapsed' : ''}`}
         aria-label="Kenar çubuğu"
         style={{ width: collapsed ? 58 : width }}
-        onMouseEnter={onMouseEnterSidebar}
-        onMouseLeave={onMouseLeaveSidebar}
       >
         {/* Integrated Pill URL Bar — opens Zen Floating Omnibar */}
         {!collapsed && (
-          <form
-            className="url-bar"
-            onSubmit={(e) => {
-              e.preventDefault();
-              onNavigate(urlValue);
-            }}
-            onMouseDown={(e) => {
-              if ((e.target as HTMLElement).closest('button')) return;
-              e.preventDefault();
-              onOpenOmnibar();
-            }}
-          >
-            <span className={`url-lock ${isHttps ? 'is-secure' : ''}`}>
-              {isHttps ? <Lock size={12} /> : <Globe size={12} />}
-            </span>
-            <input
-              ref={urlInputRef}
-              className="url-input"
-              readOnly
-              value={urlValue}
-              placeholder="Ara veya adres yaz... (Ctrl+L)"
-              onFocus={() => {
-                urlInputRef.current?.blur();
-                onOpenOmnibar();
-              }}
-            />
+          <div className="url-bar">
+            <button
+              type="button"
+              className="url-open"
+              aria-label={activeUrl ? `Adres çubuğu: ${activeUrl}` : 'Ara veya adres yaz'}
+              aria-haspopup="dialog"
+              title="Ara veya adres yaz (Ctrl+L)"
+              onClick={onOpenOmnibar}
+            >
+              <span className={`url-lock ${isHttps ? 'is-secure' : ''}`}>
+                {isHttps ? <Lock size={12} /> : <Globe size={12} />}
+              </span>
+              <span className={`url-text ${activeUrl ? '' : 'is-placeholder'}`}>
+                {activeUrl || 'Ara veya adres yaz... (Ctrl+L)'}
+              </span>
+            </button>
             {activeTab?.url && (
               <>
                 <button
@@ -399,45 +412,19 @@ export const Sidebar: React.FC<SidebarProps> = ({
               </>
             )}
             {activeTab?.loading && <div className="url-progress" />}
-          </form>
+          </div>
         )}
 
         {/* Inline Find-in-Page Bar (Ctrl+F) */}
         {!collapsed && findOpen && (
-          <div className="find-bar">
-            <input
-              ref={findInputRef}
-              className="find-input"
-              value={findQuery}
-              placeholder="Sayfada ara..."
-              onChange={(e) => onFindQueryChange(e.target.value)}
-              onKeyDown={(e) => {
-                if (e.key === 'Enter') {
-                  e.preventDefault();
-                  onFindStep(!e.shiftKey);
-                } else if (e.key === 'Escape') {
-                  e.preventDefault();
-                  onCloseFind();
-                }
-              }}
-            />
-            {findQuery && findResult && (
-              <span className="find-count">
-                {findResult.matches > 0
-                  ? `${findResult.activeMatchOrdinal}/${findResult.matches}`
-                  : '0/0'}
-              </span>
-            )}
-            <button type="button" className="micro-btn" title="Önceki" onClick={() => onFindStep(false)}>
-              <ChevronUp size={13} />
-            </button>
-            <button type="button" className="micro-btn" title="Sonraki" onClick={() => onFindStep(true)}>
-              <ChevronDown size={13} />
-            </button>
-            <button type="button" className="micro-btn" title="Kapat (Esc)" onClick={onCloseFind}>
-              <X size={13} />
-            </button>
-          </div>
+          <FindBar
+            query={findQuery}
+            result={findResult}
+            focusSeq={findFocusSeq}
+            onQueryChange={onFindQueryChange}
+            onStep={onFindStep}
+            onClose={onCloseFind}
+          />
         )}
 
         {/* Essentials Bar (Global Always-Pinned Top Tiles Across ALL Workspaces) */}
@@ -507,6 +494,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
             </div>
             <button
               className="micro-btn"
+              aria-label="Workspace ve Tema Stüdyosu"
               title="Workspace & Tema Stüdyosu"
               onClick={() => onEditWorkspace(activeWorkspace)}
             >
@@ -516,6 +504,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
         ) : (
           <button
             className="ws-head-icon"
+            aria-label={`${activeWorkspace.name}: tema ve ayarlar`}
             title={`${activeWorkspace.name} — Tema & Ayarlar`}
             onClick={() => onEditWorkspace(activeWorkspace)}
           >
@@ -533,6 +522,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
           <button
             className={`new-tab-row ${collapsed ? 'collapsed-btn' : ''}`}
             style={{ flex: 1, marginBottom: 0 }}
+            aria-label="Yeni sekme"
             title="Yeni Sekme (Ctrl+T)"
             onClick={(e) => {
               if (e.shiftKey) {
@@ -562,6 +552,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
             <input
               autoFocus
               className="find-input"
+              aria-label="Klasör adı"
               placeholder="Klasör adı..."
               value={newFolderName}
               onChange={(e) => setNewFolderName(e.target.value)}
@@ -599,22 +590,11 @@ export const Sidebar: React.FC<SidebarProps> = ({
                       draggable
                       className={`pinned-tile ${isActive ? 'active' : ''} ${tab.sleeping ? 'sleeping' : ''}`}
                       title={`${tab.title}${tab.sleeping ? ' (Uyuyor)' : ''}`}
-                      onDragStart={(e) => {
-                        setDragTabId(tab.id);
-                        e.dataTransfer.setData('text/x-orbit-tab', tab.id);
-                        e.dataTransfer.effectAllowed = 'move';
-                      }}
-                      onDragOver={(e) => {
-                        if (dragTabId && dragTabId !== tab.id) e.preventDefault();
-                      }}
-                      onDrop={(e) => {
-                        e.preventDefault();
-                        if (dragTabId && dragTabId !== tab.id) {
-                          void window.orbit.reorderTab(dragTabId, tab.id);
-                        }
-                        setDragTabId(null);
-                      }}
-                      onDragEnd={() => setDragTabId(null)}
+                      onDragStart={(e) => handleTabDragStart(tab, e)}
+                      onDragOver={(e) => handleTabDragOver(tab, e)}
+                      onDragLeave={() => handleTabDragLeave(tab)}
+                      onDrop={(e) => void handleTabDrop(tab, e)}
+                      onDragEnd={handleTabDragEnd}
                       onClick={() => void window.orbit.activateTab(tab.id)}
                       onContextMenu={(e) => {
                         e.preventDefault();
@@ -650,6 +630,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
                       void window.orbit.updateFolder(folder.id, { collapsed: !folder.collapsed })
                     }
                     onKeyDown={(e) => {
+                      if (e.target !== e.currentTarget) return; // the remove button handles its own keys
                       if (e.key === 'Enter' || e.key === ' ') {
                         e.preventDefault();
                         void window.orbit.updateFolder(folder.id, { collapsed: !folder.collapsed });
@@ -680,6 +661,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
                     <button
                       type="button"
                       className="tab-mini"
+                      aria-label={`${folder.name} klasörünü kaldır (sekmeler korunur)`}
                       title="Klasörü kaldır (sekmeler korunur)"
                       onClick={(e) => {
                         e.stopPropagation();
@@ -724,6 +706,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
                 <button
                   type="button"
                   className="micro-btn"
+                  aria-label="Tamamlanan indirmeleri temizle"
                   title="Tamamlananları temizle"
                   onClick={() => void window.orbit.clearDownloads()}
                 >
@@ -749,6 +732,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
                             <button
                               type="button"
                               className="micro-btn"
+                              aria-label={`${dl.filename} dosyasını aç`}
                               title="Dosyayı Aç"
                               onClick={() => void window.orbit.openDownload(dl.id)}
                             >
@@ -757,6 +741,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
                             <button
                               type="button"
                               className="micro-btn"
+                              aria-label={`${dl.filename} dosyasını klasörde göster`}
                               title="Klasörde Göster"
                               onClick={() => void window.orbit.showDownloadInFolder(dl.id)}
                             >
@@ -768,6 +753,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
                           <button
                             type="button"
                             className="micro-btn"
+                            aria-label={`${dl.filename} indirmesini iptal et`}
                             title="İptal"
                             onClick={() => void window.orbit.cancelDownload(dl.id)}
                           >
@@ -806,6 +792,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
                   type="button"
                   style={{ padding: '2px 8px', fontSize: 11 }}
                   className={historyTab === 'history' ? 'selected' : ''}
+                  aria-pressed={historyTab === 'history'}
                   onClick={() => setHistoryTab('history')}
                 >
                   Geçmiş
@@ -814,6 +801,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
                   type="button"
                   style={{ padding: '2px 8px', fontSize: 11 }}
                   className={historyTab === 'closed' ? 'selected' : ''}
+                  aria-pressed={historyTab === 'closed'}
                   onClick={() => setHistoryTab('closed')}
                 >
                   Kapananlar
@@ -823,10 +811,15 @@ export const Sidebar: React.FC<SidebarProps> = ({
                 <button
                   type="button"
                   className="micro-btn"
+                  aria-label="Bu alanın geçmişini temizle"
                   title="Bu alanın geçmişini temizle"
                   onClick={async () => {
-                    await window.orbit.clearWorkspaceHistory(activeWorkspace.id);
-                    setHistoryItems([]);
+                    try {
+                      // Main asks for confirmation; false means the user kept the history
+                      if (await window.orbit.clearWorkspaceHistory(activeWorkspace.id)) setHistoryItems([]);
+                    } catch {
+                      onToast?.('Geçmiş temizlenemedi.');
+                    }
                   }}
                 >
                   <Trash2 size={12} />
@@ -839,6 +832,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
                 <input
                   className="text-input"
                   style={{ height: 28, fontSize: 12, padding: '0 9px' }}
+                  aria-label="Geçmişte ara"
                   placeholder="Geçmişte ara..."
                   value={historyQuery}
                   onChange={(e) => setHistoryQuery(e.target.value)}
@@ -846,7 +840,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
                 {historyItems.length === 0 ? (
                   <div className="download-meta">Kayıtlı geçmiş yok.</div>
                 ) : (
-                  historyItems.slice(0, 25).map((item) => (
+                  historyItems.slice(0, listLimit * HISTORY_PAGE).map((item) => (
                     <button
                       key={item.url}
                       type="button"
@@ -866,31 +860,39 @@ export const Sidebar: React.FC<SidebarProps> = ({
                     </button>
                   ))
                 )}
+                {historyItems.length > listLimit * HISTORY_PAGE && (
+                  <MoreButton onClick={() => setListLimit((n) => n + 1)} />
+                )}
               </>
             ) : closedItems.length === 0 ? (
               <div className="download-meta">Son kapatılan sekme yok.</div>
             ) : (
-              closedItems.slice(0, 20).map((item) => (
-                <button
-                  key={item.id}
-                  type="button"
-                  className="history-row"
-                  title={item.url}
-                  onClick={() => {
-                    void window.orbit.createTab(activeWorkspace.id, item.url, true);
-                    setDrawer('none');
-                  }}
-                >
-                  <RotateCcw size={11} style={{ flexShrink: 0, color: 'var(--muted)' }} />
-                  <span className="history-title">{item.title}</span>
-                </button>
-              ))
+              <>
+                {closedItems.slice(0, listLimit * CLOSED_PAGE).map((item) => (
+                  <button
+                    key={item.id}
+                    type="button"
+                    className="history-row"
+                    title={item.url}
+                    onClick={() => {
+                      void window.orbit.reopenClosedTab(item.id);
+                      setDrawer('none');
+                    }}
+                  >
+                    <RotateCcw size={11} style={{ flexShrink: 0, color: 'var(--muted)' }} />
+                    <span className="history-title">{item.title}</span>
+                  </button>
+                ))}
+                {closedItems.length > listLimit * CLOSED_PAGE && (
+                  <MoreButton onClick={() => setListLimit((n) => n + 1)} />
+                )}
+              </>
             )}
           </div>
         )}
 
         {/* Inline Bookmarks Drawer */}
-        {!collapsed && drawer === 'bookmarks' && (
+        {bookmarksOpen && (
           <div className="downloads-drawer" style={{ maxHeight: 260 }}>
             <div className="downloads-head">
               <span>Yer İmleri ({visibleBookmarks.length})</span>
@@ -900,7 +902,9 @@ export const Sidebar: React.FC<SidebarProps> = ({
                 title="HTML / JSON dosyasından yer imi içe aktar"
                 aria-label="Yer imlerini içe aktar"
                 onClick={async () => {
-                  const res = await window.orbit.importBookmarks('file');
+                  const res = await window.orbit
+                    .importBookmarks('file')
+                    .catch(() => ({ ok: false, added: 0, skipped: 0, limitReached: false, error: 'Yer imleri içe aktarılamadı.' }));
                   if (res.ok) {
                     onToast?.(
                       res.limitReached
@@ -918,6 +922,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
             <input
               className="text-input"
               style={{ height: 28, fontSize: 12, padding: '0 9px' }}
+              aria-label="Yer imlerinde ara"
               placeholder="Yer imlerinde ara..."
               value={bookmarkQuery}
               onChange={(e) => setBookmarkQuery(e.target.value)}
@@ -925,7 +930,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
             {visibleBookmarks.length === 0 ? (
               <div className="download-meta">Kayıtlı yer imi yok. Ctrl+D ile ekleyin.</div>
             ) : (
-              visibleBookmarks.slice(0, 40).map((bm) => (
+              visibleBookmarks.slice(0, listLimit * BOOKMARK_PAGE).map((bm) => (
                 <div key={bm.id} className="download-row" style={{ gap: 4 }}>
                   <button
                     type="button"
@@ -956,6 +961,9 @@ export const Sidebar: React.FC<SidebarProps> = ({
                 </div>
               ))
             )}
+            {visibleBookmarks.length > listLimit * BOOKMARK_PAGE && (
+              <MoreButton onClick={() => setListLimit((n) => n + 1)} />
+            )}
           </div>
         )}
 
@@ -979,6 +987,8 @@ export const Sidebar: React.FC<SidebarProps> = ({
                 draggable
                 className={`ws-rail-btn ${isActive ? 'active' : ''} ${isDragging ? 'is-dragging' : ''} ${isDropTarget ? 'drag-over-ws' : ''}`}
                 style={{ ['--ws-accent' as string]: accent }}
+                aria-label={`${ws.name} workspace'i`}
+                aria-current={isActive ? 'true' : undefined}
                 title={`${ws.name} (Alt+${idx + 1})${ws.ephemeral ? ' · Gizli alan (geçici)' : ws.isolated ? ' · İzole' : ''}\nSürükle: sırala · Sağ tık: tema / düzenle`}
                 onDragStart={(e) => {
                   setDragWsId(ws.id);
@@ -1116,7 +1126,37 @@ export const Sidebar: React.FC<SidebarProps> = ({
         </div>
       </aside>
 
-      {!collapsed && <div className="sidebar-resizer" onMouseDown={onStartResize} />}
+      {!collapsed && (
+        <div
+          className="sidebar-resizer"
+          role="separator"
+          aria-orientation="vertical"
+          aria-label="Kenar çubuğu genişliği"
+          aria-valuemin={SIDEBAR_MIN_WIDTH}
+          aria-valuemax={SIDEBAR_MAX_WIDTH}
+          aria-valuenow={Math.round(width)}
+          tabIndex={0}
+          onMouseDown={onStartResize}
+          onKeyDown={(e) => {
+            const next =
+              e.key === 'ArrowLeft'
+                ? width - 12
+                : e.key === 'ArrowRight'
+                  ? width + 12
+                  : e.key === 'Home'
+                    ? SIDEBAR_MIN_WIDTH
+                    : e.key === 'End'
+                      ? SIDEBAR_MAX_WIDTH
+                      : null;
+            if (next === null || e.altKey || e.ctrlKey) return;
+            e.preventDefault();
+            onResizeTo(next);
+          }}
+        />
+      )}
     </>
   );
 };
+
+/** Memoised: the 5 s memory poll and overlay state changes in App must not re-render every tab row. */
+export const Sidebar = memo(SidebarImpl);

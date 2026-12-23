@@ -1,18 +1,9 @@
-import React, { useEffect, useState } from 'react';
-import {
-  Bookmark,
-  Clock,
-  Globe,
-  Layers,
-  Palette,
-  Plus,
-  Search,
-  Shield,
-  ShieldCheck,
-  X,
-} from 'lucide-react';
+import React, { useEffect, useId, useState } from 'react';
+import { Palette, Plus, Search, Shield, ShieldCheck, X } from 'lucide-react';
 import type { SuggestionItem, Workspace, WorkspaceShortcut } from '../../shared/types';
 import { WorkspaceIcon } from './WorkspaceIcon';
+import { optionId, SuggestionList } from './SuggestionList';
+import { completionText, moveSelection } from '../suggestionNav';
 import { useSuggestions } from '../useSuggestions';
 
 interface NewTabPageProps {
@@ -40,18 +31,21 @@ export const NewTabPage: React.FC<NewTabPageProps> = ({
 }) => {
   const [query, setQuery] = useState('');
   const [focused, setFocused] = useState(false);
-  const [selectedIdx, setSelectedIdx] = useState(-1);
+  const [selectedId, setSelectedId] = useState<string | null>(null);
+  const listId = useId();
   const [now, setNow] = useState(() => new Date());
   const [adding, setAdding] = useState(false);
   const [scTitle, setScTitle] = useState('');
   const [scUrl, setScUrl] = useState('');
 
   const showDropdown = focused && query.trim().length > 0;
-  const suggestions = useSuggestions(query, workspace.id, showDropdown);
+  const { items: suggestions, fresh } = useSuggestions(query, workspace.id, showDropdown);
+  const selectedIdx = fresh ? suggestions.findIndex((s) => s.id === selectedId) : -1;
 
-  useEffect(() => {
-    setSelectedIdx(-1);
-  }, [query]);
+  const changeQuery = (next: string) => {
+    setQuery(next);
+    setSelectedId(null);
+  };
 
   useEffect(() => {
     const id = window.setInterval(() => setNow(new Date()), 30_000);
@@ -59,6 +53,7 @@ export const NewTabPage: React.FC<NewTabPageProps> = ({
   }, []);
 
   const executeItem = (item: SuggestionItem) => {
+    if (!fresh) return; // the row still belongs to the previous query
     if (item.kind === 'tab' && item.tabId) {
       onActivateTab(item.tabId);
     } else if (item.url) {
@@ -79,20 +74,23 @@ export const NewTabPage: React.FC<NewTabPageProps> = ({
   };
 
   const handleKeyDown = (e: React.KeyboardEvent<HTMLInputElement>) => {
-    if (!showDropdown || suggestions.length === 0) return;
-    if (e.key === 'ArrowDown') {
+    if (!showDropdown || suggestions.length === 0 || e.nativeEvent.isComposing) return;
+    if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
       e.preventDefault();
-      setSelectedIdx((i) => (i + 1) % suggestions.length);
-    } else if (e.key === 'ArrowUp') {
-      e.preventDefault();
-      setSelectedIdx((i) => (i <= 0 ? suggestions.length - 1 : i - 1));
+      if (!fresh) return;
+      const dir = e.key === 'ArrowDown' ? 1 : -1;
+      setSelectedId(moveSelection(suggestions.map((s) => s.id), selectedId, dir, true));
     } else if (e.key === 'Escape') {
       e.preventDefault();
+      setSelectedId(null);
       setFocused(false);
-    } else if (e.key === 'Tab' && selectedIdx >= 0 && suggestions[selectedIdx]) {
-      e.preventDefault();
-      const s = suggestions[selectedIdx];
-      setQuery(s.url || s.query || s.title);
+    } else if (e.key === 'Tab' && !e.shiftKey && fresh) {
+      // Once there is nothing left to complete, Tab moves on as usual
+      const text = completionText(suggestions, selectedId);
+      if (text && text !== query) {
+        e.preventDefault();
+        changeQuery(text);
+      }
     }
   };
 
@@ -114,16 +112,6 @@ export const NewTabPage: React.FC<NewTabPageProps> = ({
 
   const handleRemoveShortcut = async (id: string) => {
     await onUpdateShortcuts(workspace.shortcuts.filter((s) => s.id !== id));
-  };
-
-  const renderSuggestIcon = (item: SuggestionItem) => {
-    if (item.favicon) return <img className="suggest-favicon" src={item.favicon} alt="" />;
-    if (item.kind === 'tab') return <Layers size={14} />;
-    if (item.kind === 'bookmark') return <Bookmark size={14} />;
-    if (item.kind === 'history') return <Clock size={14} />;
-    if (item.kind === 'shortcut') return <Bookmark size={14} />;
-    if (item.kind === 'url') return <Globe size={14} />;
-    return <Search size={14} />;
   };
 
   const timeStr = now.toLocaleTimeString('tr-TR', { hour: '2-digit', minute: '2-digit' });
@@ -171,11 +159,19 @@ export const NewTabPage: React.FC<NewTabPageProps> = ({
             <Search size={16} />
             <input
               autoFocus
+              role="combobox"
+              aria-label="Web'de ara veya bir adres yaz"
+              aria-autocomplete="list"
+              aria-expanded={showDropdown && suggestions.length > 0}
+              aria-controls={listId}
+              aria-activedescendant={selectedIdx >= 0 ? optionId(listId, selectedIdx) : undefined}
+              autoComplete="off"
+              spellCheck={false}
               value={query}
               onFocus={() => setFocused(true)}
               onBlur={() => window.setTimeout(() => setFocused(false), 140)}
               onChange={(e) => {
-                setQuery(e.target.value);
+                changeQuery(e.target.value);
                 setFocused(true);
               }}
               onKeyDown={handleKeyDown}
@@ -193,31 +189,13 @@ export const NewTabPage: React.FC<NewTabPageProps> = ({
           </form>
 
           {showDropdown && suggestions.length > 0 && (
-            <div className="newtab-dropdown" role="listbox">
-              {suggestions.map((item, idx) => (
-                <button
-                  key={item.id}
-                  type="button"
-                  role="option"
-                  aria-selected={idx === selectedIdx}
-                  className={`suggest-row ${idx === selectedIdx ? 'active' : ''}`}
-                  onMouseEnter={() => setSelectedIdx(idx)}
-                  onMouseDown={(e) => {
-                    e.preventDefault();
-                    executeItem(item);
-                  }}
-                >
-                  <span className="suggest-ico">{renderSuggestIcon(item)}</span>
-                  <span className="suggest-text">
-                    <span className="suggest-title">{item.title}</span>
-                    {item.subtitle && <span className="suggest-sub">— {item.subtitle}</span>}
-                  </span>
-                  {item.kind === 'tab' && <span className="suggest-badge">Sekmeye geç</span>}
-                  {item.kind === 'bookmark' && <span className="suggest-badge">Yer İmi</span>}
-                  {item.kind === 'history' && <span className="suggest-badge">Geçmiş</span>}
-                </button>
-              ))}
-            </div>
+            <SuggestionList
+              id={listId}
+              className="newtab-dropdown"
+              items={suggestions}
+              selectedIdx={selectedIdx}
+              onPick={executeItem}
+            />
           )}
         </div>
 
@@ -234,6 +212,7 @@ export const NewTabPage: React.FC<NewTabPageProps> = ({
               <input
                 className="text-input"
                 style={{ flex: '1 1 130px', height: 32 }}
+                aria-label="Kısayol başlığı"
                 placeholder="Başlık (ör. Notion)"
                 value={scTitle}
                 onChange={(e) => setScTitle(e.target.value)}
@@ -241,6 +220,7 @@ export const NewTabPage: React.FC<NewTabPageProps> = ({
               <input
                 className="text-input"
                 style={{ flex: '2 1 200px', height: 32 }}
+                aria-label="Kısayol adresi"
                 placeholder="Adres (ör. notion.so)"
                 value={scUrl}
                 onChange={(e) => setScUrl(e.target.value)}
@@ -261,6 +241,7 @@ export const NewTabPage: React.FC<NewTabPageProps> = ({
                   tabIndex={0}
                   onClick={() => onNavigate(sc.url)}
                   onKeyDown={(e) => {
+                    if (e.target !== e.currentTarget) return; // let the nested button handle its own keys
                     if (e.key === 'Enter' || e.key === ' ') {
                       e.preventDefault();
                       onNavigate(sc.url);
@@ -272,6 +253,7 @@ export const NewTabPage: React.FC<NewTabPageProps> = ({
                   <button
                     type="button"
                     className="shortcut-remove"
+                    aria-label={`${sc.title} kısayolunu kaldır`}
                     title="Kısayolu kaldır"
                     onClick={(e) => {
                       e.stopPropagation();

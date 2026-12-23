@@ -59,6 +59,9 @@ import {
 } from '../src/main/bookmarksImport';
 import { AdblockEngine, extractDomainLabel } from '../src/main/adblockEngine';
 import { FiltersEngine } from '@ghostery/adblocker';
+import './dataLayer.test';
+import './controller.test';
+import './theme.test';
 
 function makeTempDir(): string {
   return fs.mkdtempSync(path.join(os.tmpdir(), 'orbit-test-'));

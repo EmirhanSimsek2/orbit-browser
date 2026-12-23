@@ -1,8 +1,11 @@
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { sanitizePageUrl } from './urlUtils';
+import { bookmarkUrlKey, sanitizePageUrl } from './urlUtils';
 import type { BookmarkItem } from '../shared/types';
+
+/** Larger files are refused before reading; real bookmark exports stay far below this. */
+export const MAX_BOOKMARK_FILE_BYTES = 32 * 1024 * 1024;
 
 export interface ImportedBookmark {
   title: string;
@@ -17,18 +20,39 @@ export interface DetectedBookmarkSource {
   filePath: string;
 }
 
+const NAMED_ENTITIES: Record<string, string> = {
+  amp: '&',
+  lt: '<',
+  gt: '>',
+  quot: '"',
+  apos: "'",
+  nbsp: ' ',
+};
+
+/** Decodes in a single pass, so text produced by one entity is never decoded a second time. */
 function decodeHtmlEntities(input: string): string {
-  return input
-    .replace(/&amp;/gi, '&')
-    .replace(/&lt;/gi, '<')
-    .replace(/&gt;/gi, '>')
-    .replace(/&quot;/gi, '"')
-    .replace(/&#39;|&#x27;/gi, "'")
-    .replace(/&nbsp;/gi, ' ');
+  return input.replace(
+    /&(?:#(\d{1,8})|#x([0-9a-f]{1,8})|(amp|lt|gt|quot|apos|nbsp));/gi,
+    (_match, dec?: string, hex?: string, name?: string) => {
+      if (name) return NAMED_ENTITIES[name.toLowerCase()];
+      const code = dec ? parseInt(dec, 10) : parseInt(hex ?? '', 16);
+      if (code === 0xa0) return ' ';
+      const isValid = code > 0 && code <= 0x10ffff && !(code >= 0xd800 && code <= 0xdfff);
+      return isValid ? String.fromCodePoint(code) : '\ufffd';
+    }
+  );
 }
 
 function stripTags(input: string): string {
-  return input.replace(/<[^>]*>/g, '');
+  return input.replace(/<[^<>]*>/g, '');
+}
+
+const CHROMIUM_EPOCH_OFFSET_MS = 11_644_473_600_000; // 1601-01-01 to 1970-01-01
+
+/** Falls back to now when the source has no usable date (missing, zero, or in the future). */
+function importedTimestamp(ms: number): number {
+  const now = Date.now();
+  return Number.isFinite(ms) && ms > 0 && ms <= now ? Math.round(ms) : now;
 }
 
 /**
@@ -52,49 +76,43 @@ export function parseChromiumBookmarksJson(rawJson: string): ImportedBookmark[] 
     ['Eşitlenenler', roots.synced],
   ];
 
-  const walk = (node: unknown, currentFolder?: string) => {
-    if (!node || typeof node !== 'object') return;
-    const obj = node as {
-      type?: unknown;
-      name?: unknown;
-      url?: unknown;
-      date_added?: unknown;
-      children?: unknown;
-    };
-
-    if (obj.type === 'url' && typeof obj.url === 'string') {
-      const safeUrl = sanitizePageUrl(obj.url);
-      if (!safeUrl) return;
-      const title =
-        typeof obj.name === 'string' && obj.name.trim()
-          ? obj.name.trim().slice(0, 200)
-          : safeUrl;
-      results.push({
-        title,
-        url: safeUrl,
-        folder: currentFolder ? currentFolder.slice(0, 64) : undefined,
-        createdAt: Date.now(),
-      });
-      return;
-    }
-
-    if (Array.isArray(obj.children)) {
-      const nextFolder =
-        typeof obj.name === 'string' && obj.name.trim()
-          ? obj.name.trim().slice(0, 64)
-          : currentFolder;
-      for (const child of obj.children) {
-        walk(child, nextFolder);
-      }
+  // Explicit stack instead of recursion: a deeply nested file must not overflow the call stack
+  const stack: Array<{ node: unknown; folder?: string }> = [];
+  const pushChildren = (children: unknown[], folder?: string) => {
+    for (let i = children.length - 1; i >= 0; i--) {
+      stack.push({ node: children[i], folder });
     }
   };
 
   for (const [fallbackName, rootNode] of rootEntries) {
     if (!rootNode || typeof rootNode !== 'object') continue;
-    const rootObj = rootNode as { children?: unknown };
-    if (Array.isArray(rootObj.children)) {
-      for (const child of rootObj.children) {
-        walk(child, fallbackName);
+    const rootChildren = (rootNode as { children?: unknown }).children;
+    if (Array.isArray(rootChildren)) pushChildren(rootChildren, fallbackName);
+
+    for (let next = stack.pop(); next; next = stack.pop()) {
+      const { node, folder } = next;
+      if (!node || typeof node !== 'object') continue;
+      const obj = node as {
+        type?: unknown;
+        name?: unknown;
+        url?: unknown;
+        date_added?: unknown;
+        children?: unknown;
+      };
+      const name = typeof obj.name === 'string' ? obj.name.trim() : '';
+
+      if (obj.type === 'url' && typeof obj.url === 'string') {
+        const safeUrl = sanitizePageUrl(obj.url);
+        if (!safeUrl) continue;
+        results.push({
+          title: name.slice(0, 200) || safeUrl,
+          url: safeUrl,
+          folder: folder ? folder.slice(0, 64) : undefined,
+          // Microseconds since 1601
+          createdAt: importedTimestamp(Number(obj.date_added) / 1000 - CHROMIUM_EPOCH_OFFSET_MS),
+        });
+      } else if (Array.isArray(obj.children)) {
+        pushChildren(obj.children, name.slice(0, 64) || folder);
       }
     }
   }
@@ -110,53 +128,76 @@ export function parseNetscapeBookmarksHtml(rawHtml: string): ImportedBookmark[] 
   const folderStack: string[] = [];
   let pendingFolder: string | null = null;
 
-  const tokenRe =
-    /<(h3)\b[^>]*>([\s\S]*?)<\/h3>|<(a)\b([^>]*)>([\s\S]*?)<\/a>|<(dl)\b[^>]*>|<(\/dl)>/gi;
-
-  let match: RegExpExecArray | null;
-  while ((match = tokenRe.exec(rawHtml)) !== null) {
-    if (match[1]) {
-      const name = decodeHtmlEntities(stripTags(match[2] || '')).trim().slice(0, 64);
-      pendingFolder = name || null;
-    } else if (match[5] !== undefined && match[6] === undefined && match[3]) {
-      // <a ...>title</a>
-      const attrs = match[4] || '';
-      const hrefMatch = /\bhref\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s>]+))/i.exec(attrs);
-      const rawHref = decodeHtmlEntities(hrefMatch?.[1] ?? hrefMatch?.[2] ?? hrefMatch?.[3] ?? '');
-      const safeUrl = sanitizePageUrl(rawHref);
-      if (!safeUrl) continue;
-      const title =
-        decodeHtmlEntities(stripTags(match[5] || '')).trim().slice(0, 200) || safeUrl;
-      const currentFolder = folderStack[folderStack.length - 1];
-      results.push({
-        title,
-        url: safeUrl,
-        folder: currentFolder,
-        createdAt: Date.now(),
-      });
-    } else if (match[6]) {
-      // <dl>
-      if (pendingFolder) {
-        folderStack.push(pendingFolder);
-        pendingFolder = null;
-      } else {
-        folderStack.push('');
-      }
-    } else if (match[7]) {
-      // </dl>
-      folderStack.pop();
+  // One forward scan over tags, so unclosed elements cannot cause repeated rescans of the file.
+  // An unclosed <a>/<h3> ends at the next structural tag instead of swallowing the entries after it.
+  let open: { tag: 'a' | 'h3'; attrs: string; textStart: number } | null = null;
+  const closeOpen = (textEnd: number) => {
+    if (!open) return;
+    const { tag, attrs, textStart } = open;
+    open = null;
+    const text = decodeHtmlEntities(stripTags(rawHtml.slice(textStart, textEnd))).trim();
+    if (tag === 'h3') {
+      pendingFolder = text.slice(0, 64) || null;
+      return;
     }
+    const hrefMatch = /\bhref\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s>]+))/i.exec(attrs);
+    const rawHref = decodeHtmlEntities(hrefMatch?.[1] ?? hrefMatch?.[2] ?? hrefMatch?.[3] ?? '');
+    const safeUrl = sanitizePageUrl(rawHref);
+    if (!safeUrl) return;
+    const addDate = /(?:^|\s)add_date\s*=\s*["']?(\d+)/i.exec(attrs)?.[1];
+    results.push({
+      title: text.slice(0, 200) || safeUrl,
+      url: safeUrl,
+      folder: folderStack[folderStack.length - 1],
+      createdAt: importedTimestamp(Number(addDate) * 1000), // unix seconds
+    });
+  };
+
+  const tagRe = /<(\/?)(h3|a|dl)\b/iy;
+  for (let lt = rawHtml.indexOf('<'); lt !== -1; lt = rawHtml.indexOf('<', lt + 1)) {
+    tagRe.lastIndex = lt;
+    const match = tagRe.exec(rawHtml);
+    if (!match) continue;
+    const attrsStart = lt + match[0].length;
+    const gt = rawHtml.indexOf('>', attrsStart);
+    if (gt === -1) {
+      closeOpen(lt); // no complete tag is left
+      break;
+    }
+    const isClosing = match[1] === '/';
+    const tag = match[2].toLowerCase() as 'h3' | 'a' | 'dl';
+
+    if (tag === 'dl') {
+      closeOpen(lt);
+      if (isClosing) {
+        folderStack.pop();
+      } else {
+        folderStack.push(pendingFolder ?? '');
+        pendingFolder = null;
+      }
+    } else if (!isClosing) {
+      closeOpen(lt);
+      open = { tag, attrs: rawHtml.slice(attrsStart, gt), textStart: gt + 1 };
+    } else if (open?.tag === tag) {
+      closeOpen(lt);
+    }
+    lt = gt;
   }
+  closeOpen(rawHtml.length);
 
   return results;
 }
 
 /**
  * Auto-detect JSON vs Netscape HTML bookmark content and deduplicate by normalized URL.
+ * `duplicates` counts the entries dropped by that deduplication.
  */
-export function parseBookmarksContent(content: string): ImportedBookmark[] {
+export function parseBookmarksContentWithStats(content: string): {
+  items: ImportedBookmark[];
+  duplicates: number;
+} {
   const trimmed = content.trim();
-  if (!trimmed) return [];
+  if (!trimmed) return { items: [], duplicates: 0 };
   const raw = trimmed.startsWith('{')
     ? parseChromiumBookmarksJson(trimmed)
     : parseNetscapeBookmarksHtml(trimmed);
@@ -164,12 +205,16 @@ export function parseBookmarksContent(content: string): ImportedBookmark[] {
   const seen = new Set<string>();
   const deduped: ImportedBookmark[] = [];
   for (const item of raw) {
-    const key = item.url.replace(/\/+$/, '').toLowerCase();
+    const key = bookmarkUrlKey(item.url);
     if (seen.has(key)) continue;
     seen.add(key);
     deduped.push(item);
   }
-  return deduped;
+  return { items: deduped, duplicates: raw.length - deduped.length };
+}
+
+export function parseBookmarksContent(content: string): ImportedBookmark[] {
+  return parseBookmarksContentWithStats(content).items;
 }
 
 /**
@@ -184,9 +229,7 @@ export function mergeBookmarksWithLimit(
   createBookmarkId: () => string
 ): { nextBookmarks: BookmarkItem[]; added: number; skipped: number; limitReached: boolean } {
   const nextBookmarks = [...existing];
-  const existingKeys = new Set(
-    existing.map((b) => b.url.replace(/\/+$/, '').toLowerCase())
-  );
+  const existingKeys = new Set(existing.map((b) => bookmarkUrlKey(b.url)));
   let added = 0;
   let skipped = 0;
   let limitReached = false;
@@ -197,7 +240,7 @@ export function mergeBookmarksWithLimit(
       skipped++;
       continue;
     }
-    const key = safeUrl.replace(/\/+$/, '').toLowerCase();
+    const key = bookmarkUrlKey(safeUrl);
     if (existingKeys.has(key)) {
       skipped++;
       continue;

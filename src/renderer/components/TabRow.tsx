@@ -1,0 +1,120 @@
+import React, { memo } from 'react';
+import { Columns2, Globe, Loader2, Moon, Volume2, VolumeX, X } from 'lucide-react';
+import type { Tab } from '../../shared/types';
+
+interface TabRowProps {
+  tab: Tab;
+  collapsed: boolean;
+  indented: boolean;
+  isActive: boolean;
+  isInSplit: boolean;
+  isDragOver: boolean;
+  // Handlers must keep a stable identity, otherwise memo() is pointless
+  onDragStart: (tab: Tab, e: React.DragEvent) => void;
+  onDragOver: (tab: Tab, e: React.DragEvent) => void;
+  onDragLeave: (tab: Tab) => void;
+  onDrop: (tab: Tab, e: React.DragEvent) => void;
+  onDragEnd: () => void;
+}
+
+export const TabRow = memo<TabRowProps>(function TabRow({
+  tab,
+  collapsed,
+  indented,
+  isActive,
+  isInSplit,
+  isDragOver,
+  onDragStart,
+  onDragOver,
+  onDragLeave,
+  onDrop,
+  onDragEnd,
+}) {
+  const title = tab.title || 'Yeni Sekme';
+  return (
+    <div
+      role="tab"
+      aria-selected={isActive}
+      aria-label={tab.sleeping && tab.url ? `${title} (uyuyor)` : title}
+      tabIndex={0}
+      draggable
+      className={`tab-row ${collapsed ? 'collapsed-row' : ''} ${indented && !collapsed ? 'indented' : ''} ${isActive ? 'active' : ''} ${tab.sleeping ? 'sleeping' : ''} ${isDragOver ? 'drag-over' : ''}`}
+      title={`${tab.title}${tab.url ? `\n${tab.url}` : ''}${tab.sleeping ? '\n(Uyuyor · 0 RAM)' : ''}`}
+      onDragStart={(e) => onDragStart(tab, e)}
+      onDragOver={(e) => onDragOver(tab, e)}
+      onDragLeave={() => onDragLeave(tab)}
+      onDrop={(e) => onDrop(tab, e)}
+      onDragEnd={onDragEnd}
+      onClick={() => void window.orbit.activateTab(tab.id)}
+      onKeyDown={(e) => {
+        if (e.target !== e.currentTarget) return; // nested buttons handle their own keys
+        if (e.key === 'Enter' || e.key === ' ') {
+          e.preventDefault();
+          void window.orbit.activateTab(tab.id);
+        }
+      }}
+      onAuxClick={(e) => {
+        if (e.button === 1) {
+          e.preventDefault();
+          void window.orbit.closeTab(tab.id);
+        }
+      }}
+      onContextMenu={(e) => {
+        e.preventDefault();
+        void window.orbit.showTabContextMenu(tab.id);
+      }}
+    >
+      {tab.loading ? (
+        <Loader2 size={14} className="spin" />
+      ) : tab.favicon ? (
+        <img className="tab-favicon" src={tab.favicon} alt="" />
+      ) : (
+        <Globe size={14} />
+      )}
+
+      {!collapsed && (
+        <>
+          <span className="tab-label">{title}</span>
+          <div className="tab-actions">
+            {isInSplit && (
+              <span title="Bölünmüş ekranda açık" style={{ color: 'var(--accent)', display: 'inline-flex' }}>
+                <Columns2 size={11} />
+              </span>
+            )}
+            {tab.sleeping && tab.url && (
+              <span title="Uyuyor (0 RAM)" style={{ display: 'inline-flex' }}>
+                <Moon size={11} />
+              </span>
+            )}
+            {(tab.audible || tab.muted) && (
+              <button
+                type="button"
+                className="tab-mini visible"
+                aria-label={tab.muted ? 'Sekmenin sesini aç' : 'Sekmeyi sessize al'}
+                title={tab.muted ? 'Sesi Aç' : 'Sessize Al'}
+                onClick={(e) => {
+                  e.stopPropagation();
+                  void window.orbit.toggleMuteTab(tab.id);
+                }}
+              >
+                {tab.muted ? <VolumeX size={12} /> : <Volume2 size={12} />}
+              </button>
+            )}
+            <button
+              type="button"
+              className="tab-mini"
+              aria-label={`${title} sekmesini kapat`}
+              title="Kapat (Ctrl+W)"
+              onClick={(e) => {
+                e.stopPropagation();
+                void window.orbit.closeTab(tab.id);
+              }}
+            >
+              <X size={12} />
+            </button>
+          </div>
+        </>
+      )}
+    </div>
+  );
+});

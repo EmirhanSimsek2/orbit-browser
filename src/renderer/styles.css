@@ -97,7 +97,7 @@
   --paper: #f8f6fa;
   --sidebar: #ece8f0;
   --ink: #41394b;
-  --muted: #6b6276;
+  --muted: #675e72;
   --line: #ddd7e4;
   --accent: #6a587f;
   --accent-ink: #ffffff;
@@ -136,7 +136,7 @@
   --paper: #faf7f3;
   --sidebar: #eee8e1;
   --ink: #4b4136;
-  --muted: #6d6257;
+  --muted: #6a5f54;
   --line: #e0d8ce;
   --accent: #7a6248;
   --accent-ink: #ffffff;
@@ -459,6 +459,46 @@ select:focus-visible,
   color: #ffffff;
 }
 
+/* Persistent notices: part of the top chrome, so they push the page down instead of covering it */
+.top-notices {
+  flex-shrink: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  padding: 0 8px 6px;
+}
+
+.top-notice {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  padding: 5px 6px 5px 12px;
+  border-radius: 10px;
+  border: 1px solid var(--line);
+  background: var(--paper);
+  color: var(--ink);
+  font-size: var(--fs-sm);
+}
+
+.top-notice.is-danger {
+  border-color: var(--danger-text);
+}
+
+.top-notice.is-danger > svg {
+  color: var(--danger-text);
+}
+
+.top-notice > svg {
+  flex-shrink: 0;
+  color: var(--accent);
+}
+
+.top-notice > span {
+  flex: 1;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
 .no-drag {
   -webkit-app-region: no-drag;
 }
@@ -537,6 +577,12 @@ select:focus-visible,
   transition: background 0.16s ease, height 0.16s ease;
 }
 
+.sidebar-resizer:focus-visible,
+.split-divider:focus-visible {
+  outline-offset: -2px;
+}
+
+.sidebar-resizer:focus-visible::after,
 .sidebar-resizer:hover::after {
   background: var(--accent-line);
   height: 52px;
@@ -600,9 +646,23 @@ select:focus-visible,
   box-shadow: inset 0 1px 0 var(--glass-hi);
 }
 
-.url-bar:focus-within {
+.url-bar:hover {
   border-color: var(--accent-line);
-  background: var(--paper);
+}
+
+.url-open {
+  flex: 1;
+  min-width: 0;
+  height: 100%;
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  text-align: left;
+  border-radius: 999px;
+}
+
+.url-open:focus-visible {
+  outline-offset: -2px;
 }
 
 .url-lock {
@@ -614,20 +674,18 @@ select:focus-visible,
   color: var(--accent);
 }
 
-.url-input {
+.url-text {
   flex: 1;
   min-width: 0;
-  border: 0;
-  outline: none;
-  background: transparent;
   font-size: var(--fs-sm);
   color: var(--ink);
-  user-select: text;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
 
-.url-input::placeholder {
+.url-text.is-placeholder {
   color: var(--muted);
-  opacity: 0.78;
 }
 
 .url-progress {
@@ -837,7 +895,6 @@ select:focus-visible,
   letter-spacing: 0.09em;
   text-transform: uppercase;
   color: var(--muted);
-  opacity: 0.72;
   padding: 8px 8px 4px;
 }
 
@@ -879,8 +936,12 @@ select:focus-visible,
   border-color: var(--accent-line);
 }
 
-.pinned-tile.sleeping {
+/* Sleeping tabs dim only the icon (plus the moon mark), so labels keep AA contrast */
+.pinned-tile.sleeping > *,
+.tab-row.sleeping > img,
+.tab-row.sleeping > svg {
   opacity: 0.55;
+  filter: grayscale(1);
 }
 
 .new-tab-row {
@@ -918,7 +979,7 @@ select:focus-visible,
   border: 1px solid transparent;
   color: var(--muted);
   cursor: pointer;
-  transition: background 0.14s ease, color 0.14s ease, border-color 0.14s ease, opacity 0.14s ease;
+  transition: background 0.14s ease, color 0.14s ease, border-color 0.14s ease;
 }
 
 .tab-row.collapsed-row {
@@ -947,14 +1008,6 @@ select:focus-visible,
   background: var(--glass-fill-strong);
   border-color: var(--glass-edge);
   box-shadow: inset 0 1px 0 var(--glass-hi);
-}
-
-.tab-row.sleeping {
-  opacity: 0.56;
-}
-
-.tab-row.sleeping:hover {
-  opacity: 0.9;
 }
 
 .tab-favicon {
@@ -995,6 +1048,7 @@ select:focus-visible,
 
 .tab-row:hover .tab-mini,
 .tab-row.active .tab-mini,
+.tab-mini:focus-visible,
 .tab-mini.visible {
   opacity: 1;
 }
@@ -1206,7 +1260,7 @@ select:focus-visible,
   display: flex;
   flex-direction: column;
   align-items: center;
-  justify-content: center;
+  justify-content: safe center;
   padding: 40px 28px;
   background: var(--bg);
   overflow-y: auto;
@@ -1323,7 +1377,7 @@ select:focus-visible,
 /* Zen-style Floating Command Omnibar (Ctrl+L) */
 .omnibar-overlay {
   position: fixed;
-  inset: 32px 0 0 0;
+  inset: var(--chrome-top, 32px) 0 0 0;
   display: flex;
   align-items: flex-start;
   justify-content: center;
@@ -1342,7 +1396,8 @@ select:focus-visible,
   pointer-events: none;
 }
 
-.omnibar-dim {
+.omnibar-overlay::before {
+  content: '';
   position: absolute;
   inset: 0;
   background: color-mix(in srgb, var(--bg) 38%, transparent);
@@ -1398,7 +1453,6 @@ select:focus-visible,
 
 .omnibar-enter-hint {
   color: var(--muted);
-  opacity: 0.65;
   display: inline-flex;
   align-items: center;
 }
@@ -1429,6 +1483,11 @@ select:focus-visible,
 .suggest-row.active,
 .suggest-row:hover {
   background: var(--light);
+}
+
+/* The keyboard selection must stay distinguishable from a mere mouse hover */
+.suggest-row.active {
+  box-shadow: inset 2px 0 0 var(--accent);
 }
 
 .suggest-ico {
@@ -1492,7 +1551,7 @@ select:focus-visible,
 }
 
 .newtab-search:focus-within {
-  border-color: var(--accent-line);
+  border-color: var(--ring);
 }
 
 .newtab-search input {
@@ -1590,7 +1649,8 @@ select:focus-visible,
   transition: opacity 0.12s ease, background 0.12s ease;
 }
 
-.shortcut-card:hover .shortcut-remove {
+.shortcut-card:hover .shortcut-remove,
+.shortcut-remove:focus-visible {
   opacity: 1;
 }
 
@@ -1615,7 +1675,7 @@ select:focus-visible,
 
 .modal-backdrop {
   position: fixed;
-  inset: 32px 0 0 0;
+  inset: var(--chrome-top, 32px) 0 0 0;
   background: color-mix(in srgb, var(--bg) 62%, transparent);
   backdrop-filter: blur(12px) saturate(130%);
   display: flex;
@@ -1628,7 +1688,7 @@ select:focus-visible,
 .modal-card {
   width: 100%;
   max-width: 720px;
-  max-height: calc(100vh - 64px);
+  max-height: calc(100vh - var(--chrome-top, 32px) - 32px);
   display: flex;
   flex-direction: column;
   background: var(--paper);
@@ -1643,6 +1703,27 @@ select:focus-visible,
   backdrop-filter: var(--glass-blur);
   border-color: var(--glass-edge);
   box-shadow: inset 0 1px 0 var(--glass-hi), var(--glass-shadow);
+}
+
+.modal-card:focus {
+  outline: none;
+}
+
+/* A sign-in prompt can arrive while another dialog is open; it is the one that needs an answer */
+.modal-backdrop.is-top {
+  z-index: 80;
+}
+
+.modal-note {
+  margin: 12px 22px 0;
+  padding: 9px 12px;
+  border-radius: 12px;
+  border: 1px solid var(--danger-text);
+  background: var(--field-bg);
+  color: var(--danger-text);
+  font-size: var(--fs-sm);
+  line-height: 1.4;
+  overflow-wrap: anywhere;
 }
 
 .modal-head {
@@ -1707,6 +1788,10 @@ select:focus-visible,
   border-top: 1px solid var(--line);
 }
 
+.modal-foot[hidden] {
+  display: none;
+}
+
 /* Shared Form & Button Primitives */
 .field {
   display: flex;
@@ -1732,10 +1817,10 @@ select:focus-visible,
   user-select: text;
 }
 
-.text-input:focus,
-.select-input:focus {
-  outline: none;
-  border-color: var(--accent-line);
+.text-input:focus-visible,
+.select-input:focus-visible {
+  outline-offset: 1px;
+  border-color: var(--ring);
 }
 
 .btn {
@@ -2403,6 +2488,18 @@ select:focus-visible,
   flex-shrink: 0;
 }
 
+.more-row {
+  width: 100%;
+  padding: 6px 8px;
+  border-radius: 8px;
+  font-size: var(--fs-sm);
+  color: var(--accent);
+}
+
+.more-row:hover {
+  background: var(--light);
+}
+
 .folder-block {
   display: flex;
   flex-direction: column;
@@ -2518,6 +2615,7 @@ select:focus-visible,
   transition: background 0.14s ease, height 0.14s ease;
 }
 
+.split-divider:focus-visible::after,
 .split-divider:hover::after {
   background: var(--accent);
   height: 76px;

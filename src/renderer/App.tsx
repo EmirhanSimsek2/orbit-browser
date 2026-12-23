@@ -18,6 +18,7 @@ import {
 } from 'lucide-react';
 import type {
   AuthPromptRequest,
+  BookmarkItem,
   BrowserState,
   FindResultState,
   MemoryStats,
@@ -25,12 +26,24 @@ import type {
   Workspace,
   WorkspaceAppearance,
 } from '../shared/types';
+import { useOptimisticNumber, useStableCallback } from './hooks';
+import { ipcErrorText } from './ipcError';
+import { describeTabError } from './netErrors';
+import { shareState } from './stateSharing';
 import { applyWorkspaceAppearanceToRoot } from './themeDom';
-import { Sidebar } from './components/Sidebar';
+import { AuthDialog } from './components/AuthDialog';
+import { ErrorScreen } from './components/ErrorScreen';
+import { Sidebar, SIDEBAR_MAX_WIDTH, SIDEBAR_MIN_WIDTH } from './components/Sidebar';
+import { TopNotices } from './components/TopNotices';
 import { NewTabPage } from './components/NewTabPage';
 import { WorkspaceModal } from './components/WorkspaceModal';
 import { BackupSettingsModal } from './components/BackupSettingsModal';
 import { CommandOmnibar, type PaletteCommand } from './components/CommandOmnibar';
+
+/** Longest time an overlay waits for the page screenshot before the native views are hidden anyway. */
+const BACKDROP_WAIT_MS = 250;
+const MIN_SPLIT_RATIO = 0.25;
+const MAX_SPLIT_RATIO = 0.75;
 
 function formatHostLabel(url?: string): string {
   if (!url) return '';
@@ -43,11 +56,13 @@ function formatHostLabel(url?: string): string {
 
 export const App: React.FC = () => {
   const [state, setState] = useState<BrowserState | null>(null);
+  const [loadError, setLoadError] = useState<string | null>(null);
+  const [bookmarks, setBookmarks] = useState<BookmarkItem[]>([]);
   const [memory, setMemory] = useState<MemoryStats | null>(null);
   const [isMaximized, setIsMaximized] = useState(false);
-  const [sidebarWidthLocal, setSidebarWidthLocal] = useState<number | null>(null);
+  const sidebarWidth = useOptimisticNumber();
   const [autoHideRevealed, setAutoHideRevealed] = useState(false);
-  const [splitRatioLocal, setSplitRatioLocal] = useState<number | null>(null);
+  const splitRatio = useOptimisticNumber();
   const [previewAppearance, setPreviewAppearance] = useState<WorkspaceAppearance | null>(null);
   const [wsModal, setWsModal] = useState<{ mode: 'create' | 'edit'; workspace?: Workspace } | null>(
     null
@@ -57,14 +72,17 @@ export const App: React.FC = () => {
     open: boolean;
     mode: 'navigate' | 'new-tab';
     initial: string;
+    seq: number; // remounts the omnibar when it is reopened with other content
   }>({
     open: false,
     mode: 'navigate',
     initial: '',
+    seq: 0,
   });
   const [pageBackdrop, setPageBackdrop] = useState<string | null>(null);
   const [toast, setToast] = useState<string | null>(null);
   const [findOpen, setFindOpen] = useState(false);
+  const [findFocusSeq, setFindFocusSeq] = useState(0);
   const [findQuery, setFindQuery] = useState('');
   const [findResult, setFindResult] = useState<FindResultState | null>(null);
   const [folderCreateTrigger, setFolderCreateTrigger] = useState(0);
@@ -73,22 +91,23 @@ export const App: React.FC = () => {
     seq: number;
   } | null>(null);
   const [authQueue, setAuthQueue] = useState<AuthPromptRequest[]>([]);
-  const authRequest = authQueue[0] ?? null;
-  const [authUsername, setAuthUsername] = useState('');
-  const [authPassword, setAuthPassword] = useState('');
+  // Typing in the omnibar must never leak into a sign-in form, so the prompt waits until it closes
+  const authRequest = omnibar.open ? null : (authQueue[0] ?? null);
 
   const viewportRef = useRef<HTMLDivElement | null>(null);
-  const urlInputRef = useRef<HTMLInputElement | null>(null);
-  const findInputRef = useRef<HTMLInputElement | null>(null);
+  const sidebarHostRef = useRef<HTMLDivElement | null>(null);
   const toastTimerRef = useRef<number | null>(null);
   const autoHideTimerRef = useRef<number | null>(null);
   const boundsRafRef = useRef<number | null>(null);
   const stateRef = useRef<BrowserState | null>(null);
   stateRef.current = state;
   const anyOverlayOpenRef = useRef(false);
+  /** Set by palette commands that open a sidebar field: closing the palette must not focus the page. */
+  const keepShellFocusRef = useRef(false);
   const authQueueRef = useRef<AuthPromptRequest[]>([]);
   authQueueRef.current = authQueue;
-  const cancelledAuthIdsRef = useRef<Set<string>>(new Set());
+  const findOpenRef = useRef(false);
+  findOpenRef.current = findOpen;
 
   const showToast = useCallback((msg: string) => {
     setToast(msg);
@@ -111,111 +130,123 @@ export const App: React.FC = () => {
     };
   }, []);
 
-  const captureBackdrop = useCallback(async () => {
-    const snap = await window.orbit.captureActivePage().catch(() => null);
-    setPageBackdrop(snap);
-  }, []);
-
-  const openOmnibarWith = useCallback(
-    async (initial: string, mode: 'navigate' | 'new-tab' = 'navigate') => {
-      await captureBackdrop();
-      setOmnibar({ open: true, mode, initial });
-    },
-    [captureBackdrop]
+  // Overlays open at once so their field has focus before the next key arrives; the backdrop follows (see below)
+  const openOmnibarWith = useStableCallback(
+    (initial: string, mode: 'navigate' | 'new-tab' = 'navigate') => {
+      if (wsModal || settingsOpen || authRequest) return;
+      setOmnibar((prev) =>
+        prev.open && prev.mode === mode && prev.initial === initial
+          ? prev
+          : { open: true, mode, initial, seq: prev.seq + 1 }
+      );
+    }
   );
 
   const closeOmnibar = useCallback(() => {
-    setOmnibar({ open: false, mode: 'navigate', initial: '' });
+    setOmnibar((prev) => ({ ...prev, open: false }));
   }, []);
 
-  const openWsModal = useCallback(
-    async (mode: 'create' | 'edit', workspace?: Workspace) => {
-      await captureBackdrop();
-      setWsModal({ mode, workspace });
+  const openWsModal = useCallback((mode: 'create' | 'edit', workspace?: Workspace) => {
+    setWsModal({ mode, workspace });
+  }, []);
+
+  const openSettingsModal = useCallback(() => setSettingsOpen(true), []);
+
+  const cancelAutoHideClose = useCallback(() => {
+    if (autoHideTimerRef.current) window.clearTimeout(autoHideTimerRef.current);
+    autoHideTimerRef.current = null;
+  }, []);
+
+  /** Makes the full sidebar visible, whether it is collapsed or auto-hidden. */
+  const revealSidebar = useCallback(() => {
+    const settings = stateRef.current?.settings;
+    if (settings?.sidebarCollapsed) void window.orbit.updateSettings({ sidebarCollapsed: false });
+    if (settings?.sidebarAutoHide) {
+      cancelAutoHideClose();
+      setAutoHideRevealed(true);
+    }
+  }, [cancelAutoHideClose]);
+
+  const openFind = useCallback(() => {
+    if (anyOverlayOpenRef.current) keepShellFocusRef.current = true;
+    revealSidebar();
+    setFindOpen(true);
+    setFindFocusSeq((n) => n + 1);
+  }, [revealSidebar]);
+
+  const openDrawer = useCallback(
+    (target: 'history' | 'downloads' | 'bookmarks') => {
+      revealSidebar();
+      setDrawerCommand((prev) => ({ target, seq: (prev?.seq ?? 0) + 1 }));
     },
-    [captureBackdrop]
+    [revealSidebar]
   );
 
-  const openSettingsModal = useCallback(async () => {
-    await captureBackdrop();
-    setSettingsOpen(true);
-  }, [captureBackdrop]);
+  const handleShortcut = useStableCallback((action: string) => {
+    const cur = stateRef.current;
+    if (action === 'focus-address') {
+      const ws = cur?.workspaces.find((w) => w.id === cur.activeWorkspaceId);
+      const tab = cur?.tabs.find((t) => t.id === ws?.activeTabId);
+      openOmnibarWith(tab?.url || '', 'navigate');
+      return;
+    }
+    if (action === 'open-new-tab-omnibar') return openOmnibarWith('', 'new-tab');
+    if (action === 'open-command-palette') return openOmnibarWith('> ', 'navigate');
+
+    // The rest would work behind the open overlay, where the user cannot see it
+    if (anyOverlayOpenRef.current) return;
+    if (action === 'open-find') openFind();
+    else if (action === 'open-history') openDrawer('history');
+    else if (action === 'open-downloads') openDrawer('downloads');
+    else if (action === 'open-bookmarks') openDrawer('bookmarks');
+    else if (action.startsWith('edit-workspace:')) {
+      const id = action.slice('edit-workspace:'.length);
+      const target = cur?.workspaces.find((w) => w.id === id);
+      if (target) openWsModal('edit', target);
+    }
+  });
+
+  const loadState = useCallback(() => {
+    setLoadError(null);
+    window.orbit
+      .getState()
+      .then((s) => setState((prev) => prev ?? s)) // a broadcast may have arrived first
+      .catch((err) => setLoadError(ipcErrorText('Tarayıcı durumu okunamadı.', err)));
+  }, []);
 
   // Subscribe to main process events ONCE
   useEffect(() => {
-    void window.orbit.getState().then((s) => setState(s));
-    void window.orbit.isWindowMaximized().then((m) => setIsMaximized(m));
+    loadState();
+    void window.orbit
+      .isWindowMaximized()
+      .then((m) => setIsMaximized(m))
+      .catch(() => undefined);
 
-    const unsubState = window.orbit.onStateChanged((next) => setState(next));
+    let bookmarksPushed = false;
+    const unsubBookmarks = window.orbit.onBookmarksChanged((list) => {
+      bookmarksPushed = true;
+      setBookmarks(list);
+    });
+    window.orbit
+      .getBookmarks()
+      .then((list) => {
+        if (!bookmarksPushed) setBookmarks(list);
+      })
+      .catch(() => showToast('Yer imleri okunamadı.'));
+
+    const unsubState = window.orbit.onStateChanged((next) => setState((prev) => shareState(prev, next)));
     const unsubMax = window.orbit.onWindowMaximizedChanged((m) => setIsMaximized(m));
     const unsubToast = window.orbit.onToast((msg) => showToast(msg));
     const unsubFind = window.orbit.onFindResult((res) => setFindResult(res));
-    const unsubAuth = window.orbit.onAuthRequired((req) => {
-      if (!anyOverlayOpenRef.current && authQueueRef.current.length === 0) {
-        void captureBackdrop().finally(() => {
-          if (cancelledAuthIdsRef.current.has(req.requestId)) {
-            cancelledAuthIdsRef.current.delete(req.requestId);
-            return;
-          }
-          setAuthQueue((prev) => [...prev, req]);
-        });
-      } else {
-        setAuthQueue((prev) => [...prev, req]);
-      }
-    });
+    const unsubAuth = window.orbit.onAuthRequired((req) => setAuthQueue((prev) => [...prev, req]));
     const unsubAuthCancelled = window.orbit.onAuthCancelled((requestId) => {
-      cancelledAuthIdsRef.current.add(requestId);
       setAuthQueue((prev) => prev.filter((r) => r.requestId !== requestId));
     });
-    const unsubShortcut = window.orbit.onShortcutAction((action) => {
-      const cur = stateRef.current;
-      if (action === 'focus-address') {
-        const ws = cur?.workspaces.find((w) => w.id === cur.activeWorkspaceId);
-        const tab = cur?.tabs.find((t) => t.id === ws?.activeTabId);
-        void openOmnibarWith(tab?.url || '', 'navigate');
-      } else if (action === 'open-new-tab-omnibar') {
-        void openOmnibarWith('', 'new-tab');
-      } else if (action === 'open-command-palette') {
-        void openOmnibarWith('> ', 'navigate');
-      } else if (action === 'open-find') {
-        if (cur?.settings.sidebarCollapsed) {
-          void window.orbit.updateSettings({ sidebarCollapsed: false });
-        }
-        if (cur?.settings.sidebarAutoHide) {
-          setAutoHideRevealed(true);
-        }
-        setFindOpen(true);
-        window.setTimeout(() => {
-          findInputRef.current?.focus();
-          findInputRef.current?.select();
-        }, 40);
-      } else if (
-        action === 'open-history' ||
-        action === 'open-downloads' ||
-        action === 'open-bookmarks'
-      ) {
-        if (cur?.settings.sidebarCollapsed) {
-          void window.orbit.updateSettings({ sidebarCollapsed: false });
-        }
-        if (cur?.settings.sidebarAutoHide) {
-          setAutoHideRevealed(true);
-        }
-        const target =
-          action === 'open-history'
-            ? 'history'
-            : action === 'open-downloads'
-              ? 'downloads'
-              : 'bookmarks';
-        setDrawerCommand((prev) => ({ target, seq: (prev?.seq ?? 0) + 1 }));
-      } else if (action.startsWith('edit-workspace:') && cur) {
-        const id = action.slice('edit-workspace:'.length);
-        const target = cur.workspaces.find((w) => w.id === id);
-        if (target) void openWsModal('edit', target);
-      }
-    });
+    const unsubShortcut = window.orbit.onShortcutAction(handleShortcut);
 
     return () => {
       unsubState();
+      unsubBookmarks();
       unsubMax();
       unsubToast();
       unsubFind();
@@ -223,13 +254,20 @@ export const App: React.FC = () => {
       unsubAuthCancelled();
       unsubShortcut();
     };
-  }, [showToast, openOmnibarWith, openWsModal, captureBackdrop]);
+  }, [showToast, loadState, handleShortcut]);
 
   // Poll memory stats only while window is visible
   useEffect(() => {
     const fetchStats = () => {
       if (document.hidden) return;
-      void window.orbit.getMemoryStats().then((m) => setMemory(m));
+      void window.orbit
+        .getMemoryStats()
+        .then((m) =>
+          setMemory((prev) =>
+            prev && prev.approxMemoryMB === m.approxMemoryMB && prev.awakeTabs === m.awakeTabs ? prev : m
+          )
+        )
+        .catch(() => undefined);
     };
     fetchStats();
     const timer = window.setInterval(fetchStats, 5000);
@@ -240,27 +278,45 @@ export const App: React.FC = () => {
     };
   }, []);
 
-  const anyOverlayOpen = Boolean(wsModal || settingsOpen || omnibar.open || authRequest);
+  const showLoadError = Boolean(loadError && !state);
+  const anyOverlayOpen = Boolean(
+    wsModal || settingsOpen || omnibar.open || authRequest || showLoadError
+  );
   anyOverlayOpenRef.current = anyOverlayOpen;
   useEffect(() => {
-    void window.orbit.setOverlayOpen(anyOverlayOpen);
     if (!anyOverlayOpen) {
+      void window.orbit.setOverlayOpen(false, keepShellFocusRef.current);
+      keepShellFocusRef.current = false;
       setPageBackdrop(null);
+      return;
     }
+    // Capture needs the native view attached, so main hides the views only afterwards
+    let closed = false;
+    let announced = false;
+    const capture = window.orbit
+      .captureActivePage()
+      .catch(() => null)
+      .then((snap) => {
+        if (!closed) setPageBackdrop(snap);
+      });
+    const timeout = new Promise<void>((resolve) => window.setTimeout(resolve, BACKDROP_WAIT_MS));
+    void Promise.race([capture, timeout]).then(() => {
+      if (closed) return;
+      announced = true;
+      void window.orbit.setOverlayOpen(true);
+    });
+    return () => {
+      closed = true;
+      // Closed before main heard of it: main returns the keyboard to the page only on an open -> closed change
+      if (!announced) void window.orbit.setOverlayOpen(true);
+    };
   }, [anyOverlayOpen]);
-
-  useEffect(() => {
-    setAuthUsername('');
-    setAuthPassword('');
-  }, [authRequest?.requestId]);
 
   const resolveCurrentAuth = useCallback(
     (credentials: { username: string; password: string } | null) => {
       const current = authQueueRef.current[0];
       if (!current) return;
       setAuthQueue((prev) => prev.filter((r) => r.requestId !== current.requestId));
-      setAuthUsername('');
-      setAuthPassword('');
       void window.orbit.respondAuth(current.requestId, credentials);
     },
     []
@@ -322,19 +378,39 @@ export const App: React.FC = () => {
     return {
       left,
       right,
-      ratio: splitRatioLocal ?? activeWorkspace.splitRatio ?? 0.5,
+      ratio: splitRatio.local ?? activeWorkspace.splitRatio ?? 0.5,
     };
-  }, [state, activeWorkspace, splitRatioLocal]);
+  }, [state, activeWorkspace, splitRatio.local]);
 
-  // Close Find bar when switching tabs
+  const revealAutoHideSidebar = () => {
+    cancelAutoHideClose();
+    setAutoHideRevealed(true);
+  };
+
+  const scheduleAutoHideClose = () => {
+    if (!state?.settings.sidebarAutoHide || findOpenRef.current) return; // the find bar lives in the sidebar
+    cancelAutoHideClose();
+    autoHideTimerRef.current = window.setTimeout(() => {
+      if (!findOpenRef.current) setAutoHideRevealed(false);
+    }, 220);
+  };
+
+  const closeFind = useStableCallback((tabId?: string) => {
+    findOpenRef.current = false;
+    setFindOpen(false);
+    setFindQuery('');
+    setFindResult(null);
+    void window.orbit.stopFindInPage(tabId);
+    if (!sidebarHostRef.current?.matches(':hover')) scheduleAutoHideClose();
+  });
+
+  // Close the find bar when switching tabs; the highlight to clear is in the tab that was left
+  const findTabIdRef = useRef<string | null>(null);
   useEffect(() => {
-    if (findOpen) {
-      setFindOpen(false);
-      setFindQuery('');
-      setFindResult(null);
-      void window.orbit.stopFindInPage();
-    }
-  }, [activeTab?.id]);
+    const previous = findTabIdRef.current;
+    findTabIdRef.current = activeTab?.id ?? null;
+    if (previous && previous !== activeTab?.id && findOpenRef.current) closeFind(previous);
+  }, [activeTab?.id, closeFind]);
 
   // Apply Ritim palette + mode + optional Theme Studio
   const effectiveAppearance = previewAppearance ?? activeWorkspace?.appearance ?? null;
@@ -347,28 +423,40 @@ export const App: React.FC = () => {
     return () => media.removeEventListener('change', apply);
   }, [effectiveAppearance]);
 
-  const handleStartResize = (e: React.MouseEvent) => {
+  const resizeSidebarTo = useStableCallback((width: number) => {
+    const next = Math.round(Math.min(SIDEBAR_MAX_WIDTH, Math.max(SIDEBAR_MIN_WIDTH, width)));
+    sidebarWidth.commit(next, window.orbit.updateSettings({ sidebarWidth: next }));
+  });
+
+  const handleStartResize = useStableCallback((e: React.MouseEvent) => {
     e.preventDefault();
     const startX = e.clientX;
-    const startWidth = sidebarWidthLocal ?? state?.settings.sidebarWidth ?? 248;
+    const startWidth = sidebarWidth.local ?? state?.settings.sidebarWidth ?? 248;
     let latestWidth = startWidth;
 
     const cleanup = () => {
       window.removeEventListener('mousemove', onMove);
       window.removeEventListener('mouseup', cleanup);
       window.removeEventListener('blur', cleanup);
-      setSidebarWidthLocal(null);
-      void window.orbit.updateSettings({ sidebarWidth: latestWidth });
+      resizeSidebarTo(latestWidth);
     };
 
     const onMove = (ev: MouseEvent) => {
-      latestWidth = Math.min(360, Math.max(204, startWidth + (ev.clientX - startX)));
-      setSidebarWidthLocal(latestWidth);
+      latestWidth = Math.min(
+        SIDEBAR_MAX_WIDTH,
+        Math.max(SIDEBAR_MIN_WIDTH, startWidth + (ev.clientX - startX))
+      );
+      sidebarWidth.preview(latestWidth);
     };
 
     window.addEventListener('mousemove', onMove);
     window.addEventListener('mouseup', cleanup);
     window.addEventListener('blur', cleanup);
+  });
+
+  const resizeSplitTo = (ratio: number) => {
+    const next = Math.min(MAX_SPLIT_RATIO, Math.max(MIN_SPLIT_RATIO, ratio));
+    splitRatio.commit(next, window.orbit.setSplitRatio(next));
   };
 
   const handleStartSplitResize = (e: React.MouseEvent) => {
@@ -382,14 +470,16 @@ export const App: React.FC = () => {
       window.removeEventListener('mousemove', onMove);
       window.removeEventListener('mouseup', cleanup);
       window.removeEventListener('blur', cleanup);
-      setSplitRatioLocal(null);
-      void window.orbit.setSplitRatio(latestRatio);
+      resizeSplitTo(latestRatio);
     };
 
     const onMove = (ev: MouseEvent) => {
       if (rect.width <= 0) return;
-      latestRatio = Math.min(0.75, Math.max(0.25, (ev.clientX - rect.left) / rect.width));
-      setSplitRatioLocal(latestRatio);
+      latestRatio = Math.min(
+        MAX_SPLIT_RATIO,
+        Math.max(MIN_SPLIT_RATIO, (ev.clientX - rect.left) / rect.width)
+      );
+      splitRatio.preview(latestRatio);
       void window.orbit.setSplitRatio(latestRatio);
     };
 
@@ -405,7 +495,7 @@ export const App: React.FC = () => {
     showToast(count > 0 ? `${count} pasif sekme uyutuldu.` : 'Uyutulacak pasif sekme yok.');
   }, [showToast]);
 
-  const handleToggleAdblockForCurrentSite = async () => {
+  const handleToggleAdblockForCurrentSite = useStableCallback(async () => {
     if (!state) return;
     if (!state.settings.adBlockerEnabled) {
       await window.orbit.updateSettings({ adBlockerEnabled: true });
@@ -426,7 +516,7 @@ export const App: React.FC = () => {
     }
     await window.orbit.updateSettings({ adBlockerEnabled: false });
     showToast('Reklam engelleyici kapatıldı.');
-  };
+  });
 
   const handleToggleSplit = useCallback(() => {
     if (!activeTab) return;
@@ -437,25 +527,9 @@ export const App: React.FC = () => {
     }
   }, [activeTab, activeSplitPair]);
 
-  const revealAutoHideSidebar = () => {
-    if (autoHideTimerRef.current) {
-      window.clearTimeout(autoHideTimerRef.current);
-      autoHideTimerRef.current = null;
-    }
-    setAutoHideRevealed(true);
-  };
-
-  const scheduleAutoHideClose = () => {
-    if (!state?.settings.sidebarAutoHide) return;
-    if (autoHideTimerRef.current) window.clearTimeout(autoHideTimerRef.current);
-    autoHideTimerRef.current = window.setTimeout(() => {
-      setAutoHideRevealed(false);
-    }, 220);
-  };
-
   // Dynamic Command Palette actions (`Ctrl+K` or `>` inside Omnibar)
   const paletteCommands: PaletteCommand[] = useMemo(() => {
-    if (!state || !activeWorkspace) return [];
+    if (!omnibar.open || !state || !activeWorkspace) return [];
     const list: PaletteCommand[] = [
       {
         id: 'cmd-new-tab',
@@ -464,7 +538,7 @@ export const App: React.FC = () => {
         keywords: 'new tab yeni sekme',
         run: () => {
           if (activeTab?.url) {
-            void openOmnibarWith('', 'new-tab');
+            openOmnibarWith('', 'new-tab');
           } else {
             void window.orbit.createTab(activeWorkspace.id, '', true);
           }
@@ -490,13 +564,13 @@ export const App: React.FC = () => {
         id: 'cmd-theme',
         label: 'Aktif workspace temasını düzenle (Tema Stüdyosu)',
         keywords: 'tema theme studio renk palet',
-        run: () => void openWsModal('edit', activeWorkspace),
+        run: () => openWsModal('edit', activeWorkspace),
       },
       {
         id: 'cmd-new-ws',
         label: 'Yeni workspace oluştur',
         keywords: 'workspace yeni alan container',
-        run: () => void openWsModal('create'),
+        run: () => openWsModal('create'),
       },
       {
         id: 'cmd-new-ephemeral-ws',
@@ -524,23 +598,15 @@ export const App: React.FC = () => {
         label: 'Yer imlerini aç',
         hint: 'Ctrl+Shift+O',
         keywords: 'yer imleri bookmarks',
-        run: () => {
-          if (state.settings.sidebarCollapsed) {
-            void window.orbit.updateSettings({ sidebarCollapsed: false });
-          }
-          if (state.settings.sidebarAutoHide) setAutoHideRevealed(true);
-          setDrawerCommand((prev) => ({ target: 'bookmarks', seq: (prev?.seq ?? 0) + 1 }));
-        },
+        run: () => openDrawer('bookmarks'),
       },
       {
         id: 'cmd-new-folder',
         label: 'Yeni sekme klasörü oluştur',
         keywords: 'klasör folder grup tab',
         run: () => {
-          if (state.settings.sidebarCollapsed) {
-            void window.orbit.updateSettings({ sidebarCollapsed: false });
-          }
-          if (state.settings.sidebarAutoHide) setAutoHideRevealed(true);
+          keepShellFocusRef.current = true;
+          revealSidebar();
           setFolderCreateTrigger((n) => n + 1);
         },
       },
@@ -596,17 +662,14 @@ export const App: React.FC = () => {
         id: 'cmd-settings',
         label: 'Yedekleme ve Ayarları aç',
         keywords: 'ayarlar settings yedek',
-        run: () => void openSettingsModal(),
+        run: () => openSettingsModal(),
       },
       {
         id: 'cmd-find',
         label: 'Sayfada ara',
         hint: 'Ctrl+F',
         keywords: 'find ara bul',
-        run: () => {
-          setFindOpen(true);
-          window.setTimeout(() => findInputRef.current?.focus(), 40);
-        },
+        run: openFind,
       },
       ...(activeTab?.url
         ? [
@@ -632,6 +695,7 @@ export const App: React.FC = () => {
     ];
     return list;
   }, [
+    omnibar.open,
     state,
     activeWorkspace,
     activeTab,
@@ -640,8 +704,43 @@ export const App: React.FC = () => {
     handleSleepInactive,
     openWsModal,
     openSettingsModal,
+    openOmnibarWith,
+    openFind,
+    openDrawer,
+    revealSidebar,
     showToast,
   ]);
+
+  // Stable identities, so the memoised Sidebar only re-renders when its data changes
+  const handleOpenAddress = useStableCallback(() => openOmnibarWith(activeTab?.url || '', 'navigate'));
+  const handleRequestNewTab = useStableCallback(() => {
+    if (activeTab?.url) openOmnibarWith('', 'new-tab');
+    else void window.orbit.createTab(activeWorkspace?.id, '', true);
+  });
+  const handleFindQueryChange = useStableCallback((q: string) => {
+    setFindQuery(q);
+    if (!q) setFindResult(null);
+    void window.orbit.findInPage(q, true, true);
+  });
+  const handleFindStep = useStableCallback((forward: boolean) => {
+    if (findQuery) void window.orbit.findInPage(findQuery, forward, false);
+  });
+  const handleCloseFind = useStableCallback(() => closeFind());
+  const handleSelectWorkspace = useStableCallback((id: string) => void window.orbit.switchWorkspace(id));
+  const handleOpenNewWorkspace = useStableCallback(() => openWsModal('create'));
+  const handleEditWorkspace = useStableCallback((ws: Workspace) => openWsModal('edit', ws));
+
+  if (showLoadError) {
+    return (
+      <ErrorScreen
+        title="Tarayıcı açılamadı"
+        text="Sekmeleriniz ve çalışma alanlarınız yüklenemedi. Verileriniz silinmedi; yeniden deneyin."
+        detail={loadError ?? undefined}
+        retryLabel="Tekrar dene"
+        onRetry={loadState}
+      />
+    );
+  }
 
   if (!state || !activeWorkspace) {
     return <div className="app-shell" />;
@@ -651,10 +750,11 @@ export const App: React.FC = () => {
     if (!tab.url) {
       return (
         <NewTabPage
+          key={tab.id}
           workspace={activeWorkspace}
           onNavigate={(input) => void window.orbit.navigate(input, tab.id)}
           onActivateTab={(tabId) => void window.orbit.activateTab(tabId)}
-          onEditWorkspace={() => void openWsModal('edit', activeWorkspace)}
+          onEditWorkspace={() => openWsModal('edit', activeWorkspace)}
           onUpdateShortcuts={async (shortcuts) => {
             await window.orbit.updateWorkspace({ id: activeWorkspace.id, shortcuts });
           }}
@@ -662,6 +762,7 @@ export const App: React.FC = () => {
       );
     }
     if (tab.error) {
+      const { text, code } = describeTabError(tab.error);
       return (
         <div className="status-canvas">
           <div className="status-card">
@@ -673,10 +774,10 @@ export const App: React.FC = () => {
                   : 'Sayfaya ulaşılamadı'}
               </h2>
             </div>
-            <p>{tab.error.description}</p>
+            <p>{text}</p>
             <p style={{ fontSize: 'var(--fs-xs)' }}>
               {tab.error.url}
-              {tab.error.code ? ` · Hata kodu: ${tab.error.code}` : ''}
+              {code ? ` · Hata kodu: ${code}` : ''}
             </p>
             <div style={{ display: 'flex', gap: 8, marginTop: 6 }}>
               <button className="btn primary sm" onClick={() => void window.orbit.reload(tab.id)}>
@@ -712,12 +813,14 @@ export const App: React.FC = () => {
     return null;
   };
 
-  const effectiveSidebarWidth = sidebarWidthLocal ?? state.settings.sidebarWidth;
+  const effectiveSidebarWidth = sidebarWidth.local ?? state.settings.sidebarWidth;
   const zoomPercent = Math.round((activeTab?.zoomFactor || 1.0) * 100);
   const showChrome = !state.isHtmlFullscreen;
   const sidebarHiddenByAutoHide = state.settings.sidebarAutoHide && !autoHideRevealed;
   const showTopDomainPill = state.settings.sidebarCollapsed || sidebarHiddenByAutoHide;
   const activeHostLabel = formatHostLabel(activeTab?.url);
+  // The sidebar toast is blurred behind an open overlay; the strip above it is not
+  const toastInStrip = showTopDomainPill || anyOverlayOpen;
   const isHttps = (activeTab?.url || '').startsWith('https://');
 
   return (
@@ -815,14 +918,14 @@ export const App: React.FC = () => {
                 type="button"
                 className="strip-domain-pill no-drag"
                 title="Omnibar'ı aç (Ctrl+L) · Komut Paleti (Ctrl+K)"
-                onClick={() => void openOmnibarWith(activeTab?.url || '')}
+                onClick={() => openOmnibarWith(activeTab?.url || '')}
               >
                 {isHttps ? <Lock size={11} /> : <Globe size={11} />}
                 <span>{activeHostLabel || activeWorkspace.name}</span>
               </button>
             )}
-            {showTopDomainPill && toast && (
-              <div className="strip-toast no-drag" role="status" aria-live="polite">
+            {toastInStrip && toast && (
+              <div className="strip-toast no-drag" role="status" aria-live="polite" title={toast}>
                 {toast}
               </div>
             )}
@@ -867,6 +970,14 @@ export const App: React.FC = () => {
         </div>
       )}
 
+      {showChrome && (state.lastSaveError || state.startupNotice) && (
+        <TopNotices
+          saveError={state.lastSaveError ?? null}
+          startupNotice={state.startupNotice ?? null}
+          onToast={showToast}
+        />
+      )}
+
       <div
         className={`shell-body ${sidebarHiddenByAutoHide ? 'autohide-closed' : ''}`}
         style={!showChrome ? { padding: 0 } : undefined}
@@ -881,7 +992,9 @@ export const App: React.FC = () => {
 
         {showChrome && (
           <div
-            className={`sidebar-host ${state.settings.sidebarAutoHide ? 'is-autohide' : ''} ${sidebarHiddenByAutoHide ? 'is-hidden' : ''} ${sidebarWidthLocal !== null ? 'is-resizing' : ''}`}
+            ref={sidebarHostRef}
+            inert={sidebarHiddenByAutoHide}
+            className={`sidebar-host ${state.settings.sidebarAutoHide ? 'is-autohide' : ''} ${sidebarHiddenByAutoHide ? 'is-hidden' : ''} ${sidebarWidth.local !== null ? 'is-resizing' : ''}`}
             style={{
               width: sidebarHiddenByAutoHide
                 ? 0
@@ -898,50 +1011,33 @@ export const App: React.FC = () => {
               activeTab={activeTab}
               folders={state.folders}
               tabs={state.tabs}
-              bookmarks={state.bookmarks}
+              bookmarks={bookmarks}
               width={effectiveSidebarWidth}
               collapsed={state.settings.sidebarCollapsed && !state.settings.sidebarAutoHide}
               adBlockerEnabled={state.settings.adBlockerEnabled}
               adBlockAllowlist={state.settings.adBlockAllowlist}
               downloads={state.downloads}
               memory={memory}
-              toast={toast}
+              toast={toastInStrip ? null : toast}
               findOpen={findOpen}
+              findFocusSeq={findFocusSeq}
               findQuery={findQuery}
               findResult={findResult}
               folderCreateTrigger={folderCreateTrigger}
               drawerCommand={drawerCommand}
-              urlInputRef={urlInputRef}
-              findInputRef={findInputRef}
-              onOpenOmnibar={() => void openOmnibarWith(activeTab?.url || '', 'navigate')}
-              onRequestNewTab={() => {
-                if (activeTab?.url) {
-                  void openOmnibarWith('', 'new-tab');
-                } else {
-                  void window.orbit.createTab(activeWorkspace.id, '', true);
-                }
-              }}
-              onNavigate={(input) => void window.orbit.navigate(input, activeTab?.id)}
-              onFindQueryChange={(q) => {
-                setFindQuery(q);
-                void window.orbit.findInPage(q, true, false);
-              }}
-              onFindStep={(forward) => {
-                if (findQuery) void window.orbit.findInPage(findQuery, forward, true);
-              }}
-              onCloseFind={() => {
-                setFindOpen(false);
-                setFindQuery('');
-                setFindResult(null);
-                void window.orbit.stopFindInPage();
-              }}
-              onSelectWorkspace={(id) => void window.orbit.switchWorkspace(id)}
-              onOpenNewWorkspace={() => void openWsModal('create')}
-              onEditWorkspace={(ws) => void openWsModal('edit', ws)}
-              onOpenSettings={() => void openSettingsModal()}
-              onSleepInactive={() => void handleSleepInactive()}
-              onToggleAdblockForCurrentSite={() => void handleToggleAdblockForCurrentSite()}
+              onOpenOmnibar={handleOpenAddress}
+              onRequestNewTab={handleRequestNewTab}
+              onFindQueryChange={handleFindQueryChange}
+              onFindStep={handleFindStep}
+              onCloseFind={handleCloseFind}
+              onSelectWorkspace={handleSelectWorkspace}
+              onOpenNewWorkspace={handleOpenNewWorkspace}
+              onEditWorkspace={handleEditWorkspace}
+              onOpenSettings={openSettingsModal}
+              onSleepInactive={handleSleepInactive}
+              onToggleAdblockForCurrentSite={handleToggleAdblockForCurrentSite}
               onStartResize={handleStartResize}
+              onResizeTo={resizeSidebarTo}
               onToast={showToast}
             />
           </div>
@@ -970,8 +1066,22 @@ export const App: React.FC = () => {
               <div
                 className="split-divider"
                 style={{ left: `calc(${activeSplitPair.ratio * 100}% - 4px)` }}
-                title="Bölme oranını sürükleyerek değiştir"
+                role="separator"
+                aria-orientation="vertical"
+                aria-label="Bölünmüş ekran oranı"
+                aria-valuemin={MIN_SPLIT_RATIO * 100}
+                aria-valuemax={MAX_SPLIT_RATIO * 100}
+                aria-valuenow={Math.round(activeSplitPair.ratio * 100)}
+                tabIndex={0}
+                title="Bölme oranını sürükleyerek veya ok tuşlarıyla değiştir"
                 onMouseDown={handleStartSplitResize}
+                onKeyDown={(e) => {
+                  if (e.altKey || e.ctrlKey) return;
+                  if (e.key === 'ArrowLeft') resizeSplitTo(activeSplitPair.ratio - 0.02);
+                  else if (e.key === 'ArrowRight') resizeSplitTo(activeSplitPair.ratio + 0.02);
+                  else return;
+                  e.preventDefault();
+                }}
               />
 
               <div
@@ -1011,22 +1121,17 @@ export const App: React.FC = () => {
               await window.orbit.createWorkspace(data);
               showToast(`"${data.name}" workspace oluşturuldu.`);
             } else if (wsModal.workspace) {
-              await window.orbit.updateWorkspace({ id: wsModal.workspace.id, ...data });
+              // null: the user declined main's warning about switching to the shared session
+              const saved = await window.orbit.updateWorkspace({ id: wsModal.workspace.id, ...data });
+              if (!saved) return false;
               showToast(`"${data.name}" kaydedildi.`);
             }
+            return true;
           }}
-          onDelete={async (id) => {
-            return await window.orbit.deleteWorkspace(id);
-          }}
-          onClearSession={async (id) => {
-            await window.orbit.clearWorkspaceSession(id);
-          }}
-          onClearPermissions={async (id) => {
-            await window.orbit.clearWorkspacePermissions(id);
-          }}
-          onSaveTemplate={async (name, appearance) => {
-            await window.orbit.saveThemeTemplate(name, appearance);
-          }}
+          onDelete={window.orbit.deleteWorkspace}
+          onClearSession={window.orbit.clearWorkspaceSession}
+          onClearPermissions={window.orbit.clearWorkspacePermissions}
+          onSaveTemplate={window.orbit.saveThemeTemplate}
           onDeleteTemplate={async (templateId) => {
             await window.orbit.deleteThemeTemplate(templateId);
             showToast('Tema şablonu silindi.');
@@ -1045,6 +1150,7 @@ export const App: React.FC = () => {
 
       {omnibar.open && (
         <CommandOmnibar
+          key={omnibar.seq}
           workspace={activeWorkspace}
           mode={omnibar.mode}
           searchEngine={state.settings.searchEngine}
@@ -1058,90 +1164,12 @@ export const App: React.FC = () => {
       )}
 
       {authRequest && (
-        <div
-          className="modal-backdrop"
-          onMouseDown={() => resolveCurrentAuth(null)}
-        >
-          <form
-            className="modal-card"
-            style={{ maxWidth: 420 }}
-            onMouseDown={(e) => e.stopPropagation()}
-            onKeyDown={(e) => {
-              if (e.key === 'Escape') {
-                e.preventDefault();
-                resolveCurrentAuth(null);
-              }
-            }}
-            onSubmit={(e) => {
-              e.preventDefault();
-              resolveCurrentAuth({ username: authUsername, password: authPassword });
-            }}
-          >
-            <div className="modal-head">
-              <h2>
-                <Lock size={16} style={{ color: 'var(--accent)' }} />
-                {authRequest.isProxy ? 'Proxy Kimlik Doğrulaması' : 'Oturum Açma Gerekli'}
-                {authQueue.length > 1 && (
-                  <span style={{ fontSize: 'var(--fs-xs)', color: 'var(--muted)', fontWeight: 400 }}>
-                    {' '}
-                    (+{authQueue.length - 1} bekleyen)
-                  </span>
-                )}
-              </h2>
-              <button
-                type="button"
-                className="micro-btn"
-                aria-label="İptal"
-                onClick={() => resolveCurrentAuth(null)}
-              >
-                <X size={16} />
-              </button>
-            </div>
-            <div className="modal-body">
-              <div className="setting-desc">
-                <strong>
-                  {authRequest.host}
-                  {authRequest.port ? `:${authRequest.port}` : ''}
-                </strong>{' '}
-                sitesi kullanıcı adı ve parola istiyor
-                {authRequest.realm ? ` (${authRequest.realm})` : ''}.
-              </div>
-              <div className="field">
-                <label className="field-label">Kullanıcı adı</label>
-                <input
-                  className="text-input"
-                  autoFocus
-                  value={authUsername}
-                  onChange={(e) => setAuthUsername(e.target.value)}
-                />
-              </div>
-              <div className="field">
-                <label className="field-label">Parola</label>
-                <input
-                  className="text-input"
-                  type="password"
-                  value={authPassword}
-                  onChange={(e) => setAuthPassword(e.target.value)}
-                />
-              </div>
-            </div>
-            <div className="modal-foot">
-              <span />
-              <div style={{ display: 'flex', gap: 8 }}>
-                <button
-                  type="button"
-                  className="btn"
-                  onClick={() => resolveCurrentAuth(null)}
-                >
-                  İptal
-                </button>
-                <button type="submit" className="btn primary">
-                  Giriş Yap
-                </button>
-              </div>
-            </div>
-          </form>
-        </div>
+        <AuthDialog
+          key={authRequest.requestId}
+          request={authRequest}
+          waiting={authQueue.length - 1}
+          onResolve={resolveCurrentAuth}
+        />
       )}
     </div>
   );

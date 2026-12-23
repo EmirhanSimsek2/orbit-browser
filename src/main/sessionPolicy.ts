@@ -41,27 +41,35 @@ const PROMPTABLE_PERMISSIONS: Record<string, string> = {
 
 type PermissionDecision = 'allow' | 'deny';
 
+/** After "İptal", the same site cannot raise another external-app dialog for this long. */
+const EXTERNAL_DENY_COOLDOWN_MS = 10_000;
+
 export class SessionPolicy {
   private window: BaseWindow;
   private permissionsPath: string;
   private getSettings: () => BrowserSettings;
+  private isAdblockPaused: (partition: string, host: string) => boolean;
   private onDownloadsChanged: () => void;
   private configuredPartitions = new Set<string>();
   private permissionMemory = new Map<string, PermissionDecision>();
   private activeMediaWebContents = new Set<number>();
   private downloads = new Map<string, { state: DownloadItemState; item?: DownloadItem }>();
   private externalPromptInFlight = false;
+  private externalDeniedUntil = new Map<string, number>();
+  private permissionPrompts = new Map<string, Promise<boolean>>();
   private adblockEngine: AdblockEngine;
 
   constructor(
     window: BaseWindow,
     dataDir: string,
     getSettings: () => BrowserSettings,
+    isAdblockPaused: (partition: string, host: string) => boolean,
     onDownloadsChanged: () => void
   ) {
     this.window = window;
     this.permissionsPath = path.join(dataDir, 'permissions.json');
     this.getSettings = getSettings;
+    this.isAdblockPaused = isAdblockPaused;
     this.onDownloadsChanged = onDownloadsChanged;
     this.adblockEngine = new AdblockEngine(dataDir);
     void this.adblockEngine.ensureUpToDate((url) => net.fetch(url));
@@ -100,11 +108,11 @@ export class SessionPolicy {
     }
   }
 
-  getCosmeticCssForPage(url: string): string {
+  getCosmeticCssForPage(url: string, partition: string): string {
     const settings = this.getSettings();
     if (!settings.adBlockerEnabled) return '';
     const host = extractHostname(url);
-    if (!host || settings.adBlockAllowlist.includes(host)) return '';
+    if (!host || this.isAdblockPaused(partition, host)) return '';
     return this.adblockEngine.getCosmeticCss(url, host);
   }
 
@@ -194,7 +202,7 @@ export class SessionPolicy {
         (pageUrl ? extractHostname(pageUrl) : null) ||
         (details.referrer ? extractHostname(details.referrer) : null);
 
-      if (pageHost && settings.adBlockAllowlist.includes(pageHost)) {
+      if (pageHost && this.isAdblockPaused(partition, pageHost)) {
         callback({ cancel: false });
         return;
       }
@@ -366,8 +374,12 @@ export class SessionPolicy {
     }
   }
 
-  async openExternalWithPrompt(origin: string, externalUrl: string): Promise<boolean> {
-    const allowed = await this.promptForExternalUrl(origin, externalUrl);
+  async openExternalWithPrompt(
+    origin: string,
+    externalUrl: string,
+    userInitiated = false
+  ): Promise<boolean> {
+    const allowed = await this.promptForExternalUrl(origin, externalUrl, userInitiated);
     if (!allowed) return false;
     try {
       await shell.openExternal(externalUrl);
@@ -377,8 +389,15 @@ export class SessionPolicy {
     }
   }
 
-  private async promptForExternalUrl(origin: string, externalUrl: string): Promise<boolean> {
+  private async promptForExternalUrl(
+    origin: string,
+    externalUrl: string,
+    userInitiated = false
+  ): Promise<boolean> {
     if (!externalUrl || this.externalPromptInFlight) return false;
+    // A page must not be able to trap the user in an endless loop of modal dialogs
+    const cooldownKey = origin.replace(/^https?:\/\//, '');
+    if (!userInitiated && Date.now() < (this.externalDeniedUntil.get(cooldownKey) ?? 0)) return false;
     if (!isAllowedExternalScheme(externalUrl)) {
       return false;
     }
@@ -401,7 +420,10 @@ export class SessionPolicy {
         cancelId: 1,
         noLink: true,
       });
-      return res.response === 0;
+      const allowed = res.response === 0;
+      if (allowed) this.externalDeniedUntil.delete(cooldownKey);
+      else this.externalDeniedUntil.set(cooldownKey, Date.now() + EXTERNAL_DENY_COOLDOWN_MS);
+      return allowed;
     } catch {
       return false;
     } finally {
@@ -409,7 +431,24 @@ export class SessionPolicy {
     }
   }
 
-  private async promptForPermissionKeys(
+  /** Repeated requests for the same permission share one dialog instead of stacking up. */
+  private promptForPermissionKeys(
+    partition: string,
+    origin: string,
+    permissionKeys: string[],
+    label: string
+  ): Promise<boolean> {
+    const promptKey = `${partition}|${origin}|${permissionKeys.join('+')}`;
+    const pending = this.permissionPrompts.get(promptKey);
+    if (pending) return pending;
+    const prompt = this.showPermissionPrompt(partition, origin, permissionKeys, label).finally(() =>
+      this.permissionPrompts.delete(promptKey)
+    );
+    this.permissionPrompts.set(promptKey, prompt);
+    return prompt;
+  }
+
+  private async showPermissionPrompt(
     partition: string,
     origin: string,
     permissionKeys: string[],

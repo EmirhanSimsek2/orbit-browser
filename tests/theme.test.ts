@@ -1,0 +1,213 @@
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import path from 'node:path';
+import type { BrowserState, CustomThemeConfig, SuggestionItem, Tab } from '../src/shared/types';
+import {
+  computeCustomThemeVars,
+  contrastRatio,
+  DEFAULT_CUSTOM_THEME,
+  deriveSurfaces,
+  RITIM_PALETTES,
+  STUDIO_PRESETS,
+} from '../src/shared/themeModel';
+import { bookmarkKey } from '../src/renderer/bookmarkKey';
+import { describeTabError } from '../src/renderer/netErrors';
+import { shareState } from '../src/renderer/stateSharing';
+import { completionText, moveSelection } from '../src/renderer/suggestionNav';
+
+const AA_TEXT = 4.5;
+const AA_NON_TEXT = 3;
+
+function assertContrast(label: string, fg: string, bg: string, min: number): void {
+  const ratio = contrastRatio(fg, bg);
+  assert.ok(ratio >= min, `${label}: ${fg} on ${bg} is ${ratio.toFixed(2)}, needs ${min}`);
+}
+
+// --- Palette tokens in styles.css ---
+
+const css = fs
+  .readFileSync(path.join(process.cwd(), 'src/renderer/styles.css'), 'utf8')
+  .replace(/\r\n/g, '\n');
+
+function readTokens(selector: string): Record<string, string> {
+  const start = css.indexOf(`${selector} {`);
+  assert.notEqual(start, -1, `styles.css has no block for ${selector}`);
+  const block = css.slice(start, css.indexOf('}', start));
+  const tokens: Record<string, string> = {};
+  for (const match of block.matchAll(/--([\w-]+):\s*(#[0-9a-fA-F]{6})\b/g)) tokens[match[1]] = match[2];
+  return tokens;
+}
+
+function paletteTokens(palette: string, mode: 'light' | 'dark'): Record<string, string> {
+  const base = `:root[data-palette='${palette}']`;
+  const light = readTokens(base);
+  return mode === 'light' ? light : { ...light, ...readTokens(`${base}[data-theme='dark']`) };
+}
+
+test('Palettes: text tokens reach AA in all 7 palettes, light and dark', () => {
+  assert.equal(RITIM_PALETTES.length, 7);
+  for (const { id } of RITIM_PALETTES) {
+    for (const mode of ['light', 'dark'] as const) {
+      const t = paletteTokens(id, mode);
+      const pairs: Array<[fg: string, bg: string]> = [];
+      // progress-track is the background of unselected segmented buttons, light the one of selected rows
+      for (const bg of ['bg', 'sidebar', 'paper', 'field-bg', 'light', 'progress-track']) {
+        pairs.push(['ink', bg], ['muted', bg]);
+      }
+      for (const bg of ['bg', 'sidebar', 'paper', 'field-bg', 'light']) pairs.push(['accent', bg]);
+      for (const bg of ['bg', 'paper', 'field-bg']) pairs.push(['danger-text', bg]);
+      pairs.push(['accent-ink', 'accent'], ['accent-ink', 'accent-hover']);
+      for (const [fg, bg] of pairs) {
+        assert.ok(t[fg] && t[bg], `${id}/${mode} misses --${fg} or --${bg}`);
+        assertContrast(`${id}/${mode} ${fg} on ${bg}`, t[fg], t[bg], AA_TEXT);
+      }
+      for (const bg of ['bg', 'sidebar', 'paper', 'field-bg']) {
+        assertContrast(`${id}/${mode} focus ring on ${bg}`, t.ring, t[bg], AA_NON_TEXT);
+      }
+    }
+  }
+});
+
+test('Styles: tab labels, eyebrows and inputs are not dimmed or stripped of their focus ring', () => {
+  const rule = (selector: string) => {
+    const start = css.indexOf(`\n${selector} {`);
+    return start === -1 ? '' : css.slice(start, css.indexOf('}', start));
+  };
+  for (const selector of ['.tab-row.sleeping', '.nav-eyebrow', '.url-text.is-placeholder']) {
+    assert.doesNotMatch(rule(selector), /opacity/, selector);
+  }
+  assert.doesNotMatch(css, /\.(text|select)-input:focus[^{]*\{[^}]*outline:\s*none/);
+});
+
+// --- Theme Studio surfaces ---
+
+function customTheme(patch: Partial<CustomThemeConfig>): CustomThemeConfig {
+  return { ...DEFAULT_CUSTOM_THEME, enabled: true, accent: null, accentFromOrb: false, ...patch };
+}
+
+function assertReadableVars(label: string, vars: Record<string, string>): void {
+  for (const surface of ['--bg', '--sidebar', '--paper', '--field-bg', '--light', '--progress-track']) {
+    assert.match(vars[surface] ?? '', /^#[0-9a-f]{6}$/, `${label} sets ${surface}`);
+    assertContrast(`${label} ink on ${surface}`, vars['--ink'], vars[surface], AA_TEXT);
+    assertContrast(`${label} muted on ${surface}`, vars['--muted'], vars[surface], AA_TEXT);
+  }
+}
+
+test('Theme Studio: only a dark background chosen', () => {
+  const vars = computeCustomThemeVars(customTheme({ bg: '#0f0f0f' }));
+  assert.equal(vars['--bg'], '#0f0f0f');
+  assertReadableVars('dark bg', vars);
+});
+
+test('Theme Studio: only a light background chosen', () => {
+  const vars = computeCustomThemeVars(customTheme({ bg: '#faf7f3' }));
+  assert.equal(vars['--bg'], '#faf7f3');
+  assertReadableVars('light bg', vars);
+});
+
+test('Theme Studio: only a dark card chosen', () => {
+  const vars = computeCustomThemeVars(customTheme({ paper: '#1c1c1c' }));
+  assert.equal(vars['--paper'], '#1c1c1c');
+  assertReadableVars('dark paper', vars);
+});
+
+test('Theme Studio: only a light card chosen', () => {
+  const vars = computeCustomThemeVars(customTheme({ paper: '#ffffff' }));
+  assert.equal(vars['--paper'], '#ffffff');
+  assertReadableVars('light paper', vars);
+});
+
+test('Theme Studio: mid-tones, mixed pairs, accents and presets stay readable', () => {
+  const choices = ['#000000', '#ffffff', '#767676', '#777777', '#808080', '#c0392b', '#2e7d32', '#ffeb3b', '#1a237e'];
+  for (const color of choices) {
+    for (const accent of [null, '#ffd400', '#1b1464']) {
+      assertReadableVars(`bg ${color}`, computeCustomThemeVars(customTheme({ bg: color, accent })));
+      assertReadableVars(`paper ${color}`, computeCustomThemeVars(customTheme({ paper: color, accent })));
+    }
+    for (const paper of choices) {
+      assertReadableVars(`${color}+${paper}`, computeCustomThemeVars(customTheme({ bg: color, paper })));
+    }
+  }
+  for (const preset of STUDIO_PRESETS) {
+    if (preset.config.bg || preset.config.paper) {
+      assertReadableVars(preset.id, computeCustomThemeVars(preset.config));
+    }
+  }
+  assert.equal(deriveSurfaces(null, null), null);
+  assert.equal(computeCustomThemeVars(customTheme({}))['--ink'], undefined);
+});
+
+// --- Pure renderer helpers ---
+
+test('Omnibar selection: nothing is selected until the user moves, and the typed text is part of the cycle', () => {
+  const ids = ['a', 'b', 'c'];
+  assert.equal(moveSelection(ids, null, 1, true), 'a');
+  assert.equal(moveSelection(ids, 'a', -1, true), null);
+  assert.equal(moveSelection(ids, 'c', 1, true), null);
+  assert.equal(moveSelection(ids, null, -1, true), 'c');
+  assert.equal(moveSelection(ids, 'gone', 1, true), 'a');
+  assert.equal(moveSelection([], null, 1, true), null);
+  // Command mode always keeps a selection
+  assert.equal(moveSelection(ids, 'a', -1, false), 'c');
+  assert.equal(moveSelection(ids, 'c', 1, false), 'a');
+});
+
+test('Omnibar completion: selected suggestion, else the first, else nothing', () => {
+  const items: SuggestionItem[] = [
+    { id: 'h', kind: 'history', title: 'GitHub', url: 'https://github.com' },
+    { id: 's', kind: 'search', title: 'git nedir', query: 'git nedir' },
+  ];
+  assert.equal(completionText(items, null), 'https://github.com');
+  assert.equal(completionText(items, 's'), 'git nedir');
+  assert.equal(completionText(items, 'gone'), 'https://github.com');
+  assert.equal(completionText([], null), null);
+});
+
+test('bookmarkKey: ignores host case and trailing slashes but keeps path case', () => {
+  assert.equal(bookmarkKey('HTTPS://Example.COM/'), bookmarkKey('https://example.com'));
+  assert.equal(bookmarkKey('https://example.com/Doc/'), 'https://example.com/Doc');
+  assert.notEqual(bookmarkKey('https://example.com/Doc'), bookmarkKey('https://example.com/doc'));
+  assert.notEqual(bookmarkKey('https://example.com/a?v=Ab'), bookmarkKey('https://example.com/a?v=aB'));
+});
+
+test('describeTabError: known codes are explained in Turkish, the rest keep their description', () => {
+  const known = describeTabError({
+    kind: 'load-failed',
+    code: -105,
+    description: 'ERR_NAME_NOT_RESOLVED',
+    url: 'https://x.invalid',
+  });
+  assert.match(known.text, /site bulunamadı/);
+  assert.equal(known.code, 'ERR_NAME_NOT_RESOLVED (-105)');
+  const unknown = describeTabError({ kind: 'load-failed', code: -9999, description: 'ERR_X', url: '' });
+  assert.deepEqual(unknown, { text: 'ERR_X', code: '-9999' });
+  const crash = describeTabError({ kind: 'crashed', description: 'Sekme kapandı', url: '' });
+  assert.deepEqual(crash, { text: 'Sekme kapandı', code: null });
+});
+
+test('shareState: unchanged tabs keep their identity, changed ones are replaced', () => {
+  const tab = (id: string, title: string) => ({ id, title, url: '' }) as Tab;
+  const make = (tabs: Tab[]) =>
+    ({
+      tabs,
+      workspaces: [],
+      folders: [],
+      themeTemplates: [],
+      downloads: [],
+      settings: { siteZoomFactors: { a: 1 } },
+    }) as unknown as BrowserState;
+  const prev = make([tab('1', 'A'), tab('2', 'B')]);
+
+  const same = shareState(prev, make([tab('1', 'A'), tab('2', 'B')]));
+  assert.equal(same.tabs, prev.tabs);
+  assert.equal(same.settings, prev.settings);
+
+  const changed = shareState(prev, make([tab('1', 'A'), tab('2', 'C')]));
+  assert.equal(changed.tabs[0], prev.tabs[0]);
+  assert.notEqual(changed.tabs[1], prev.tabs[1]);
+  assert.equal(changed.tabs[1].title, 'C');
+
+  const reordered = shareState(prev, make([tab('2', 'B'), tab('1', 'A')]));
+  assert.deepEqual(reordered.tabs.map((t) => t.id), ['2', '1']);
+});

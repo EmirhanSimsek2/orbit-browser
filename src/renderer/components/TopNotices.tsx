@@ -1,0 +1,71 @@
+import React, { useLayoutEffect, useRef, useState } from 'react';
+import { AlertTriangle, Info, X } from 'lucide-react';
+
+const STRIP_HEIGHT = 32;
+
+interface TopNoticesProps {
+  saveError: string | null;
+  startupNotice: string | null;
+  onToast: (msg: string) => void;
+}
+
+/**
+ * Persistent notices under the window strip. They take layout space, so the page moves down instead of being
+ * covered, and they stay visible whatever the sidebar does. `--chrome-top` keeps overlays below them.
+ */
+export const TopNotices: React.FC<TopNoticesProps> = ({ saveError, startupNotice, onToast }) => {
+  const ref = useRef<HTMLDivElement | null>(null);
+  const [retrying, setRetrying] = useState(false);
+
+  useLayoutEffect(() => {
+    const el = ref.current;
+    if (!el) return;
+    const root = document.documentElement;
+    const apply = () => root.style.setProperty('--chrome-top', `${STRIP_HEIGHT + el.offsetHeight}px`);
+    const observer = new ResizeObserver(apply);
+    observer.observe(el);
+    apply();
+    return () => {
+      observer.disconnect();
+      root.style.removeProperty('--chrome-top');
+    };
+  }, []);
+
+  const retry = async () => {
+    setRetrying(true);
+    const saved = await window.orbit.retrySave().catch(() => false);
+    setRetrying(false);
+    onToast(saved ? 'Değişiklikler kaydedildi.' : 'Hâlâ kaydedilemiyor. Disk alanını ve izinleri kontrol edin.');
+  };
+
+  return (
+    <div className="top-notices" ref={ref}>
+      {saveError && (
+        <div className="top-notice is-danger" role="alert">
+          <AlertTriangle size={15} />
+          <span title={saveError}>Son değişiklikler diske kaydedilemedi: {saveError}</span>
+          <button type="button" className="btn sm" disabled={retrying} onClick={() => void retry()}>
+            Tekrar dene
+          </button>
+        </div>
+      )}
+      {startupNotice && (
+        <div className="top-notice" role="status">
+          <Info size={15} />
+          <span>{startupNotice}</span>
+          <button
+            type="button"
+            className="micro-btn"
+            aria-label="Bildirimi kapat"
+            title="Kapat"
+            onClick={() =>
+              void window.orbit.dismissStartupNotice().catch(() => onToast('Bildirim kapatılamadı.'))
+            }
+          >
+            <X size={14} />
+          </button>
+        </div>
+      )}
+    </div>
+  );
+};

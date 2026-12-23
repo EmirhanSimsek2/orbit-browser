@@ -25,7 +25,8 @@ import { BrowserController } from './browserController';
 import { CHROME_USER_AGENT } from './sessionPolicy';
 import {
   getDetectedBrowserBookmarkPaths,
-  parseBookmarksContent,
+  MAX_BOOKMARK_FILE_BYTES,
+  parseBookmarksContentWithStats,
 } from './bookmarksImport';
 
 // P0: Enforce single instance so two processes can NEVER corrupt state.json or Chromium profiles
@@ -41,6 +42,10 @@ let mainWindow: BrowserWindow | null = null;
 let storage: StorageEngine | null = null;
 let controller: BrowserController | null = null;
 let allowedRendererPath = '';
+
+/** A shell that keeps crashing must not reload forever. */
+const MAX_SHELL_RELOADS = 3;
+const SHELL_RELOAD_WINDOW_MS = 60_000;
 
 function normalizeFilePathForCompare(p: string): string {
   const resolved = path.resolve(p);
@@ -107,11 +112,15 @@ function createWindow(): void {
   hardenDefaultSession();
 
   const dataDir = path.join(app.getPath('userData'), 'orbit-data');
-  storage = new StorageEngine(dataDir, (errorMsg) => {
-    if (mainWindow && !mainWindow.isDestroyed()) {
-      mainWindow.webContents.send(IPC.TOAST_EVENT, errorMsg);
-    }
-  });
+  storage = new StorageEngine(
+    dataDir,
+    (errorMsg) => {
+      if (mainWindow && !mainWindow.isDestroyed()) {
+        mainWindow.webContents.send(IPC.TOAST_EVENT, errorMsg);
+      }
+    },
+    () => controller?.notifyStateChanged()
+  );
   const initialState = storage.loadState();
 
   const rendererPath = path.join(__dirname, '../renderer/index.html');
@@ -142,6 +151,27 @@ function createWindow(): void {
   });
   mainWindow.webContents.setWindowOpenHandler(() => ({ action: 'deny' }));
 
+  // Fires for reloads too: whatever overlay the old document had open is gone
+  mainWindow.webContents.on('did-navigate', () => controller?.handleShellReloaded());
+
+  // Without this a crashed UI leaves a dead window that cannot even be closed (frameless)
+  let shellCrashes: number[] = [];
+  mainWindow.webContents.on('render-process-gone', (_event, details) => {
+    if (details.reason === 'clean-exit' || !mainWindow || mainWindow.isDestroyed()) return;
+    console.error(`Shell renderer gone: ${details.reason}`);
+    const now = Date.now();
+    shellCrashes = [...shellCrashes.filter((t) => now - t < SHELL_RELOAD_WINDOW_MS), now];
+    if (shellCrashes.length <= MAX_SHELL_RELOADS) {
+      mainWindow.webContents.reload();
+      return;
+    }
+    dialog.showErrorBox(
+      'Orbit arayüzü çalışmıyor',
+      'Arayüz art arda çöktü. Düzeniniz kaydedildi; Orbit kapatılacak, lütfen yeniden açın.'
+    );
+    mainWindow.close();
+  });
+
   // Keep UI zoom locked at 100% so WebContentsView bounds never drift
   mainWindow.webContents.on('did-finish-load', () => {
     mainWindow?.webContents.setZoomFactor(1.0);
@@ -153,6 +183,14 @@ function createWindow(): void {
       if (mainWindow && !mainWindow.isDestroyed()) {
         mainWindow.webContents.send(IPC.STATE_CHANGED, state);
       }
+    },
+    onBookmarksChanged: (bookmarks) => {
+      if (mainWindow && !mainWindow.isDestroyed()) {
+        mainWindow.webContents.send(IPC.BOOKMARKS_CHANGED, bookmarks);
+      }
+    },
+    onFocusShell: () => {
+      if (mainWindow && !mainWindow.isDestroyed()) mainWindow.webContents.focus();
     },
     onShortcut: (action) => {
       if (mainWindow && !mainWindow.isDestroyed()) {
@@ -227,15 +265,19 @@ function createWindow(): void {
   void mainWindow.loadFile(rendererPath);
 }
 
+const SAFETY_SNAPSHOT_ERROR =
+  'Mevcut düzenin güvenlik yedeği alınamadı, bu yüzden işlem yapılmadı. Disk alanını kontrol edin.';
+
 function registerIpc(): void {
   handleSecure(IPC.GET_STATE, () => controller?.getState());
+  handleSecure(IPC.GET_BOOKMARKS, () => controller?.getBookmarks() ?? []);
 
   handleSecure(IPC.SET_VIEWPORT_BOUNDS, (bounds: ViewportBounds) => {
     controller?.setViewportBounds(bounds);
   });
 
-  handleSecure(IPC.SET_OVERLAY_OPEN, (open: boolean) => {
-    controller?.setOverlayOpen(Boolean(open));
+  handleSecure(IPC.SET_OVERLAY_OPEN, (open: boolean, keepShellFocus?: boolean) => {
+    controller?.setOverlayOpen(Boolean(open), Boolean(keepShellFocus));
   });
 
   handleSecure(IPC.WINDOW_ACTION, (action: 'minimize' | 'maximize' | 'close') => {
@@ -255,7 +297,7 @@ function registerIpc(): void {
   );
   handleSecure(IPC.CREATE_EPHEMERAL_WORKSPACE, () => controller?.createEphemeralWorkspace());
   handleSecure(IPC.UPDATE_WORKSPACE, (input: UpdateWorkspaceInput) =>
-    controller?.updateWorkspace(input)
+    controller?.updateWorkspaceWithPrompt(input) ?? null
   );
   handleSecure(IPC.DELETE_WORKSPACE, (workspaceId: string) =>
     controller?.confirmAndDeleteWorkspace(workspaceId) ?? false
@@ -278,7 +320,7 @@ function registerIpc(): void {
 
   // Theme Templates
   handleSecure(IPC.SAVE_THEME_TEMPLATE, (name: string, appearance: WorkspaceAppearance) =>
-    controller?.saveThemeTemplate(name, appearance) ?? []
+    controller?.saveThemeTemplate(name, appearance) ?? { ok: false }
   );
   handleSecure(IPC.DELETE_THEME_TEMPLATE, (templateId: string) =>
     controller?.deleteThemeTemplate(templateId) ?? []
@@ -294,7 +336,10 @@ function registerIpc(): void {
   handleSecure(IPC.CLOSE_TAB, (tabId: string) => {
     controller?.closeTab(tabId);
   });
-  handleSecure(IPC.REOPEN_CLOSED_TAB, () => controller?.reopenClosedTab() ?? null);
+  handleSecure(
+    IPC.REOPEN_CLOSED_TAB,
+    (closedTabId?: string) => controller?.reopenClosedTab(closedTabId) ?? null
+  );
   handleSecure(IPC.TOGGLE_PIN_TAB, (tabId: string) => {
     controller?.togglePinTab(tabId);
   });
@@ -361,9 +406,10 @@ function registerIpc(): void {
     controller?.getHistory(query, workspaceId) ?? []
   );
   handleSecure(IPC.GET_CLOSED_TABS, () => controller?.getClosedTabs() ?? []);
-  handleSecure(IPC.CLEAR_WORKSPACE_HISTORY, (workspaceId?: string) => {
-    controller?.clearWorkspaceHistory(workspaceId);
-  });
+  handleSecure(
+    IPC.CLEAR_WORKSPACE_HISTORY,
+    (workspaceId?: string) => controller?.confirmAndClearWorkspaceHistory(workspaceId) ?? false
+  );
 
   // Bookmarks & Import
   handleSecure(
@@ -416,9 +462,17 @@ function registerIpc(): void {
           filePath = detected.filePath;
         }
 
+        if (fs.statSync(filePath).size > MAX_BOOKMARK_FILE_BYTES) {
+          return {
+            ok: false,
+            added: 0,
+            skipped: 0,
+            error: 'Yer imi dosyası çok büyük (en fazla 32 MB).',
+          };
+        }
         const content = fs.readFileSync(filePath, 'utf-8');
-        const parsed = parseBookmarksContent(content);
-        if (parsed.length === 0) {
+        const { items, duplicates } = parseBookmarksContentWithStats(content);
+        if (items.length === 0) {
           return {
             ok: false,
             added: 0,
@@ -426,8 +480,8 @@ function registerIpc(): void {
             error: 'Dosyada geçerli yer imi bulunamadı.',
           };
         }
-        const { added, skipped, limitReached } = controller.importBookmarksFromList(parsed, null);
-        return { ok: true, added, skipped, limitReached };
+        const { added, skipped, limitReached } = controller.importBookmarksFromList(items, null);
+        return { ok: true, added, skipped: skipped + duplicates, limitReached };
       } catch (err) {
         return {
           ok: false,
@@ -472,14 +526,16 @@ function registerIpc(): void {
   handleSecure(IPC.SET_ZOOM, (action: 'in' | 'out' | 'reset', tabId?: string) =>
     controller?.setZoom(action, tabId) ?? 1.0
   );
-  handleSecure(IPC.FIND_IN_PAGE, (text: string, forward?: boolean, findNext?: boolean) => {
-    controller?.findInPage(text, forward ?? true, findNext ?? false);
+  handleSecure(IPC.FIND_IN_PAGE, (text: string, forward?: boolean, newSession?: boolean) => {
+    controller?.findInPage(text, forward ?? true, newSession ?? false);
   });
-  handleSecure(IPC.STOP_FIND_IN_PAGE, () => {
-    controller?.stopFindInPage();
+  handleSecure(IPC.STOP_FIND_IN_PAGE, (tabId?: string) => {
+    controller?.stopFindInPage(tabId);
   });
-  handleSecure(IPC.GET_SUGGESTIONS, (query: string, workspaceId?: string) =>
-    controller?.getSuggestions(query, workspaceId) ?? []
+  handleSecure(
+    IPC.GET_SUGGESTIONS,
+    (query: string, workspaceId?: string, includeRemote?: boolean) =>
+      controller?.getSuggestions(query, workspaceId, includeRemote ?? true) ?? []
   );
   handleSecure(IPC.CAPTURE_ACTIVE_PAGE, () => controller?.captureActivePage() ?? null);
 
@@ -505,7 +561,7 @@ function registerIpc(): void {
     return storage.createSnapshot(controller.toPersistedState(), reason || 'manual');
   });
   handleSecure(IPC.RESTORE_SNAPSHOT, async (filename: string) => {
-    if (!storage || !controller || !mainWindow) return false;
+    if (!storage || !controller || !mainWindow) return { ok: false, error: 'Hazır değil' };
     const confirm = await dialog.showMessageBox(mainWindow, {
       type: 'question',
       title: 'Snapshot Geri Yükle',
@@ -516,13 +572,15 @@ function registerIpc(): void {
       cancelId: 1,
       noLink: true,
     });
-    if (confirm.response !== 0) return false;
+    if (confirm.response !== 0) return { ok: false };
 
     const restored = storage.readSnapshot(filename);
-    if (!restored) return false;
-    storage.createSnapshot(controller.toPersistedState(), 'before-restore');
+    if (!restored) return { ok: false, error: 'Bu yedek okunamadı veya bozuk.' };
+    if (!storage.createSnapshot(controller.toPersistedState(), 'before-restore')) {
+      return { ok: false, error: SAFETY_SNAPSHOT_ERROR };
+    }
     controller.replaceState(restored);
-    return true;
+    return { ok: true };
   });
 
   handleSecure(IPC.EXPORT_BACKUP, async () => {
@@ -535,8 +593,13 @@ function registerIpc(): void {
       filters: [{ name: 'Orbit Backup JSON', extensions: ['json'] }],
     });
     if (res.canceled || !res.filePath) return { ok: false };
-    storage.exportToFile(controller.toPersistedState(), res.filePath);
-    return { ok: true, filePath: res.filePath };
+    try {
+      storage.exportToFile(controller.toPersistedState(), res.filePath);
+      return { ok: true, filePath: res.filePath };
+    } catch (err) {
+      console.error('Backup export failed:', err);
+      return { ok: false, error: 'Yedek dosyası yazılamadı. Klasör iznini ve disk alanını kontrol edin.' };
+    }
   });
 
   handleSecure(IPC.IMPORT_BACKUP, async () => {
@@ -564,7 +627,9 @@ function registerIpc(): void {
     });
     if (confirm.response !== 0) return { ok: false };
 
-    storage.createSnapshot(controller.toPersistedState(), 'before-import');
+    if (!storage.createSnapshot(controller.toPersistedState(), 'before-import')) {
+      return { ok: false, error: SAFETY_SNAPSHOT_ERROR };
+    }
     controller.replaceState(imported);
     return { ok: true };
   });
@@ -574,6 +639,8 @@ function registerIpc(): void {
       await shell.openPath(storage.dataDir);
     }
   });
+  handleSecure(IPC.RETRY_SAVE, () => controller?.retrySave() ?? false);
+  handleSecure(IPC.DISMISS_STARTUP_NOTICE, () => controller?.dismissStartupNotice());
 }
 
 if (gotLock) {

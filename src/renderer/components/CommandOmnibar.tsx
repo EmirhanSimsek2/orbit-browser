@@ -1,15 +1,10 @@
-import React, { useEffect, useMemo, useRef, useState } from 'react';
-import {
-  Bookmark,
-  Clock,
-  CornerDownLeft,
-  Globe,
-  Layers,
-  Search,
-  Terminal,
-} from 'lucide-react';
+import React, { useId, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import { CornerDownLeft, Search, Terminal } from 'lucide-react';
 import type { SearchEngineId, SuggestionItem, Workspace } from '../../shared/types';
+import { completionText, moveSelection } from '../suggestionNav';
 import { useSuggestions } from '../useSuggestions';
+import { Dialog } from './Dialog';
+import { optionId, SuggestionList, useScrollToOption } from './SuggestionList';
 
 export interface PaletteCommand {
   id: string;
@@ -50,13 +45,15 @@ export const CommandOmnibar: React.FC<CommandOmnibarProps> = ({
   onActivateTab,
 }) => {
   const [value, setValue] = useState(initialValue);
-  const [selectedIdx, setSelectedIdx] = useState(-1);
+  // Tracked by id so the user's pick survives when remote suggestions reorder the list
+  const [selectedId, setSelectedId] = useState<string | null>(null);
+  const listId = useId();
   const inputRef = useRef<HTMLInputElement | null>(null);
 
   const isCommandMode = value.trimStart().startsWith('>');
   const commandQuery = isCommandMode ? value.trimStart().slice(1).trim().toLocaleLowerCase('tr') : '';
 
-  const suggestions = useSuggestions(value, workspace.id, !isCommandMode);
+  const { items: suggestions, fresh } = useSuggestions(value, workspace.id, !isCommandMode);
 
   const filteredCommands = useMemo(() => {
     if (!isCommandMode) return [];
@@ -67,9 +64,26 @@ export const CommandOmnibar: React.FC<CommandOmnibarProps> = ({
     });
   }, [isCommandMode, commandQuery, commands]);
 
-  const listCount = isCommandMode ? filteredCommands.length : suggestions.length;
+  // A command always has a selection (the first match); suggestions have none until the user picks one,
+  // so Enter acts on exactly what was typed.
+  const selectedCommandIdx = Math.max(0, filteredCommands.findIndex((c) => c.id === selectedId));
+  const selectedIdx = isCommandMode
+    ? filteredCommands.length > 0
+      ? selectedCommandIdx
+      : -1
+    : fresh
+      ? suggestions.findIndex((s) => s.id === selectedId)
+      : -1;
+  const optionCount = isCommandMode ? filteredCommands.length : suggestions.length;
+  useScrollToOption(listId, isCommandMode ? selectedIdx : -1);
 
-  useEffect(() => {
+  const changeValue = (next: string) => {
+    setValue(next);
+    setSelectedId(null);
+  };
+
+  // Before the first key can arrive: a late select() would swallow what was already typed
+  useLayoutEffect(() => {
     inputRef.current?.focus();
     if (initialValue.startsWith('>')) {
       const len = initialValue.length;
@@ -78,14 +92,6 @@ export const CommandOmnibar: React.FC<CommandOmnibarProps> = ({
       inputRef.current?.select();
     }
   }, [initialValue]);
-
-  useEffect(() => {
-    if (isCommandMode) {
-      setSelectedIdx(filteredCommands.length > 0 ? 0 : -1);
-    } else {
-      setSelectedIdx(suggestions.length > 0 && value.trim().length > 0 ? 0 : -1);
-    }
-  }, [isCommandMode, filteredCommands.length, suggestions, value]);
 
   const submitTarget = (input: string) => {
     if (mode === 'new-tab') {
@@ -96,6 +102,7 @@ export const CommandOmnibar: React.FC<CommandOmnibarProps> = ({
   };
 
   const executeSuggestion = (item: SuggestionItem) => {
+    if (!fresh) return; // the row still belongs to the previous query
     if (item.kind === 'tab' && item.tabId) {
       onActivateTab(item.tabId);
     } else if (item.url) {
@@ -130,137 +137,107 @@ export const CommandOmnibar: React.FC<CommandOmnibarProps> = ({
   };
 
   const handleKeyDown = (e: React.KeyboardEvent<HTMLInputElement>) => {
-    if (e.key === 'Escape') {
+    if (e.nativeEvent.isComposing) return;
+    if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
       e.preventDefault();
-      onClose();
+      const dir = e.key === 'ArrowDown' ? 1 : -1;
+      if (isCommandMode) {
+        const ids = filteredCommands.map((c) => c.id);
+        setSelectedId(moveSelection(ids, ids[selectedIdx] ?? null, dir, false));
+      } else if (fresh) {
+        setSelectedId(moveSelection(suggestions.map((s) => s.id), selectedId, dir, true));
+      }
       return;
     }
-    if (e.key === 'ArrowDown') {
-      e.preventDefault();
-      if (listCount > 0) setSelectedIdx((i) => (i + 1) % listCount);
-      return;
+    if (e.key === 'Tab' && !e.shiftKey) {
+      e.preventDefault(); // the field is the only stop in this dialog
+      const text = !isCommandMode && fresh && value.trim() ? completionText(suggestions, selectedId) : null;
+      if (text) changeValue(text);
     }
-    if (e.key === 'ArrowUp') {
-      e.preventDefault();
-      if (listCount > 0) setSelectedIdx((i) => (i <= 0 ? listCount - 1 : i - 1));
-      return;
-    }
-    if (e.key === 'Tab' && !isCommandMode && selectedIdx >= 0 && suggestions[selectedIdx]) {
-      e.preventDefault();
-      const s = suggestions[selectedIdx];
-      setValue(s.url || s.query || s.title);
-    }
-  };
-
-  const renderIcon = (item: SuggestionItem) => {
-    if (item.favicon) return <img className="suggest-favicon" src={item.favicon} alt="" />;
-    if (item.kind === 'tab') return <Layers size={14} />;
-    if (item.kind === 'bookmark') return <Bookmark size={14} />;
-    if (item.kind === 'history') return <Clock size={14} />;
-    if (item.kind === 'shortcut') return <Bookmark size={14} />;
-    if (item.kind === 'url') return <Globe size={14} />;
-    return <Search size={14} />;
-  };
-
-  const badgeText = (item: SuggestionItem): string | null => {
-    if (item.kind === 'tab') return 'Sekmeye geç';
-    if (item.kind === 'bookmark') return 'Yer İmi';
-    if (item.kind === 'history') return 'Geçmiş';
-    if (item.kind === 'shortcut') return 'Kısayol';
-    if (item.kind === 'url') return 'Git';
-    return null;
   };
 
   return (
-    <div className="omnibar-overlay" onMouseDown={onClose}>
-      <div className="omnibar-dim" />
-
-      <div className="omnibar-box" onMouseDown={(e) => e.stopPropagation()}>
-        <form className="omnibar-input-row" onSubmit={handleSubmit}>
-          {isCommandMode ? (
-            <Terminal size={16} className="omnibar-search-ico" style={{ color: 'var(--accent)' }} />
-          ) : (
-            <Search size={16} className="omnibar-search-ico" />
-          )}
-          <input
-            ref={inputRef}
-            className="omnibar-field"
-            value={value}
-            placeholder={
-              isCommandMode
-                ? 'Komut ara (ör. split, uyut, tema, gizle)...'
-                : mode === 'new-tab'
-                  ? `${ENGINE_NAMES[searchEngine]} ile ara veya adres gir (Yeni sekme)...`
-                  : `${workspace.name} alanında ara, adres yaz veya komut için ">" yaz...`
-            }
-            onChange={(e) => setValue(e.target.value)}
-            onKeyDown={handleKeyDown}
-          />
-          <span className="omnibar-enter-hint">
-            <CornerDownLeft size={12} />
-          </span>
-        </form>
-
+    <Dialog
+      label="Adres, arama ve komut çubuğu"
+      backdropClassName="omnibar-overlay"
+      cardClassName="omnibar-box"
+      onClose={onClose}
+    >
+      <form className="omnibar-input-row" onSubmit={handleSubmit}>
         {isCommandMode ? (
-          <div className="suggest-list" role="listbox">
-            {filteredCommands.length === 0 ? (
-              <div className="suggest-empty">Eşleşen komut bulunamadı.</div>
-            ) : (
-              filteredCommands.map((cmd, idx) => (
-                <button
-                  key={cmd.id}
-                  type="button"
-                  role="option"
-                  aria-selected={idx === selectedIdx}
-                  className={`suggest-row ${idx === selectedIdx ? 'active' : ''}`}
-                  onMouseEnter={() => setSelectedIdx(idx)}
-                  onMouseDown={(e) => {
-                    e.preventDefault();
-                    executeCommand(cmd);
-                  }}
-                >
-                  <span className="suggest-ico">
-                    <Terminal size={13} />
-                  </span>
-                  <span className="suggest-text">
-                    <span className="suggest-title">{cmd.label}</span>
-                  </span>
-                  {cmd.hint && <span className="suggest-badge">{cmd.hint}</span>}
-                </button>
-              ))
-            )}
-          </div>
+          <Terminal size={16} className="omnibar-search-ico" style={{ color: 'var(--accent)' }} />
         ) : (
-          suggestions.length > 0 && (
-            <div className="suggest-list" role="listbox">
-              {suggestions.map((item, idx) => {
-                const badge = badgeText(item);
-                return (
-                  <button
-                    key={item.id}
-                    type="button"
-                    role="option"
-                    aria-selected={idx === selectedIdx}
-                    className={`suggest-row ${idx === selectedIdx ? 'active' : ''}`}
-                    onMouseEnter={() => setSelectedIdx(idx)}
-                    onMouseDown={(e) => {
-                      e.preventDefault();
-                      executeSuggestion(item);
-                    }}
-                  >
-                    <span className="suggest-ico">{renderIcon(item)}</span>
-                    <span className="suggest-text">
-                      <span className="suggest-title">{item.title}</span>
-                      {item.subtitle && <span className="suggest-sub">— {item.subtitle}</span>}
-                    </span>
-                    {badge && <span className="suggest-badge">{badge}</span>}
-                  </button>
-                );
-              })}
-            </div>
-          )
+          <Search size={16} className="omnibar-search-ico" />
         )}
-      </div>
-    </div>
+        <input
+          ref={inputRef}
+          className="omnibar-field"
+          data-autofocus
+          role="combobox"
+          aria-label={isCommandMode ? 'Komut ara' : 'Ara veya adres yaz'}
+          aria-autocomplete="list"
+          aria-expanded={optionCount > 0}
+          aria-controls={listId}
+          aria-activedescendant={selectedIdx >= 0 ? optionId(listId, selectedIdx) : undefined}
+          autoComplete="off"
+          spellCheck={false}
+          value={value}
+          placeholder={
+            isCommandMode
+              ? 'Komut ara (ör. split, uyut, tema, gizle)...'
+              : mode === 'new-tab'
+                ? `${ENGINE_NAMES[searchEngine]} ile ara veya adres gir (Yeni sekme)...`
+                : `${workspace.name} alanında ara, adres yaz veya komut için ">" yaz...`
+          }
+          onChange={(e) => changeValue(e.target.value)}
+          onKeyDown={handleKeyDown}
+        />
+        <span className="omnibar-enter-hint">
+          <CornerDownLeft size={12} />
+        </span>
+      </form>
+
+      {isCommandMode ? (
+        <div className="suggest-list" role="listbox" id={listId} aria-label="Komutlar">
+          {filteredCommands.length === 0 ? (
+            <div className="suggest-empty">Eşleşen komut bulunamadı.</div>
+          ) : (
+            filteredCommands.map((cmd, idx) => (
+              <button
+                key={cmd.id}
+                id={optionId(listId, idx)}
+                type="button"
+                role="option"
+                tabIndex={-1}
+                aria-selected={idx === selectedIdx}
+                className={`suggest-row ${idx === selectedIdx ? 'active' : ''}`}
+                onMouseDown={(e) => {
+                  e.preventDefault();
+                  if (e.button === 0) executeCommand(cmd);
+                }}
+              >
+                <span className="suggest-ico">
+                  <Terminal size={13} />
+                </span>
+                <span className="suggest-text">
+                  <span className="suggest-title">{cmd.label}</span>
+                </span>
+                {cmd.hint && <span className="suggest-badge">{cmd.hint}</span>}
+              </button>
+            ))
+          )}
+        </div>
+      ) : (
+        suggestions.length > 0 && (
+          <SuggestionList
+            id={listId}
+            className="suggest-list"
+            items={suggestions}
+            selectedIdx={selectedIdx}
+            onPick={executeSuggestion}
+          />
+        )
+      )}
+    </Dialog>
   );
 };

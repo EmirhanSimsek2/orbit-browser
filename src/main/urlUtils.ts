@@ -63,12 +63,39 @@ export function isAllowedExternalScheme(raw: string): boolean {
   }
 }
 
-/** Validate stored/imported tab URLs (allow empty newtab, http, https only — blocks file:// or javascript: injection). */
-export function sanitizeStoredTabUrl(raw: unknown): string {
+/**
+ * Validate stored/imported tab URLs (allow empty newtab, http, https only — blocks file:// or javascript: injection).
+ * `allowFile` is only for the user's own state files, where a file: tab was typed by the user.
+ */
+export function sanitizeStoredTabUrl(raw: unknown, opts: { allowFile?: boolean } = {}): string {
   if (typeof raw !== 'string') return '';
   const trimmed = raw.trim();
   if (!trimmed || trimmed === 'orbit://newtab') return '';
+  if (opts.allowFile && /^file:/i.test(trimmed)) {
+    try {
+      return new URL(trimmed).toString();
+    } catch {
+      return '';
+    }
+  }
   return sanitizePageUrl(trimmed) ?? '';
+}
+
+/** Identity key of a bookmark URL: scheme and host ignore case, path and query do not. */
+export function bookmarkUrlKey(url: string): string {
+  let key = url.trim();
+  try {
+    key = new URL(key).toString();
+  } catch {
+    // not absolute: compare the text as it is
+  }
+  // A trailing slash inside a query or fragment is part of its value
+  return /[?#]/.test(key) ? key : key.replace(/\/+$/, '');
+}
+
+/** Case-insensitive search form that also treats the Turkish I, İ, ı and i as one letter. */
+export function foldForSearch(s: string): string {
+  return s.normalize('NFC').replace(/[Iİı]/g, 'i').toLowerCase();
 }
 
 /** Extract clean lowercase hostname from a URL if valid. */
@@ -99,9 +126,24 @@ function isValidIpv4(host: string): boolean {
   return parts.every((seg) => /^(0|[1-9]\d{0,2})$/.test(seg) && Number(seg) <= 255);
 }
 
+// `scheme:text@host` with one of these is an address of that scheme, not `user:pass@host`
+const NON_USERNAME_SCHEMES = new Set([
+  ...ALLOWED_EXTERNAL_SCHEMES,
+  'http:', 'https:', 'file:', 'ftp:', 'ftps:', 'sftp:', 'ssh:', 'javascript:', 'vbscript:', 'data:',
+  'sip:', 'sips:', 'xmpp:', 'acct:', 'skype:',
+]);
+
+function toUrlOrNull(url: string): string | null {
+  try {
+    return new URL(url).toString();
+  } catch {
+    return null;
+  }
+}
+
 /**
  * Resolve bare user input (without explicit scheme) into a direct http/https URL if it
- * genuinely looks like localhost, valid 4-octet IPv4, host:port, or a domain name.
+ * genuinely looks like localhost, an IP address, host:port, user:pass@host, or a domain name.
  * Returns null for numbers like `3.14`, invalid IPs like `999.1.1.1`, times like `12:30`,
  * and bare common filenames like `node.js` or `index.html`.
  */
@@ -109,10 +151,18 @@ export function resolveDirectNavigationUrl(raw: string): string | null {
   const input = raw.trim();
   if (!input || /\s/.test(input)) return null;
 
-  const match = /^([^/?#:]+)(?::(\d+))?([/?#].*)?$/.exec(input);
+  const withCredentials = /^([^/?#:@]+:)([^/?#]*)@([^/?#@]+(?:[/?#].*)?)$/.exec(input);
+  if (withCredentials) {
+    const [, user, password, target] = withCredentials;
+    if (NON_USERNAME_SCHEMES.has(user.toLowerCase())) return null;
+    const resolved = resolveDirectNavigationUrl(target);
+    return resolved && toUrlOrNull(resolved.replace('://', () => `://${user}${password}@`));
+  }
+
+  const match = /^(\[[0-9a-f:.]+\]|[^/?#:]+)(?::(\d+))?([/?#].*)?$/i.exec(input);
   if (!match) return null;
 
-  const host = match[1];
+  const host = match[1].replace(/\.$/, ''); // "example.com." is the fully qualified form
   const portStr = match[2];
   const rest = match[3] || '';
 
@@ -121,12 +171,8 @@ export function resolveDirectNavigationUrl(raw: string): string | null {
     if (!Number.isInteger(port) || port < 1 || port > 65535) return null;
   }
 
-  if (host.toLowerCase() === 'localhost' || isValidIpv4(host)) {
-    try {
-      return new URL(`http://${input}`).toString();
-    } catch {
-      return null;
-    }
+  if (host.toLowerCase() === 'localhost' || host.startsWith('[') || isValidIpv4(host)) {
+    return toUrlOrNull(`http://${input}`);
   }
 
   // Reject pure numeric/dotted inputs that are NOT valid 4-octet IPv4 (e.g. 3.14, 1.2.3, 999.1.1.1)
@@ -140,17 +186,14 @@ export function resolveDirectNavigationUrl(raw: string): string | null {
       portStr !== undefined &&
       /^(?=[\p{L}\p{N}-]*\p{L})[\p{L}\p{N}](?:[\p{L}\p{N}-]*[\p{L}\p{N}])?$/u.test(host)
     ) {
-      try {
-        return new URL(`http://${input}`).toString();
-      } catch {
-        return null;
-      }
+      return toUrlOrNull(`http://${input}`);
     }
     return null;
   }
 
   const labels = host.split('.');
-  const labelRe = /^[\p{L}\p{N}](?:[\p{L}\p{N}-]*[\p{L}\p{N}])?$/u;
+  // Underscores are legal in DNS names (e.g. my_app.example.com); the TLD check below excludes them
+  const labelRe = /^[\p{L}\p{N}_](?:[\p{L}\p{N}_-]*[\p{L}\p{N}_])?$/u;
   if (!labels.every((l) => labelRe.test(l))) {
     return null;
   }
@@ -166,17 +209,15 @@ export function resolveDirectNavigationUrl(raw: string): string | null {
     return null;
   }
 
-  try {
-    return new URL(`https://${input}`).toString();
-  } catch {
-    return null;
-  }
+  // Local names have no public certificate and port 80 is plain HTTP by definition
+  const isPlainHttp = tld === 'localhost' || tld === 'local' || Number(portStr) === 80;
+  return toUrlOrNull(`${isPlainHttp ? 'http' : 'https'}://${input}`);
 }
 
 /**
  * Normalize user-typed address bar input:
  * - Supports explicit http/https/file (user-typed only) and external mailto:/tel:
- * - Supports localhost, IPv4, host:port (e.g., devbox:3000)
+ * - Supports localhost, IPv4, [IPv6], host:port (e.g., devbox:3000), user:pass@host
  * - Supports internationalized domains including Turkish chars (e.g., çiçek.com.tr, example.com?q=1)
  * - Blocks dangerous javascript:/vbscript:/data: top-level execution
  * - Falls back to selected search engine
@@ -212,6 +253,11 @@ export function resolveUserNavigation(
   const directUrl = resolveDirectNavigationUrl(input);
   if (directUrl) {
     return { kind: 'web', url: directUrl };
+  }
+
+  // Never hand credentials or another protocol's address to the search engine
+  if (/^[a-z][a-z0-9+.-]*:\/\//i.test(input) || /^[^\s:@/]+:\S*@[^\s@]+$/.test(input)) {
+    return { kind: 'blocked', reason: 'Bu adres açılamıyor. Gizlilik için arama motoruna da gönderilmedi.' };
   }
 
   return { kind: 'web', url: buildSearchUrl(input, searchEngine) };

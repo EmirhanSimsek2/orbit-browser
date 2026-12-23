@@ -42,13 +42,15 @@ export function routeKeyboardInput(
   const code = input.code || '';
   const repeat = Boolean(input.isAutoRepeat);
 
-  // Page Zoom: works with or without Shift (essential on Turkish Q where '+'/'=' use Shift)
+  // Page Zoom: works with or without Shift (essential on Turkish Q where '+'/'=' use Shift).
+  // Match the typed character, never the physical Equal/Minus code: on Turkish Q the Equal key
+  // types '-' and the Minus key types '*'.
   if (ctrl && !input.alt) {
-    if (key === '+' || key === '=' || code === 'NumpadAdd' || (code === 'Equal' && !input.shift)) {
+    if (key === '+' || key === '=' || code === 'NumpadAdd') {
       handlers.zoom('in');
       return true;
     }
-    if (key === '-' || key === '_' || code === 'NumpadSubtract' || (code === 'Minus' && !input.shift)) {
+    if (key === '-' || key === '_' || code === 'NumpadSubtract') {
       handlers.zoom('out');
       return true;
     }

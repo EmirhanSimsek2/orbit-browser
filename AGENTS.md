@@ -20,7 +20,8 @@ process owns all state; the renderer is a pure view over IPC. Module map and ful
 
 ## Commands
 - Typecheck: `npm run typecheck` (covers `src/` and `tests/`)
-- Tests: `npm test` (bundles `tests/orbit.test.ts` into `dist/tests/`, then runs `node --test`).
+- Tests: `npm test` (bundles `tests/orbit.test.ts`, which imports the other test files, into `dist/tests/`, then
+  runs `node --test`).
   One test, after `npm test` has bundled it: `node --test --test-name-pattern="<name>" dist/tests/orbit.test.cjs`
 - Build: `npm run build` (main, preload, renderer → `dist/`)
 - Run the app: `npm start` (builds, then opens Electron on the user's **real** profile; only when the user asks)
@@ -33,7 +34,7 @@ process owns all state; the renderer is a pure view over IPC. Module map and ful
 - Never read, print or commit secrets (`.env*`, keys).
 - New packages: ask before installing, pin the exact version, avoid packages with install scripts (e.g. `postinstall`).
 - Never delete or weaken existing tests; new behaviour gets a test.
-  Storage, URL, shortcut, theme math, history and suggestion changes always need one in `tests/orbit.test.ts`.
+  Storage, URL, shortcut, theme math, history and suggestion changes always need one in `tests/`.
 - **User data:** `%APPDATA%\orbit-browser` is the user's real browser profile (tabs, history, cookies). Never read, change
   or delete it, and never kill a running Orbit/Electron process.
 - **Before changing an area**, read its section in `docs/ARCHITECTURE.md` (Invariants 1–6); those rules are binding.

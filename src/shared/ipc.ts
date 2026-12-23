@@ -2,6 +2,8 @@ export const IPC = {
   // State & events
   GET_STATE: 'orbit:get-state',
   STATE_CHANGED: 'orbit:state-changed',
+  GET_BOOKMARKS: 'orbit:get-bookmarks',
+  BOOKMARKS_CHANGED: 'orbit:bookmarks-changed',
   SHORTCUT_ACTION: 'orbit:shortcut-action',
   TOAST_EVENT: 'orbit:toast',
   FIND_RESULT: 'orbit:find-result',
@@ -103,4 +105,6 @@ export const IPC = {
   EXPORT_BACKUP: 'orbit:export-backup',
   IMPORT_BACKUP: 'orbit:import-backup',
   OPEN_BACKUP_FOLDER: 'orbit:open-backup-folder',
+  RETRY_SAVE: 'orbit:retry-save',
+  DISMISS_STARTUP_NOTICE: 'orbit:dismiss-startup-notice',
 } as const;

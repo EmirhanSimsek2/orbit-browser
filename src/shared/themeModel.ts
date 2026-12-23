@@ -541,6 +541,64 @@ export function deriveReadableText(
   return { ink, muted, paper: surface };
 }
 
+/** Mixes `base` toward `toward`, backing off until `ink` stays AA on the result (`base` itself is the floor). */
+function readableMix(base: string, toward: string, amount: number, ink: string): string {
+  for (let t = amount; t > 0.01; t *= 0.7) {
+    const mixed = mixHex(base, toward, t);
+    if (contrastRatio(mixed, ink) >= AA) return mixed;
+  }
+  return base;
+}
+
+export interface DerivedSurfaces {
+  ink: string;
+  muted: string;
+  bg: string;
+  sidebar: string;
+  paper: string;
+  field: string;
+  light: string;
+  track: string;
+}
+
+/**
+ * Builds the full surface set from the chosen background and/or card color. A missing one is derived from the
+ * other, because the palette's own surface may be on the opposite side of the light/dark split.
+ */
+export function deriveSurfaces(
+  bgChoice: string | null,
+  paperChoice: string | null,
+  accent: string | null = null
+): DerivedSurfaces | null {
+  const text = deriveReadableText(bgChoice, paperChoice);
+  if (!text) return null;
+  const { ink } = text;
+  const darkInk = relativeLuminance(ink) < 0.5;
+  const away = darkInk ? '#ffffff' : '#000000';
+
+  const bg = bgChoice ?? readableMix(text.paper!, '#000000', darkInk ? 0.05 : 0.3, ink);
+  const paper = text.paper ?? readableMix(bgChoice!, '#ffffff', darkInk ? 0.45 : 0.06, ink);
+  const surfaces = {
+    bg,
+    sidebar: readableMix(bg, ink, 0.08, ink),
+    paper,
+    field: mixHex(paper, away, 0.18),
+    light: accent ? readableMix(paper, accent, 0.16, ink) : readableMix(paper, ink, 0.1, ink),
+    track: readableMix(bg, ink, 0.13, ink),
+  };
+
+  const preferredMuted = darkInk ? TEXT_DARK.muted : TEXT_LIGHT.muted;
+  let muted = ink;
+  for (let step = 0; step < 10; step++) {
+    const candidate = mixHex(preferredMuted, ink, step / 10);
+    if (Object.values(surfaces).every((c) => contrastRatio(c, candidate) >= AA)) {
+      muted = candidate;
+      break;
+    }
+  }
+  return { ink, muted, ...surfaces };
+}
+
 export function hslToHex(h: number, s: number, l: number): string {
   const hn = ((h % 360) + 360) % 360;
   const sn = Math.max(0, Math.min(100, s)) / 100;
@@ -670,31 +728,21 @@ export function computeCustomThemeVars(config: CustomThemeConfig): Record<string
     vars['--ring'] = effectiveAccent;
   }
 
-  const bg = config.bg && isValidHex(config.bg) ? config.bg : null;
-  const rawPaper = config.paper && isValidHex(config.paper) ? config.paper : null;
-  const text = deriveReadableText(bg, rawPaper);
-
-  if (bg && text) {
-    const { ink, muted } = text;
-    vars['--bg'] = bg;
-    vars['--sidebar'] = `color-mix(in srgb, ${bg} 92%, ${ink})`;
-    vars['--ink'] = ink;
-    vars['--muted'] = muted;
-    vars['--line'] = `color-mix(in srgb, ${ink} 15%, ${bg})`;
-    vars['--progress-track'] = `color-mix(in srgb, ${ink} 13%, ${bg})`;
-  }
-
-  if (rawPaper && text?.paper) {
-    const { ink, muted, paper } = text;
-    const isLightPaper = relativeLuminance(paper) > 0.36;
-    vars['--paper'] = paper;
-    vars['--field-bg'] = `color-mix(in srgb, ${paper} 82%, ${isLightPaper ? '#ffffff' : '#000000'})`;
-    if (!bg) {
-      vars['--ink'] = ink;
-      vars['--muted'] = muted;
-      vars['--line'] = `color-mix(in srgb, ${ink} 15%, ${paper})`;
-      vars['--progress-track'] = `color-mix(in srgb, ${ink} 13%, ${paper})`;
-    }
+  const surfaces = deriveSurfaces(
+    isValidHex(config.bg) ? config.bg : null,
+    isValidHex(config.paper) ? config.paper : null,
+    isValidHex(effectiveAccent) ? effectiveAccent : null
+  );
+  if (surfaces) {
+    vars['--bg'] = surfaces.bg;
+    vars['--sidebar'] = surfaces.sidebar;
+    vars['--paper'] = surfaces.paper;
+    vars['--field-bg'] = surfaces.field;
+    vars['--light'] = surfaces.light;
+    vars['--ink'] = surfaces.ink;
+    vars['--muted'] = surfaces.muted;
+    vars['--line'] = mixHex(surfaces.bg, surfaces.ink, 0.15);
+    vars['--progress-track'] = surfaces.track;
   }
 
   return vars;

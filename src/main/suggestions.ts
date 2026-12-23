@@ -1,6 +1,6 @@
 import type { BookmarkItem, SearchEngineId, SuggestionItem, Tab, Workspace } from '../shared/types';
 import type { HistoryEntry } from './historyStore';
-import { resolveDirectNavigationUrl } from './urlUtils';
+import { bookmarkUrlKey, foldForSearch, resolveDirectNavigationUrl } from './urlUtils';
 
 const SUGGEST_TIMEOUT_MS = 1400;
 
@@ -17,11 +17,34 @@ export function shouldFetchRemoteSuggestions(
   return Boolean(searchSuggestionsEnabled) && !Boolean(isEphemeral);
 }
 
-function looksLikeExplicitUrl(raw: string): boolean {
+// These never start an ordinary search phrase, even when whitespace follows the colon
+const ADDRESS_SCHEME_RE = /^(https?|ftps?|sftp|file|mailto|tel|sms|javascript|vbscript):/i;
+// `word:value` without a space is treated as a scheme unless the word is a search operator
+const SEARCH_OPERATOR_RE =
+  /^(site|(all)?in(url|title|text|anchor)|inbody|filetype|ext|related|cache|define|before|after|source|author|lang|language|loc|location):/i;
+
+/**
+ * True when the text may be an address, a local path or contain credentials, so it must stay on
+ * this machine. Errs on the side of "private": the cost is only a missing suggestion list.
+ */
+function looksLikePrivateAddress(raw: string): boolean {
   const s = raw.trim();
-  if (!s || /\s/.test(s)) return false;
-  if (/^(https?|file|mailto|tel):/i.test(s)) return true;
-  return resolveDirectNavigationUrl(s) !== null;
+  if (/[a-z][a-z0-9+.-]*:\/\//i.test(s)) return true; // scheme:// anywhere, also with whitespace
+  if (ADDRESS_SCHEME_RE.test(s)) return true;
+  if (/^[^\s:]*\p{L}[^\s:]*:\S/u.test(s) && !SEARCH_OPERATOR_RE.test(s)) return true; // scheme:text or a half-typed user:pass
+  if (/[^\s:]:\S*@\S/.test(s)) return true; // user:pass@host
+  if (/\[[0-9a-f.]*:[0-9a-f.]*:[0-9a-f:.]*\]/i.test(s)) return true; // [IPv6]
+  if (/(^|[\s"'])([a-z]:[\\/]|\\\\[^\s\\])/i.test(s)) return true; // C:\dir, C:/dir, \\server\share
+
+  // A lone host is an address; inside a phrase ("github.com electron") only one with a path or query is
+  const words = s.split(/\s+/);
+  return words.some((word) => {
+    const url = resolveDirectNavigationUrl(word);
+    if (!url) return false;
+    if (words.length === 1) return true;
+    const { pathname, search, hash } = new URL(url);
+    return pathname !== '/' || Boolean(search || hash);
+  });
 }
 
 function buildSuggestEndpoint(query: string, engine: SearchEngineId): string | null {
@@ -42,30 +65,35 @@ function buildSuggestEndpoint(query: string, engine: SearchEngineId): string | n
 
 /**
  * Fetches live autocomplete search suggestions via main-process network stack (keeps renderer CSP strict).
- * Never sends direct URLs or private 1-char typing to search engines.
+ * Never sends addresses, credentials, local paths or private 1-char typing to search engines.
+ * Aborting `signal` cancels the request and resolves to an empty list.
  */
 export async function fetchRemoteSearchSuggestions(
   rawQuery: string,
   engine: SearchEngineId,
-  fetcher: SuggestFetcher
+  fetcher: SuggestFetcher,
+  signal?: AbortSignal
 ): Promise<string[]> {
   const query = rawQuery.trim();
-  if (query.length < 2 || query.length > 160 || looksLikeExplicitUrl(query)) {
+  if (query.length < 2 || query.length > 160 || looksLikePrivateAddress(query)) {
     return [];
   }
 
   const endpoint = buildSuggestEndpoint(query, engine);
-  if (!endpoint) {
+  if (!endpoint || signal?.aborted) {
     return [];
   }
 
   const controller = new AbortController();
-  const timeout = setTimeout(() => controller.abort(), SUGGEST_TIMEOUT_MS);
+  const abort = () => controller.abort();
+  const timeout = setTimeout(abort, SUGGEST_TIMEOUT_MS);
+  signal?.addEventListener('abort', abort, { once: true });
 
   try {
     const res = await fetcher(endpoint, controller.signal);
     if (!res.ok) return [];
     const data = await res.json();
+    if (controller.signal.aborted) return [];
     // Firefox/OpenSearch suggest format: [query, ["suggestion1", "suggestion2", ...]]
     if (Array.isArray(data) && Array.isArray(data[1])) {
       return data[1]
@@ -78,6 +106,7 @@ export async function fetchRemoteSearchSuggestions(
     return [];
   } finally {
     clearTimeout(timeout);
+    signal?.removeEventListener('abort', abort);
   }
 }
 
@@ -100,12 +129,10 @@ export function buildMergedSuggestions(params: {
     remoteQueries,
   } = params;
   const trimmed = query.trim();
-  const lower = trimmed.toLocaleLowerCase('tr');
+  const needle = foldForSearch(trimmed);
   const results: SuggestionItem[] = [];
   const seenUrls = new Set<string>();
   const seenQueries = new Set<string>();
-
-  const normUrlKey = (u: string) => u.replace(/\/+$/, '').toLocaleLowerCase('tr');
 
   // 1. Direct URL hint if user typed a domain/URL
   if (trimmed && !/^(file|mailto|tel):/i.test(trimmed)) {
@@ -120,17 +147,17 @@ export function buildMergedSuggestions(params: {
         subtitle: 'Adrese git',
         url: directUrl,
       });
-      seenUrls.add(normUrlKey(directUrl));
+      seenUrls.add(bookmarkUrlKey(directUrl));
     }
   }
 
   // 2. Open tabs in current workspace (skip current empty new tab)
-  if (lower) {
+  if (needle) {
     for (const tab of workspaceTabs) {
       if (!tab.url || tab.id === activeTabId) continue;
       if (
-        tab.title.toLocaleLowerCase('tr').includes(lower) ||
-        tab.url.toLocaleLowerCase('tr').includes(lower)
+        foldForSearch(tab.title).includes(needle) ||
+        foldForSearch(tab.url).includes(needle)
       ) {
         results.push({
           id: `tab:${tab.id}`,
@@ -141,7 +168,7 @@ export function buildMergedSuggestions(params: {
           tabId: tab.id,
           favicon: tab.favicon,
         });
-        seenUrls.add(normUrlKey(tab.url));
+        seenUrls.add(bookmarkUrlKey(tab.url));
         if (results.length >= 3) break;
       }
     }
@@ -149,12 +176,12 @@ export function buildMergedSuggestions(params: {
 
   // 3. Workspace shortcuts matching query (or shown as quick picks when input is empty)
   for (const sc of workspace.shortcuts) {
-    const key = normUrlKey(sc.url);
+    const key = bookmarkUrlKey(sc.url);
     if (seenUrls.has(key)) continue;
     const matches =
-      !lower ||
-      sc.title.toLocaleLowerCase('tr').includes(lower) ||
-      sc.url.toLocaleLowerCase('tr').includes(lower);
+      !needle ||
+      foldForSearch(sc.title).includes(needle) ||
+      foldForSearch(sc.url).includes(needle);
     if (matches) {
       results.push({
         id: `sc:${sc.id}`,
@@ -164,21 +191,21 @@ export function buildMergedSuggestions(params: {
         url: sc.url,
       });
       seenUrls.add(key);
-      if (!lower && results.length >= 4) break;
+      if (!needle && results.length >= 4) break;
     }
   }
 
   // 4. Bookmarks matching query (global or scoped to current workspace)
-  if (lower) {
+  if (needle) {
     for (const bm of bookmarks) {
       if (bm.workspaceId !== null && bm.workspaceId !== workspace.id) continue;
-      const key = normUrlKey(bm.url);
-      if (seenUrls.has(key)) continue;
       const matches =
-        bm.title.toLocaleLowerCase('tr').includes(lower) ||
-        bm.url.toLocaleLowerCase('tr').includes(lower) ||
-        (bm.folder ? bm.folder.toLocaleLowerCase('tr').includes(lower) : false);
+        foldForSearch(bm.title).includes(needle) ||
+        foldForSearch(bm.url).includes(needle) ||
+        (bm.folder ? foldForSearch(bm.folder).includes(needle) : false);
       if (matches) {
+        const key = bookmarkUrlKey(bm.url);
+        if (seenUrls.has(key)) continue;
         const cleanHost = bm.url.replace(/^https?:\/\//, '');
         results.push({
           id: `bm:${bm.id}`,
@@ -196,7 +223,7 @@ export function buildMergedSuggestions(params: {
 
   // 5. Browsing history (frecency-sorted for this workspace scope)
   for (const h of historyMatches) {
-    const key = normUrlKey(h.url);
+    const key = bookmarkUrlKey(h.url);
     if (seenUrls.has(key)) continue;
     results.push({
       id: `hist:${key}`,
@@ -211,8 +238,9 @@ export function buildMergedSuggestions(params: {
   }
 
   // 5. Live remote search suggestions
-  if (lower) {
-    seenQueries.add(lower);
+  // Compared with Turkish casing, not foldForSearch: "ılık" and "ilik" are different queries
+  if (trimmed) {
+    seenQueries.add(trimmed.toLocaleLowerCase('tr'));
   }
   for (const rq of remoteQueries) {
     const rk = rq.toLocaleLowerCase('tr');

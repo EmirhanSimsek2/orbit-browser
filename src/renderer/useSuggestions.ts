@@ -1,36 +1,59 @@
 import { useEffect, useRef, useState } from 'react';
 import type { SuggestionItem } from '../shared/types';
 
-export function useSuggestions(query: string, workspaceId: string, enabled: boolean) {
-  const [items, setItems] = useState<SuggestionItem[]>([]);
+const REMOTE_DEBOUNCE_MS = 90;
+
+interface SuggestionResult {
+  key: string;
+  items: SuggestionItem[];
+}
+
+const EMPTY: SuggestionResult = { key: '', items: [] };
+
+/**
+ * Local suggestions appear at once, then the remote list replaces them. Items of the previous query stay visible
+ * for the few milliseconds until the new ones arrive, but `fresh` is false and callers must not run them.
+ */
+export function useSuggestions(
+  query: string,
+  workspaceId: string,
+  enabled: boolean
+): { items: SuggestionItem[]; fresh: boolean } {
+  const [result, setResult] = useState<SuggestionResult>(EMPTY);
   const reqIdRef = useRef(0);
+  const key = `${workspaceId}\n${query}`;
 
   useEffect(() => {
+    const reqId = ++reqIdRef.current;
     if (!enabled) {
-      setItems([]);
+      setResult(EMPTY);
       return;
     }
 
-    const reqId = ++reqIdRef.current;
-    const delay = query.trim().length < 2 ? 0 : 90;
+    let remoteApplied = false;
+    void window.orbit
+      .getSuggestions(query, workspaceId, false)
+      .catch((): SuggestionItem[] => [])
+      .then((items) => {
+        if (reqId === reqIdRef.current && !remoteApplied) setResult({ key, items });
+      });
 
+    // Main never sends queries shorter than two characters to the search engine
+    if (query.trim().length < 2) return;
     const timer = window.setTimeout(() => {
-      void window.orbit
-        .getSuggestions(query, workspaceId)
-        .then((res) => {
-          if (reqId === reqIdRef.current) {
-            setItems(res);
-          }
+      window.orbit
+        .getSuggestions(query, workspaceId, true)
+        .then((items) => {
+          if (reqId !== reqIdRef.current) return;
+          remoteApplied = true;
+          setResult({ key, items });
         })
-        .catch(() => {
-          if (reqId === reqIdRef.current) {
-            setItems([]);
-          }
-        });
-    }, delay);
+        .catch(() => undefined); // the local list stays
+    }, REMOTE_DEBOUNCE_MS);
 
     return () => window.clearTimeout(timer);
-  }, [query, workspaceId, enabled]);
+  }, [query, workspaceId, enabled, key]);
 
-  return items;
+  const fresh = enabled && result.key === key;
+  return { items: enabled ? result.items : EMPTY.items, fresh };
 }
