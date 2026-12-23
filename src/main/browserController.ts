@@ -37,6 +37,7 @@ import { showTabContextMenuPopup, showWorkspaceContextMenuPopup } from './menuFa
 import {
   bookmarkUrlKey,
   extractHostname,
+  formatSiteForPrompt,
   resolveUserNavigation,
   sanitizePageUrl,
   sanitizeStoredTabUrl,
@@ -1812,7 +1813,7 @@ export class BrowserController {
     const grants = tab?.mediaGrants;
     if (!grants?.length) return false;
     const partition = this.getTabPartition(tabId);
-    const sites = Array.from(new Set(grants.map((g) => g.origin))).join(', ');
+    const sites = Array.from(new Set(grants.map((g) => formatSiteForPrompt(g.origin)))).join(', ');
     const label = getMediaPermissionLabel(
       grants.map((g) => (g.kind === 'camera' ? 'media:video' : 'media:audio'))
     );

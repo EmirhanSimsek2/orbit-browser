@@ -1,3 +1,5 @@
+import { formatSiteForPrompt } from './urlUtils';
+
 const KNOWN_AUTH_HOSTS = [
   'accounts.google.com',
   'login.microsoftonline.com',
@@ -131,9 +133,9 @@ export function formatAuthPopupWindowTitle(urlStr: string, pageTitle?: string): 
   try {
     const parsed = new URL(urlStr);
     if (parsed.protocol === 'https:') {
-      originLabel = `🔒 ${parsed.origin}`;
+      originLabel = `🔒 ${formatSiteForPrompt(parsed.origin)}`;
     } else if (parsed.protocol === 'http:') {
-      originLabel = `⚠ ${parsed.origin}`;
+      originLabel = `⚠ ${formatSiteForPrompt(parsed.origin)}`;
     }
   } catch {
     // keep fallback

@@ -67,6 +67,7 @@ State has **one owner**: the Electron main process. The React renderer is a pure
 - Pages get a clean Chrome User-Agent, except `accounts.google.com` / `accounts.youtube.com`, whose requests carry Electron's own one (`rewriteUserAgentHeader`): Google rejects sign-in from a browser that claims to be Chrome.
 - Permissions are **deny by default**. `openExternal` must use the `ALLOWED_EXTERNAL_SCHEMES` allowlist, always prompt with the exact target URL (`formatExternalUrlForPrompt` says how much of a very long one is hidden), and **never** be remembered.
 - A permission prompt for a frame also names the page around it. "Şimdi Değil" (default and Esc) is not remembered, but the same request is then refused silently for 60 s.
+- Windows cuts long names in native dialogs and titles at their end, where the real domain is. Show a page-controlled host or origin there only through `formatSiteForPrompt`.
 - The default session runs only the shell and refuses every permission check and request.
 - Page icons are fetched by main, so a page on a public host must not name one on a private host (`isPrivateHost`), redirects included. Use `createFaviconFetcher` (`net.request`), never `session.fetch`; cookies go only to the page's own origin. Known limit: a public DNS name that resolves to a private IP is not detected.
 - Filter lists are requested only while the ad blocker is on (`updateAdblockLists`).

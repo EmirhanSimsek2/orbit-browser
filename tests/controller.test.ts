@@ -9,8 +9,8 @@ import { BaseWindow, dialog, stub, type StubWebContents } from './electronStub';
 import { AdblockEngine } from '../src/main/adblockEngine';
 import { BrowserController } from '../src/main/browserController';
 import { createInitialState, StorageEngine } from '../src/main/storage';
-import { isRunnableFile, SlidingWindowLimiter } from '../src/main/tabPolicy';
-import { formatExternalUrlForPrompt, isPrivateHost } from '../src/main/urlUtils';
+import { formatAuthPopupWindowTitle, isRunnableFile, SlidingWindowLimiter } from '../src/main/tabPolicy';
+import { formatExternalUrlForPrompt, formatSiteForPrompt, isPrivateHost } from '../src/main/urlUtils';
 import { visibleAuthRequests } from '../src/renderer/components/AuthDialog';
 import type { AuthPromptRequest, BookmarkItem, Tab } from '../src/shared/types';
 
@@ -771,16 +771,53 @@ test('the external app prompt shows the whole address, or how much of it is hidd
   }
 });
 
+test('a long site name cannot hide the real domain in a native dialog', async () => {
+  assert.equal(formatSiteForPrompt('https://normal-site.example:8443'), 'https://normal-site.example:8443');
+  const fake = `accounts.google.com.${'a'.repeat(60)}.evil.example`;
+  assert.equal(formatSiteForPrompt(`https://${fake}`), `https://…${fake.slice(-23)}`);
+
+  const { c, open, cleanup } = setup();
+  try {
+    const { tab, wc } = open(`https://${fake}/`);
+    const [request] = stub.permissionRequests.values();
+    const ask = (details: { requestingUrl: string; isMainFrame: boolean }) =>
+      new Promise<boolean>((resolve) => request(wc, 'media', resolve, { ...details, mediaTypes: ['audio'] }));
+    await ask({ requestingUrl: 'https://widget.example/', isMainFrame: false }); // names the page around it
+    stub.dialogAnswers = [0];
+    await ask({ requestingUrl: `https://${fake}/`, isMainFrame: true });
+    await c.confirmAndRevokeMediaAccess(tab.id);
+    wc.emit('will-navigate', { preventDefault: () => undefined }, 'mailto:x@example.com');
+    const { item } = startDownload(stub.downloadListeners.keys().next().value!, 'setup.exe', fake);
+    item.finish();
+    await c.openDownload(c.getState().downloads[0].id);
+    await tick();
+
+    assert.deepEqual(stub.dialogs.map((d) => d.title), [
+      'Site İzni İsteği', 'Site İzni İsteği', 'Kamera / Mikrofon Erişimi',
+      'Harici Uygulama Açma İsteği', 'İndirilen Dosyayı Aç',
+    ]);
+    const texts = stub.dialogs.map((d) => `${d.message} ${d.detail}`);
+    texts.push(formatAuthPopupWindowTitle(`https://${fake}/`, 'Google'));
+    for (const text of texts) {
+      assert.match(text, /…a+\.evil\.example/);
+      assert.equal(text.includes('google.com'), false);
+    }
+  } finally {
+    cleanup();
+  }
+});
+
 /** Starts a download in this session. */
-function startDownload(partition: string, filename: string) {
+function startDownload(partition: string, filename: string, host = 'cdn.example') {
   const emitter = new EventEmitter();
   const item = Object.assign(emitter, {
     cancelled: 0,
     getFilename: () => filename,
-    getURL: () => `https://cdn.example/${filename}`,
+    getURL: () => `https://${host}/${filename}`,
     getSavePath: () => `C:\\indir\\${filename}`,
     getReceivedBytes: () => 1,
     getTotalBytes: () => 2,
+    finish: () => void emitter.emit('done', {}, 'completed'),
     cancel(): void {
       this.cancelled++;
       emitter.emit('done', {}, 'cancelled');

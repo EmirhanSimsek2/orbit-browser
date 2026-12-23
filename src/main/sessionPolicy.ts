@@ -20,7 +20,12 @@ import {
   resolveMediaPermissionKeys,
   rewriteUserAgentHeader,
 } from './tabPolicy';
-import { extractHostname, formatExternalUrlForPrompt, isAllowedExternalScheme } from './urlUtils';
+import {
+  extractHostname,
+  formatExternalUrlForPrompt,
+  formatSiteForPrompt,
+  isAllowedExternalScheme,
+} from './urlUtils';
 
 export { buildChromeUserAgent };
 export const CHROME_USER_AGENT = buildChromeUserAgent();
@@ -235,7 +240,7 @@ export class SessionPolicy {
       type: 'warning',
       title: 'İndirilen Dosyayı Aç',
       message: `"${path.basename(download.savePath)}" açılsın mı?`,
-      detail: `Kaynak: ${downloadSourceHost(download.url)}\n\nBu dosya türü program çalıştırabilir veya bilgisayarınızda değişiklik yapabilir. Yalnızca kaynağına güveniyorsanız açın.`,
+      detail: `Kaynak: ${formatSiteForPrompt(downloadSourceHost(download.url))}\n\nBu dosya türü program çalıştırabilir veya bilgisayarınızda değişiklik yapabilir. Yalnızca kaynağına güveniyorsanız açın.`,
       buttons: ['Aç', 'İptal'],
       defaultId: 1,
       cancelId: 1,
@@ -544,7 +549,7 @@ export class SessionPolicy {
       const res = await dialog.showMessageBox(this.window, {
         type: 'warning',
         title: 'Harici Uygulama Açma İsteği',
-        message: `${origin} harici bir uygulama açmak istiyor (${scheme})`,
+        message: `${formatSiteForPrompt(origin)} harici bir uygulama açmak istiyor (${scheme})`,
         detail: `Hedef adres:\n${formatExternalUrlForPrompt(externalUrl)}\n\nGüvenlik nedeniyle bu izin kalıcı olarak hatırlanmaz.`,
         buttons: ['Aç', 'İptal'],
         defaultId: 1,
@@ -600,8 +605,8 @@ export class SessionPolicy {
         type: 'question',
         title: 'Site İzni İsteği',
         message: embedderHost
-          ? `${origin} (${embedderHost} sayfasının içinde) şu izni istiyor: ${label}`
-          : `${origin} şu izni istiyor: ${label}`,
+          ? `${formatSiteForPrompt(origin)} (${formatSiteForPrompt(embedderHost)} sayfasının içinde) şu izni istiyor: ${label}`
+          : `${formatSiteForPrompt(origin)} şu izni istiyor: ${label}`,
         detail:
           '"İzin Ver" ve "Reddet" yalnızca aktif workspace konteyneri için hatırlanır. "Şimdi Değil" hatırlanmaz; site en erken bir dakika sonra yeniden sorabilir.',
         buttons: ['İzin Ver', 'Reddet', 'Şimdi Değil'],

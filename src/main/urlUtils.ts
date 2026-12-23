@@ -150,6 +150,17 @@ export function isPrivateHost(hostname: string): boolean {
 }
 
 /**
+ * A site (host or origin) for a native dialog or window title. Windows cuts the end of a long name,
+ * which is the part that says who owns the site, so a long one loses its start instead. 24 characters
+ * leave room for wide letters in the narrowest dialog.
+ */
+export function formatSiteForPrompt(site: string): string {
+  const scheme = /^https?:\/\//.exec(site)?.[0] ?? '';
+  const host = site.slice(scheme.length);
+  return host.length <= 24 ? site : `${scheme}…${host.slice(-23)}`;
+}
+
+/**
  * An external address for the confirm dialog: complete, or with the size of the hidden part.
  * Windows cuts a line without spaces at the dialog's width ("..."), so it is split into lines that
  * fit even when they hold only the widest letters.
