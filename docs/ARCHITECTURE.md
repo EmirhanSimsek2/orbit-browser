@@ -34,7 +34,7 @@ State has **one owner**: the Electron main process. The React renderer is a pure
 - `adblockEngine.ts` — `AdblockEngine` on `@ghostery/adblocker` filter lists, with a built-in fallback domain list.
 - `bookmarksImport.ts` — Parses Chromium JSON and Netscape HTML bookmarks, detects installed browsers' bookmark files, merges with a limit.
 - `faviconService.ts` — Favicon fetch, decode and validation (size limits, raster only), `FaviconCache`, persistent `FaviconStore`, `BookmarkHydrationCache`.
-- `tabPolicy.ts` — Pure policies: Chrome user agent, auto-sleep eligibility, trusted OAuth popups, workspace data clearing, media permission keys.
+- `tabPolicy.ts` — Pure policies: Chrome user agent, auto-sleep eligibility, trusted OAuth popups, workspace data clearing, runnable file types, media permission keys.
 - `menuFactory.ts` — Native Electron context menus (page editing + spellcheck suggestions + images/links, tab actions, workspace actions).
 
 ### `src/preload/`
@@ -67,17 +67,24 @@ State has **one owner**: the Electron main process. The React renderer is a pure
 - Pages get a clean Chrome User-Agent, except `accounts.google.com` / `accounts.youtube.com`, whose requests carry Electron's own one (`rewriteUserAgentHeader`): Google rejects sign-in from a browser that claims to be Chrome.
 - Permissions are **deny by default**. `openExternal` must use the `ALLOWED_EXTERNAL_SCHEMES` allowlist, always prompt with the exact target URL, and **never** be remembered.
 - `did-navigate-in-page` and similar events fire for **iframes** too: check `isMainFrame` before using their URL. The OAuth popup title must only show the committed main-frame URL.
-- Pages may open a limited number of tabs in a short time (`SlidingWindowLimiter`), and only an attached (visible) page may bring its new tab to the front.
+- Pages may open a limited number of tabs and sign-in popups in a short time (`SlidingWindowLimiter`), and only an attached (visible) page may bring its new tab to the front.
+- `user:pass@` in an address is used for that one load only. Everything that is kept or shown (`tab.url`, `tab.error.url`, history, closed tabs) goes through `stripUrlCredentials`; load the full address with `loadUrlInTab(tab, url)`. Saved bookmarks keep theirs.
+- An HTTP password prompt names the page and the server, and is shown only while its tab is visible (`visibleAuthRequests`). Always answer by `requestId`. `realm` is server-chosen text: keep it short and labelled.
+- Opening a downloaded file that Windows can run (`isRunnableFile`) always asks first, with "İptal" as the default.
+- Camera/microphone grants are recorded per page (`Tab.mediaGrants`). Electron does not report live capture, so the UI says "erişim verildi", never "kullanılıyor".
 
 ### 2. Storage & Durability
 - Never overwrite `.bak` with a corrupt `state.json`; quarantine bad files as `state.json.corrupt-<timestamp>`.
-- Keep ephemeral runtime fields (`loading`, `canGoBack`, `canGoForward`, `audible`, `loadError`, `crashed`) out of `PersistedTab` so transient UI events never trigger disk writes.
+- Keep ephemeral runtime fields (`loading`, `canGoBack`, `canGoForward`, `audible`, `loadError`, `crashed`, `mediaGrants`) out of `PersistedTab` so transient UI events never trigger disk writes.
 - Keep `manual` snapshots and critical safety snapshots (`before-delete-workspace`, `before-restore`, `before-import`) in **separate** retention quotas.
 - Always wrap snapshot writes in atomic write + error handling so a disk error can never block startup or lose in-memory state.
 - `createSnapshot()` returns `null` on failure. Destructive actions (workspace delete, restore, import) must **stop** when their safety snapshot is `null`.
 - A locked `state.json` (`EBUSY`/`EPERM`/`EACCES`) is not corruption: never quarantine or overwrite it. A failed save stays pending and is retried; `lastSaveError` stays set until a save succeeds.
 - Clearing cookies never clears history. Clearing history always asks first and names every workspace it affects.
-- Private (ephemeral) workspaces must leave nothing on disk: zoom and adblock overrides stay in memory.
+- Clear a web session only through `clearSessionData()`: it puts the session's pages to sleep, waits until they are gone (unload handlers can still write), blocks new loads, then clears storage, cache and HTTP logins. Say "temizlendi" only when it resolves true, and call `syncActiveView()` afterwards.
+- When the user clears history or purges a workspace, `.bak` must get the new content as well: `persist(true, true)` (`backupSyncPending` retries a failed write). Ordinary saves keep the previous state in `.bak`.
+- Snapshots are deleted one by one, after a native confirm, and only by a name that matches `SNAPSHOT_NAME_RE`.
+- Private (ephemeral) workspaces must leave nothing on disk: zoom and adblock overrides stay in memory. Essentials run in normal sessions, so they are hidden and refused (`activateTab`, `openSplitView`) while a private workspace is active.
 
 ### 3. `WebContentsView` & Windows Quirks
 - Native `WebContentsView` surfaces always render **above** HTML. Any overlay (modals, floating `CommandOmnibar`) must call `setOverlayOpen(true)` (detaching views while showing a `captureActivePage()` JPEG backdrop in `.viewport-frame`). Persistent UI such as toasts, Find-in-Page, Downloads, and History drawers must live inside the sidebar or top strip—never over the viewport.
@@ -86,6 +93,7 @@ State has **one owner**: the Electron main process. The React renderer is a pure
 - A destroyed view has `webContents === undefined`; check views with `isLive()`.
 - Bookmarks are not part of `BrowserState`. They have their own channel (`GET_BOOKMARKS` / `BOOKMARKS_CHANGED`) and are sent only when they change.
 - Launching Electron from an IDE shell inherits `ELECTRON_RUN_AS_NODE=1`, which makes `electron.exe` act as plain Node and exit immediately. Always launch via `scripts/launch.js` (`npm start`).
+- For the first 4 s of HTML5 fullscreen the page starts 36 px lower and the shell names the site in that strip (`FULLSCREEN_HINT_HEIGHT` = `.fullscreen-hint` height). Never use an overlay for this: `setOverlayOpen` ends fullscreen.
 - When moving or closing tabs during HTML5 fullscreen, always clear `fullscreenTabId`, exit OS fullscreen, and exit DOM fullscreen so fullscreen never gets stuck.
 
 ### 4. Hibernation

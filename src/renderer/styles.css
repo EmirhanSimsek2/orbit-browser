@@ -1053,9 +1053,39 @@ select:focus-visible,
   opacity: 1;
 }
 
+.tab-mini.is-accent {
+  color: var(--accent);
+}
+
 .tab-mini:hover {
   background: color-mix(in srgb, var(--ink) 12%, transparent);
   color: var(--ink);
+}
+
+/* First seconds of page fullscreen. Same height as FULLSCREEN_HINT_HEIGHT in viewManager.ts */
+.fullscreen-hint {
+  position: fixed;
+  inset: 0 0 auto 0;
+  z-index: 60;
+  height: 36px;
+  padding: 0 16px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 5px;
+  background: var(--paper);
+  color: var(--ink);
+  font-size: var(--fs-sm);
+  white-space: nowrap;
+}
+
+/* rtl cuts a long host at its start, so the real domain at the end stays readable */
+.fullscreen-hint .host {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  direction: rtl;
+  font-weight: 600;
 }
 
 /* Sidebar-anchored Toast (ALWAYS visible, never covered by WebContentsView!) */
@@ -1724,6 +1754,30 @@ select:focus-visible,
   font-size: var(--fs-sm);
   line-height: 1.4;
   overflow-wrap: anywhere;
+}
+
+.auth-source {
+  display: grid;
+  grid-template-columns: auto 1fr;
+  gap: 6px 14px;
+  margin: 0;
+  font-size: var(--fs-sm);
+}
+
+.auth-source dt {
+  color: var(--muted);
+}
+
+.auth-source dd {
+  margin: 0;
+  color: var(--ink);
+  font-weight: 600;
+  overflow-wrap: anywhere;
+}
+
+.auth-source dd.is-quote {
+  color: var(--muted);
+  font-weight: 400;
 }
 
 .modal-head {

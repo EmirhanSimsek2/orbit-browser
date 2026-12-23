@@ -108,6 +108,7 @@ const api: OrbitAPI = {
   wakeTab: (tabId) => ipcRenderer.invoke(IPC.WAKE_TAB, tabId),
   sleepInactiveTabs: () => ipcRenderer.invoke(IPC.SLEEP_INACTIVE_TABS),
   toggleMuteTab: (tabId) => ipcRenderer.invoke(IPC.TOGGLE_MUTE_TAB, tabId),
+  revokeMediaAccess: (tabId) => ipcRenderer.invoke(IPC.REVOKE_MEDIA_ACCESS, tabId),
   showTabContextMenu: (tabId) => ipcRenderer.invoke(IPC.SHOW_TAB_CONTEXT_MENU, tabId),
   showWorkspaceContextMenu: (workspaceId) =>
     ipcRenderer.invoke(IPC.SHOW_WORKSPACE_CONTEXT_MENU, workspaceId),
@@ -161,6 +162,7 @@ const api: OrbitAPI = {
   listSnapshots: () => ipcRenderer.invoke(IPC.LIST_SNAPSHOTS),
   createSnapshot: (reason) => ipcRenderer.invoke(IPC.CREATE_SNAPSHOT, reason),
   restoreSnapshot: (filename) => ipcRenderer.invoke(IPC.RESTORE_SNAPSHOT, filename),
+  deleteSnapshot: (filename) => ipcRenderer.invoke(IPC.DELETE_SNAPSHOT, filename),
   exportBackupToFile: () => ipcRenderer.invoke(IPC.EXPORT_BACKUP),
   importBackupFromFile: () => ipcRenderer.invoke(IPC.IMPORT_BACKUP),
   openBackupFolder: () => ipcRenderer.invoke(IPC.OPEN_BACKUP_FOLDER),

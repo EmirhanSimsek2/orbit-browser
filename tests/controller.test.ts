@@ -1,14 +1,16 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { EventEmitter } from 'node:events';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import type { BaseWindow as ElectronWindow, Input } from 'electron';
-import { BaseWindow, stub, type StubWebContents } from './electronStub';
+import { BaseWindow, dialog, stub, type StubWebContents } from './electronStub';
 import { BrowserController } from '../src/main/browserController';
 import { createInitialState, StorageEngine } from '../src/main/storage';
-import { SlidingWindowLimiter } from '../src/main/tabPolicy';
-import type { BookmarkItem, Tab } from '../src/shared/types';
+import { isRunnableFile, SlidingWindowLimiter } from '../src/main/tabPolicy';
+import { visibleAuthRequests } from '../src/renderer/components/AuthDialog';
+import type { AuthPromptRequest, BookmarkItem, Tab } from '../src/shared/types';
 
 const tick = () => new Promise((resolve) => setImmediate(resolve));
 
@@ -22,6 +24,7 @@ function setup() {
     shortcuts: [] as string[],
     bookmarks: [] as BookmarkItem[][],
     shellFocus: 0,
+    auth: [] as AuthPromptRequest[],
   };
   const c = new BrowserController(
     new BaseWindow() as unknown as ElectronWindow,
@@ -35,7 +38,7 @@ function setup() {
       onToast: (m) => void log.toasts.push(m),
       onFindResult: () => undefined,
       onFullscreenChanged: () => undefined,
-      onAuthRequired: () => undefined,
+      onAuthRequired: (req) => void log.auth.push(req),
       onAuthCancelled: () => undefined,
     }
   );
@@ -383,4 +386,361 @@ test('find starts a new session for new text and continues it when stepping', ()
   } finally {
     cleanup();
   }
+});
+
+// --- Privacy and security limits ---
+
+const viewOf = (wc: StubWebContents) => stub.views.find((v) => v.webContents === wc)!;
+const liveTab = (c: BrowserController, id: string) => c.getState().tabs.find((t) => t.id === id)!;
+const isolated = (c: BrowserController) =>
+  c.createWorkspace({
+    name: 'İzole', iconType: 'emoji', icon: '🔒', isolated: true,
+    appearance: c.getState().workspaces[0].appearance,
+  });
+
+test('sign-in popups count against the limit of pages a site may open', () => {
+  const { open, log, cleanup } = setup();
+  try {
+    const { wc } = open('https://popup.example/');
+    const answers = Array.from({ length: 10 }, (_, i) =>
+      wc.windowOpenHandler?.({
+        url: `https://accounts.google.com/o/oauth2/auth?n=${i}`,
+        disposition: 'new-window',
+      }) as { action: string }
+    );
+    assert.equal(answers.filter((a) => a.action === 'allow').length, 6);
+    assert.equal(answers[9].action, 'deny');
+    assert.ok(log.toasts.some((m) => m.includes('çok fazla sekme')));
+  } finally {
+    cleanup();
+  }
+});
+
+test('clearing a session closes its pages first, then reloads the visible one', async () => {
+  const { c, log, open, cleanup } = setup();
+  try {
+    const ws = isolated(c);
+    const other = c.getState().workspaces[0];
+    const outside = open('https://outside.example/', other.id);
+    const background = open('https://background.example/', ws.id);
+    const active = open('https://active.example/', ws.id);
+    background.wc.closesSlowly = true;
+    active.wc.closesSlowly = true;
+
+    let openGate = () => {};
+    stub.clearGate = new Promise((resolve) => (openGate = resolve));
+    stub.dialogAnswers = [0];
+    const done = c.clearWorkspaceSession(ws.id);
+    await new Promise((resolve) => setTimeout(resolve, 30));
+
+    assert.match(stub.dialogs[0].detail ?? '', /yeniden yüklenir/);
+    assert.deepEqual(stub.timeline.slice(-1), [`cleared persist:ws-${ws.id}`]);
+    assert.equal(stub.timeline.filter((e) => e.startsWith('closed')).length, 2);
+
+    // Nothing may load in the session while it is being cleared
+    const views = stub.views.length;
+    c.activateTab(background.tab.id);
+    c.navigate('https://elsewhere.example/', active.tab.id);
+    c.activateTab(active.tab.id);
+    assert.equal(stub.views.length, views);
+    assert.equal(log.toasts.length, 0);
+
+    openGate();
+    await done;
+    assert.deepEqual(stub.clearedAuthCaches, [`persist:ws-${ws.id}`]);
+    assert.equal(outside.wc.destroyed, false);
+    assert.equal(stub.views.length, views + 1);
+    assert.deepEqual(stub.views[views].webContents.loadedUrls, ['https://elsewhere.example/']);
+    assert.equal(liveTab(c, background.tab.id).sleeping, true);
+    assert.deepEqual(log.toasts, ['Oturum ve çerezler temizlendi.']);
+  } finally {
+    cleanup();
+  }
+});
+
+test('a session that could not be cleared is reported, never announced as cleared', async (t) => {
+  t.mock.method(console, 'error', () => {});
+  const { c, log, cleanup } = setup();
+  try {
+    const ws = isolated(c);
+    stub.failClearCache = true;
+
+    stub.dialogAnswers = [0];
+    await c.clearWorkspaceSession(ws.id);
+    assert.match(log.toasts.at(-1) ?? '', /tamamı silinemedi/);
+
+    stub.dialogAnswers = [0]; // Sil ve Geç
+    assert.equal(await c.updateWorkspaceWithPrompt({ id: ws.id, isolated: false }), null);
+    assert.equal(c.getState().workspaces.find((w) => w.id === ws.id)?.isolated, true);
+    assert.match(log.toasts.at(-1) ?? '', /izole kaldı/);
+
+    const showMessageBox = t.mock.method(dialog, 'showMessageBox', async () => ({
+      response: 0, checkboxChecked: true,
+    }));
+    assert.equal(await c.confirmAndDeleteWorkspace(ws.id), true);
+    showMessageBox.mock.restore();
+    assert.match(log.toasts.at(-1) ?? '', /tamamı silinemedi/);
+    assert.equal(log.toasts.some((m) => /temizlendi|verileri silindi/.test(m)), false);
+  } finally {
+    cleanup();
+  }
+});
+
+test('deleting a workspace with its data waits for an Essential page that used its session', async () => {
+  const { c, open, cleanup } = setup();
+  try {
+    const ws = isolated(c);
+    const { tab, wc } = open('https://essential.example/', ws.id);
+    c.toggleEssentialTab(tab.id);
+    wc.closesSlowly = true;
+    c.deleteWorkspace(ws.id, true);
+    await new Promise((resolve) => setTimeout(resolve, 30));
+    assert.deepEqual(stub.timeline, [
+      'closed https://essential.example/',
+      `cleared persist:ws-${ws.id}`,
+    ]);
+  } finally {
+    cleanup();
+  }
+});
+
+test('credentials in an address are used for the load only', async () => {
+  const { c, open, cleanup } = setup();
+  try {
+    const { tab, wc } = open('https://user:s3cret@login.example/a');
+    assert.deepEqual(wc.loadedUrls, ['https://user:s3cret@login.example/a']);
+    assert.equal(liveTab(c, tab.id).url, 'https://login.example/a');
+
+    wc.url = 'https://user:s3cret@login.example/a#b';
+    wc.emit('did-navigate-in-page', {}, wc.url, true);
+    wc.emit('did-stop-loading');
+    assert.equal(liveTab(c, tab.id).url, 'https://login.example/a#b');
+    wc.emit('did-fail-load', {}, -105, 'x', 'https://user:s3cret@down.example/', true);
+    assert.equal(liveTab(c, tab.id).error?.url, 'https://down.example/');
+
+    // A tab without a page loads the address it was given, not the one it shows
+    const empty = c.createTab(undefined, '', true);
+    c.navigate('user:s3cret@typed.example', empty.id);
+    assert.deepEqual(stub.views.at(-1)?.webContents.loadedUrls, ['https://user:s3cret@typed.example/']);
+    assert.equal(liveTab(c, empty.id).url, 'https://typed.example/');
+
+    const background = c.createTab(undefined, 'https://user:s3cret@back.example/', false);
+    assert.deepEqual(stub.views.at(-1)?.webContents.loadedUrls, ['https://user:s3cret@back.example/']);
+    assert.equal(background.url, 'https://back.example/');
+
+    c.closeTab(tab.id);
+    await tick();
+    const kept = JSON.stringify([c.getState().tabs, c.getClosedTabs(), c.getHistory(), c.toPersistedState()]);
+    assert.ok(kept.includes('login.example'));
+    assert.equal(kept.includes('s3cret'), false);
+  } finally {
+    cleanup();
+  }
+});
+
+test('clearing history also removes it from state.json.bak', async () => {
+  const { c, storage, open, cleanup } = setup();
+  try {
+    const { tab } = open('https://forgotten.example/');
+    c.closeTab(tab.id);
+    await tick();
+    c.retrySave();
+    c.toggleBookmark({ url: 'https://other.example/', title: 'x' });
+    assert.ok(fs.readFileSync(storage.backupPath, 'utf-8').includes('forgotten.example'));
+
+    stub.dialogAnswers = [0];
+    await c.confirmAndClearWorkspaceHistory();
+    for (const file of [storage.statePath, storage.backupPath]) {
+      assert.equal(fs.readFileSync(file, 'utf-8').includes('forgotten.example'), false, file);
+    }
+  } finally {
+    cleanup();
+  }
+});
+
+test('a snapshot is deleted only after a yes', async () => {
+  const { c, storage, cleanup } = setup();
+  try {
+    const snap = storage.createSnapshot(c.toPersistedState(), 'manual')!;
+    const exists = () => storage.listSnapshots().some((s) => s.filename === snap.filename);
+    stub.dialogAnswers = [1];
+    assert.deepEqual(await c.confirmAndDeleteSnapshot(snap.filename), { ok: false });
+    assert.equal(exists(), true);
+    stub.dialogAnswers = [0];
+    assert.deepEqual(await c.confirmAndDeleteSnapshot(snap.filename), { ok: true });
+    assert.equal(exists(), false);
+
+    const asked = stub.dialogs.length;
+    assert.equal((await c.confirmAndDeleteSnapshot('../state.json')).ok, false);
+    assert.equal(stub.dialogs.length, asked);
+  } finally {
+    cleanup();
+  }
+});
+
+test('Essentials cannot be opened or split inside a private workspace', () => {
+  const { c, log, open, cleanup } = setup();
+  try {
+    const { tab } = open('https://essential.example/');
+    c.toggleEssentialTab(tab.id);
+    const priv = c.createEphemeralWorkspace();
+    const own = c.createTab(priv.id, 'https://private.example/', true);
+    const active = () => c.getState().workspaces.find((w) => w.id === priv.id)!;
+
+    c.activateTab(tab.id);
+    c.openSplitView(own.id, tab.id);
+    c.openSplitView(tab.id);
+    assert.equal(active().activeTabId, own.id);
+    assert.equal(active().splitTabIds ?? null, null);
+    assert.equal(log.toasts.filter((m) => m.includes('gizli alanda açılamaz')).length, 3);
+  } finally {
+    cleanup();
+  }
+});
+
+test('a password prompt names its page and server and waits for its own tab', () => {
+  const { c, log, open, cleanup } = setup();
+  try {
+    const background = open('https://news.example/');
+    const front = open('https://bank.example/');
+    const ask = (wc: StubWebContents, host: string) =>
+      wc.emit(
+        'login',
+        { preventDefault: () => undefined },
+        { url: `http://user:s3cret@${host}/x` },
+        { isProxy: false, scheme: 'basic', host, port: 80, realm: `  Banka\n${'a'.repeat(200)}` },
+        () => undefined
+      );
+    ask(background.wc, 'evil.example');
+    assert.equal(log.toasts.filter((m) => m.includes('news.example')).length, 1);
+    ask(front.wc, 'bank.example');
+    assert.equal(log.toasts.length, 1);
+
+    const [first, second] = log.auth;
+    assert.equal(first.tabId, background.tab.id);
+    assert.equal(first.pageHost, 'news.example');
+    assert.equal(first.host, 'evil.example');
+    assert.equal(first.url, 'http://evil.example/x');
+    assert.equal(first.realm.length, 80);
+    assert.ok(first.realm.startsWith('Banka a'));
+
+    // The oldest request belongs to a hidden tab, so the one on screen is another
+    assert.deepEqual(visibleAuthRequests(log.auth, c.getState()), [second]);
+    c.activateTab(background.tab.id);
+    assert.deepEqual(visibleAuthRequests(log.auth, c.getState()), [first]);
+    c.openSplitView(background.tab.id, front.tab.id);
+    assert.deepEqual(visibleAuthRequests(log.auth, c.getState()), [first, second]);
+    assert.deepEqual(visibleAuthRequests(log.auth, null), []);
+  } finally {
+    cleanup();
+  }
+});
+
+test('runnable file types are recognised despite case and trailing dots or spaces', () => {
+  for (const name of [
+    'setup.exe', 'SETUP.EXE', 'a.pdf.scr', 'x.msi', 'x.ps1. .', 'x.lnk ', 'x.IsO', 'x.vhdx', 'x.url',
+    'C:\\indir\\araç.JS...',
+  ]) {
+    assert.equal(isRunnableFile(name), true, name);
+  }
+  for (const name of ['a.pdf', 'exe', 'setup.exe.txt', 'x.json', 'C:\\a.exe\\notlar', '', '...']) {
+    assert.equal(isRunnableFile(name), false, name);
+  }
+});
+
+test('opening a downloaded program asks first and names the file and its source', async () => {
+  const { c, open, cleanup } = setup();
+  try {
+    open('https://files.example/');
+    const [listener] = stub.downloadListeners.values();
+    const download = (savePath: string) => {
+      const item = Object.assign(new EventEmitter(), {
+        getFilename: () => 'fatura.pdf',
+        getURL: () => 'https://cdn.example/f',
+        getSavePath: () => savePath,
+        getReceivedBytes: () => 1,
+        getTotalBytes: () => 1,
+      });
+      const known = new Set(c.getState().downloads.map((d) => d.id));
+      listener({}, item);
+      item.emit('done', {}, 'completed');
+      return c.getState().downloads.find((d) => !known.has(d.id))!.id;
+    };
+
+    const program = download('C:\\indir\\fatura.exe');
+    await c.openDownload(program); // İptal is the default
+    assert.deepEqual(stub.openedPaths, []);
+    assert.match(stub.dialogs[0].message ?? '', /fatura\.exe/);
+    assert.match(stub.dialogs[0].detail ?? '', /cdn\.example/);
+    stub.dialogAnswers = [0];
+    await c.openDownload(program);
+    assert.deepEqual(stub.openedPaths, ['C:\\indir\\fatura.exe']);
+
+    await c.openDownload(download('C:\\indir\\fatura.pdf'));
+    assert.equal(stub.dialogs.length, 2);
+    assert.equal(stub.openedPaths.length, 2);
+  } finally {
+    cleanup();
+  }
+});
+
+test('a page that enters fullscreen leaves room for its name for 4 seconds', (t) => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const { c, open, cleanup } = setup();
+  try {
+    const { wc } = open('https://video.example/');
+    const view = viewOf(wc);
+    wc.emit('enter-html-full-screen');
+    assert.deepEqual(view.bounds, { x: 0, y: 36, width: 1200, height: 764 });
+    assert.equal(c.getState().fullscreenHintHost, 'video.example');
+
+    t.mock.timers.tick(3999);
+    assert.equal(view.bounds?.y, 36);
+    t.mock.timers.tick(1);
+    assert.deepEqual(view.bounds, { x: 0, y: 0, width: 1200, height: 800 });
+    assert.equal(c.getState().fullscreenHintHost, null);
+
+    // Leaving early must not leave the hint behind, and coming back shows it again
+    wc.emit('leave-html-full-screen');
+    wc.emit('enter-html-full-screen');
+    assert.equal(view.bounds?.y, 36);
+    wc.emit('leave-html-full-screen');
+    assert.equal(c.getState().fullscreenHintHost, null);
+  } finally {
+    cleanup();
+  }
+});
+
+test('camera and microphone grants are shown on the tab, stay off the disk and can be revoked', () => {
+  const { c, open, cleanup } = setup();
+  return (async () => {
+    const { tab, wc } = open('https://meet.example/');
+    const [request] = stub.permissionRequests.values();
+    const ask = (mediaTypes: string[], requestingUrl = 'https://meet.example/room') =>
+      new Promise<boolean>((resolve) => request(wc, 'media', resolve, { requestingUrl, mediaTypes }));
+
+    assert.equal(await ask(['audio']), false); // Reddet
+    assert.equal(liveTab(c, tab.id).mediaGrants, undefined);
+
+    stub.dialogAnswers = [0, 0];
+    assert.equal(await ask(['video']), true);
+    assert.equal(await ask(['audio'], 'https://frame.example/'), true);
+    assert.equal(await ask(['video']), true); // remembered, listed once
+    assert.deepEqual(liveTab(c, tab.id).mediaGrants, [
+      { kind: 'camera', origin: 'https://meet.example' },
+      { kind: 'microphone', origin: 'https://frame.example' },
+    ]);
+    assert.equal(JSON.stringify(c.toPersistedState()).includes('mediaGrants'), false);
+
+    assert.equal(await c.confirmAndRevokeMediaAccess(tab.id), false); // İptal
+    assert.equal(wc.reloads, 0);
+    stub.dialogAnswers = [0];
+    assert.equal(await c.confirmAndRevokeMediaAccess(tab.id), true);
+    assert.match(stub.dialogs.at(-1)?.detail ?? '', /meet\.example.*frame\.example/);
+    assert.equal(wc.reloads, 1);
+
+    wc.commit('https://meet.example/room'); // the reload
+    assert.equal(liveTab(c, tab.id).mediaGrants, undefined);
+    assert.equal(await ask(['video']), false, 'the site has to ask again');
+  })().finally(cleanup);
 });

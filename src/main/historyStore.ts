@@ -1,6 +1,11 @@
 import fs from 'node:fs';
 import path from 'node:path';
-import { foldForSearch, sanitizePageUrl } from './urlUtils';
+import {
+  foldForSearch,
+  sanitizePageUrl,
+  stripTitleCredentials,
+  stripUrlCredentials,
+} from './urlUtils';
 import { readFileWithRetrySync, writeFileAtomicSync } from './storage';
 
 export const MAX_HISTORY_PER_SCOPE = 1500;
@@ -15,6 +20,31 @@ export interface HistoryEntry {
   favicon?: string; // Hydrated at runtime from FaviconStore; never persisted inside history.json
   visitCount: number;
   lastVisitedAt: number;
+}
+
+/** Address to store for a visited page: http(s) only and without `user:pass@`. */
+function toHistoryUrl(rawUrl: string): string | null {
+  const safeUrl = sanitizePageUrl(rawUrl);
+  return safeUrl && stripUrlCredentials(safeUrl);
+}
+
+/** Entries that differed only by their credentials are the same page. */
+function mergeSamePages(entries: HistoryEntry[]): HistoryEntry[] {
+  const merged = new Map<string, HistoryEntry>();
+  for (const entry of entries) {
+    const key = `${entry.scope}|${entry.url}`;
+    const known = merged.get(key);
+    if (!known) {
+      merged.set(key, entry);
+      continue;
+    }
+    if (entry.lastVisitedAt > known.lastVisitedAt) {
+      known.title = entry.title;
+      known.lastVisitedAt = entry.lastVisitedAt;
+    }
+    known.visitCount = Math.min(99999, known.visitCount + entry.visitCount);
+  }
+  return [...merged.values()];
 }
 
 function enforceHistoryLimits(entries: HistoryEntry[]): HistoryEntry[] {
@@ -59,7 +89,7 @@ export class HistoryStore {
   private unreadPath: string | null = null;
   /** Scopes cleared while that file was unread, so the merge does not bring them back. */
   private clearedWhileUnread = new Set<string>();
-  /** A cleared scope must also leave .bak, even when the first attempt to write it failed. */
+  /** Cleared scopes and old credentials must also leave .bak, even when the first attempt failed. */
   private backupSyncPending = false;
 
   constructor(dataDir: string) {
@@ -77,19 +107,28 @@ export class HistoryStore {
     try {
       const raw = JSON.parse(file.raw);
       if (!Array.isArray(raw)) return { status: 'corrupt' };
-      const cleaned: HistoryEntry[] = [];
+      let cleaned: HistoryEntry[] = [];
+      let hadCredentials = false;
       for (const item of raw) {
         if (!item || typeof item !== 'object') continue;
         const o = item as Partial<HistoryEntry>;
-        const safeUrl = typeof o.url === 'string' ? sanitizePageUrl(o.url) : null;
-        if (!safeUrl || typeof o.scope !== 'string' || !o.scope) continue;
+        const storedUrl = typeof o.url === 'string' ? sanitizePageUrl(o.url) : null;
+        if (!storedUrl || typeof o.scope !== 'string' || !o.scope) continue;
+        const safeUrl = stripUrlCredentials(storedUrl);
+        const storedTitle = typeof o.title === 'string' ? o.title.trim() : '';
+        const title = stripTitleCredentials(storedTitle);
+        if (safeUrl !== storedUrl || title !== storedTitle) hadCredentials = true;
         cleaned.push({
           scope: o.scope.slice(0, 64),
           url: safeUrl,
-          title: typeof o.title === 'string' && o.title.trim() ? o.title.trim().slice(0, 200) : safeUrl,
+          title: title ? title.slice(0, 200) : safeUrl,
           visitCount: typeof o.visitCount === 'number' && o.visitCount > 0 ? Math.round(o.visitCount) : 1,
           lastVisitedAt: typeof o.lastVisitedAt === 'number' && Number.isFinite(o.lastVisitedAt) ? o.lastVisitedAt : Date.now(),
         });
+      }
+      if (hadCredentials) {
+        cleaned = mergeSamePages(cleaned);
+        this.backupSyncPending = true; // both files still hold them until the next save
       }
       return { status: 'ok', entries: enforceHistoryLimits(cleaned), raw: file.raw };
     } catch {
@@ -165,7 +204,7 @@ export class HistoryStore {
   }
 
   recordVisit(scope: string, rawUrl: string, title?: string): void {
-    const safeUrl = sanitizePageUrl(rawUrl);
+    const safeUrl = toHistoryUrl(rawUrl);
     if (!safeUrl) return;
     const now = Date.now();
     const existing = this.entries.find((e) => e.scope === scope && e.url === safeUrl);
@@ -195,7 +234,7 @@ export class HistoryStore {
   }
 
   updateMetadata(scope: string, rawUrl: string, patch: { title?: string }): void {
-    const safeUrl = sanitizePageUrl(rawUrl);
+    const safeUrl = toHistoryUrl(rawUrl);
     if (!safeUrl) return;
     const existing = this.entries.find((e) => e.scope === scope && e.url === safeUrl);
     if (!existing) return;

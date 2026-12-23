@@ -47,6 +47,7 @@ export const IPC = {
   WAKE_TAB: 'orbit:wake-tab',
   SLEEP_INACTIVE_TABS: 'orbit:sleep-inactive-tabs',
   TOGGLE_MUTE_TAB: 'orbit:toggle-mute-tab',
+  REVOKE_MEDIA_ACCESS: 'orbit:revoke-media-access',
   SHOW_TAB_CONTEXT_MENU: 'orbit:show-tab-context-menu',
   SHOW_WORKSPACE_CONTEXT_MENU: 'orbit:show-workspace-context-menu',
 
@@ -102,6 +103,7 @@ export const IPC = {
   LIST_SNAPSHOTS: 'orbit:list-snapshots',
   CREATE_SNAPSHOT: 'orbit:create-snapshot',
   RESTORE_SNAPSHOT: 'orbit:restore-snapshot',
+  DELETE_SNAPSHOT: 'orbit:delete-snapshot',
   EXPORT_BACKUP: 'orbit:export-backup',
   IMPORT_BACKUP: 'orbit:import-backup',
   OPEN_BACKUP_FOLDER: 'orbit:open-backup-folder',

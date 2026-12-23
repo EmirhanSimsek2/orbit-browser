@@ -364,6 +364,10 @@ function registerIpc(): void {
   handleSecure(IPC.TOGGLE_MUTE_TAB, (tabId: string) => {
     controller?.toggleMuteTab(tabId);
   });
+  handleSecure(
+    IPC.REVOKE_MEDIA_ACCESS,
+    (tabId: string) => controller?.confirmAndRevokeMediaAccess(tabId) ?? false
+  );
   handleSecure(IPC.SHOW_TAB_CONTEXT_MENU, (tabId: string) => {
     controller?.showTabContextMenu(tabId);
   });
@@ -583,6 +587,12 @@ function registerIpc(): void {
     controller.replaceState(restored);
     return { ok: true };
   });
+
+  handleSecure(
+    IPC.DELETE_SNAPSHOT,
+    (filename: string) =>
+      controller?.confirmAndDeleteSnapshot(filename) ?? { ok: false, error: 'Hazır değil' }
+  );
 
   handleSecure(IPC.EXPORT_BACKUP, async () => {
     if (!storage || !controller || !mainWindow) return { ok: false };

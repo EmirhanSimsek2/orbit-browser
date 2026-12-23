@@ -102,6 +102,12 @@ export interface TabErrorState {
   url: string;
 }
 
+/** Camera or microphone access given to the page that is open now (not proof that it is in use). */
+export interface MediaGrant {
+  kind: 'camera' | 'microphone';
+  origin: string;
+}
+
 /** Runtime tab state broadcast to renderer (includes ephemeral flags). */
 export interface Tab extends PersistedTab {
   sleeping: boolean;
@@ -112,6 +118,7 @@ export interface Tab extends PersistedTab {
   audible: boolean;
   zoomFactor: number;
   error?: TabErrorState | null;
+  mediaGrants?: MediaGrant[];
 }
 
 export interface DownloadItemState {
@@ -164,7 +171,9 @@ export interface BookmarkItem {
 
 export interface AuthPromptRequest {
   requestId: string;
-  host: string;
+  tabId: string;
+  pageHost: string; // site open in the tab; '' when unknown
+  host: string; // server that asks for the password
   port: number;
   realm: string;
   scheme: string;
@@ -219,6 +228,7 @@ export interface BrowserState {
   settings: BrowserSettings;
   downloads: DownloadItemState[];
   isHtmlFullscreen: boolean;
+  fullscreenHintHost?: string | null; // set for the first seconds of fullscreen
   lastSaveError?: string | null; // set while the newest state is NOT safely on disk
   startupNotice?: string | null; // e.g. state was recovered from a backup at launch
 }
@@ -327,6 +337,8 @@ export interface OrbitAPI {
   wakeTab: (tabId: string) => Promise<void>;
   sleepInactiveTabs: () => Promise<number>;
   toggleMuteTab: (tabId: string) => Promise<void>;
+  /** Asks first; forgets the page's camera/microphone grants and reloads it. */
+  revokeMediaAccess: (tabId: string) => Promise<boolean>;
   showTabContextMenu: (tabId: string) => Promise<void>;
   showWorkspaceContextMenu: (workspaceId: string) => Promise<void>;
 
@@ -400,6 +412,7 @@ export interface OrbitAPI {
   createSnapshot: (reason?: string) => Promise<SnapshotMeta | null>;
   // `ok: false` without `error` means the user cancelled.
   restoreSnapshot: (filename: string) => Promise<{ ok: boolean; error?: string }>;
+  deleteSnapshot: (filename: string) => Promise<{ ok: boolean; error?: string }>;
   exportBackupToFile: () => Promise<{ ok: boolean; filePath?: string; error?: string }>;
   importBackupFromFile: () => Promise<{ ok: boolean; error?: string }>;
   openBackupFolder: () => Promise<void>;

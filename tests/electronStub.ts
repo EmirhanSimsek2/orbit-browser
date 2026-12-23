@@ -11,6 +11,13 @@ type BeforeSendHeadersListener = (
   callback: (response: { requestHeaders?: Record<string, string> }) => void
 ) => void;
 
+type PermissionRequestHandler = (
+  wc: StubWebContents,
+  permission: string,
+  callback: (allowed: boolean) => void,
+  details: { requestingUrl?: string; mediaTypes?: string[] }
+) => void;
+
 /** Test controls: what native dialogs answer, and what the code under test did. */
 export const stub = {
   userData: path.join(os.tmpdir(), 'orbit-stub-user-data'),
@@ -19,7 +26,24 @@ export const stub = {
   clearedPartitions: [] as string[],
   views: [] as WebContentsView[],
   beforeSendHeaders: new Map<string, BeforeSendHeadersListener>(),
+  permissionRequests: new Map<string, PermissionRequestHandler>(),
+  downloadListeners: new Map<string, (event: unknown, item: unknown) => void>(),
+  openedPaths: [] as string[],
+  clearedAuthCaches: [] as string[],
+  /** Makes clearing a session's cache fail. */
+  failClearCache: false,
+  /** Holds clearStorageData() back until it resolves. */
+  clearGate: null as Promise<void> | null,
+  /** Order of page closings and session clears. */
+  timeline: [] as string[],
   reset(): void {
+    this.permissionRequests.clear();
+    this.downloadListeners.clear();
+    this.openedPaths = [];
+    this.clearedAuthCaches = [];
+    this.failClearCache = false;
+    this.clearGate = null;
+    this.timeline = [];
     this.dialogAnswers = [];
     this.dialogs = [];
     this.clearedPartitions = [];
@@ -43,6 +67,10 @@ export class StubWebContents extends EventEmitter {
   title = '';
   /** Simulates a page whose `beforeunload` handler asks to stay. */
   hasUnsavedChanges = false;
+  /** Simulates unload handlers that still run after close() returned. */
+  closesSlowly = false;
+  loadedUrls: string[] = [];
+  reloads = 0;
   findCalls: Array<{ text: string; options: { forward?: boolean; findNext?: boolean } }> = [];
   windowOpenHandler: ((details: { url: string; disposition: string }) => unknown) | null = null;
   private zoom = 1;
@@ -65,13 +93,14 @@ export class StubWebContents extends EventEmitter {
   insertCSS = async () => '';
   executeJavaScript = async () => undefined;
   stopFindInPage = () => undefined;
-  reload = () => undefined;
+  reload = () => void this.reloads++;
   focus = () => void this.focused++;
   setWindowOpenHandler = (h: typeof this.windowOpenHandler) => void (this.windowOpenHandler = h);
   findInPage = (text: string, options: { forward?: boolean; findNext?: boolean }) =>
     void this.findCalls.push({ text, options });
 
   async loadURL(url: string): Promise<void> {
+    this.loadedUrls.push(url);
     this.commit(url);
   }
 
@@ -88,7 +117,13 @@ export class StubWebContents extends EventEmitter {
       this.emit('will-prevent-unload', { preventDefault: () => (leave = true) });
       if (!leave) return;
     }
+    if (this.closesSlowly) setTimeout(() => this.finishClose(), 5);
+    else this.finishClose();
+  }
+
+  private finishClose(): void {
     this.destroyed = true;
+    stub.timeline.push(`closed ${this.url}`);
     this.emit('destroyed');
   }
 }
@@ -98,7 +133,10 @@ export class WebContentsView {
   constructor(public options?: { webPreferences?: { partition?: string } }) {
     stub.views.push(this);
   }
-  setBounds(): void {}
+  bounds: { x: number; y: number; width: number; height: number } | null = null;
+  setBounds(bounds: { x: number; y: number; width: number; height: number }): void {
+    this.bounds = bounds;
+  }
   setBackgroundColor(): void {}
 }
 
@@ -122,15 +160,25 @@ export const session = {
       sessions.set(partition, {
         setUserAgent: () => undefined,
         setPermissionCheckHandler: () => undefined,
-        setPermissionRequestHandler: () => undefined,
-        on: () => undefined,
+        setPermissionRequestHandler: (handler: PermissionRequestHandler) =>
+          void stub.permissionRequests.set(partition, handler),
+        on: (event: string, listener: (event: unknown, item: unknown) => void) => {
+          if (event === 'will-download') stub.downloadListeners.set(partition, listener);
+        },
         webRequest: {
           onBeforeRequest: () => undefined,
           onBeforeSendHeaders: (_filter: unknown, listener: BeforeSendHeadersListener) =>
             void stub.beforeSendHeaders.set(partition, listener),
         },
-        clearStorageData: async () => void stub.clearedPartitions.push(partition),
-        clearCache: async () => undefined,
+        clearStorageData: async () => {
+          stub.clearedPartitions.push(partition);
+          stub.timeline.push(`cleared ${partition}`);
+          await stub.clearGate;
+        },
+        clearCache: async () => {
+          if (stub.failClearCache) throw new Error('simulated');
+        },
+        clearAuthCache: async () => void stub.clearedAuthCaches.push(partition),
         fetch: async () => Promise.reject(new Error('offline')),
       });
     }
@@ -153,7 +201,7 @@ export const dialog = {
 };
 
 export const net = { fetch: async () => Promise.reject(new Error('offline')) };
-export const shell = { openExternal: async () => undefined, openPath: async () => '' };
+export const shell = { openExternal: async () => undefined, openPath: async (p: string) => (stub.openedPaths.push(p), '') };
 export const clipboard = { writeText: () => undefined };
 export const Menu = { buildFromTemplate: () => ({ popup: () => undefined }) };
 export const nativeImage = { createFromBuffer: () => ({ isEmpty: () => true }) };

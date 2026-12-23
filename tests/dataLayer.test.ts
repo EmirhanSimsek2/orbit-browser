@@ -12,6 +12,7 @@ import {
   resolveDirectNavigationUrl,
   resolveUserNavigation,
   sanitizeStoredTabUrl,
+  stripUrlCredentials,
 } from '../src/main/urlUtils';
 import {
   createInitialState,
@@ -871,4 +872,121 @@ test('submitted credentials and foreign protocols never reach the search engine'
     const intent = resolveUserNavigation(input, 'google');
     assert.ok(intent.kind === 'web' && intent.url.startsWith('https://www.google.com/search'), input);
   }
+});
+
+// Clearing data and credentials
+
+test('URL credentials are removed from web addresses only', () => {
+  const cases: Array<[string, string]> = [
+    ['https://user:pass@example.com/a?b=1#c', 'https://example.com/a?b=1#c'],
+    ['http://user@example.com:8080/', 'http://example.com:8080/'],
+    ['https://example.com/@user:pass@x', 'https://example.com/@user:pass@x'],
+    ['mailto:ali@example.com', 'mailto:ali@example.com'],
+    ['file:///C:/a@b.html', 'file:///C:/a@b.html'],
+    ['', ''],
+    ['not a url', 'not a url'],
+  ];
+  for (const [input, expected] of cases) assert.equal(stripUrlCredentials(input), expected, input);
+});
+
+test('Storage: credentials saved by older versions leave tabs, closed tabs and both files', (t) => {
+  const dir = tempDir(t);
+  const { statePath, backupPath } = seedProfile(dir);
+  const old = readState(statePath);
+  const url = 'https://user:s3cret@example.com/x';
+  Object.assign(old.tabs[0], { url, title: url });
+  old.closedTabs = [{ id: 'closed-1', workspaceId: old.workspaces[0].id, title: url, url, closedAt: 1 }];
+  for (const file of [statePath, backupPath]) fs.writeFileSync(file, JSON.stringify(old));
+
+  const engine = new StorageEngine(dir);
+  const state = engine.loadState();
+  assert.equal(state.tabs[0].url, 'https://example.com/x');
+  assert.equal(state.tabs[0].title, 'https://example.com/x');
+  assert.equal(state.closedTabs?.[0].url, 'https://example.com/x');
+  engine.saveStateImmediate(state); // nothing else changed
+  engine.dispose();
+  for (const file of [statePath, backupPath]) {
+    assert.equal(fs.readFileSync(file, 'utf-8').includes('s3cret'), false, file);
+  }
+
+  // A bookmark is something the user saved on purpose
+  const bookmark = { id: 'bm-1', workspaceId: null, title: 'Yönlendirici', url, createdAt: 1 };
+  assert.equal(sanitizeState({ ...state, bookmarks: [bookmark] })?.bookmarks?.[0].url, url);
+});
+
+test('HistoryStore: credentials are never recorded and old entries are cleaned and merged', (t) => {
+  const dir = tempDir(t);
+  const file = path.join(dir, 'history.json');
+  const entry = (url: string, visitCount: number, lastVisitedAt: number) => ({
+    scope: 'ws-a', url, title: url, visitCount, lastVisitedAt,
+  });
+  const raw = JSON.stringify([
+    entry('https://user:s3cret@example.com/', 2, 2000),
+    entry('https://example.com/', 3, 1000),
+  ]);
+  fs.writeFileSync(file, raw);
+  fs.writeFileSync(`${file}.bak`, raw);
+
+  const store = new HistoryStore(dir);
+  const [merged, ...rest] = store.query('ws-a', '');
+  assert.equal(rest.length, 0);
+  assert.deepEqual(
+    [merged.url, merged.title, merged.visitCount, merged.lastVisitedAt],
+    ['https://example.com/', 'https://example.com/', 5, 2000]
+  );
+  store.recordVisit('ws-a', 'https://user:s3cret@new.example/');
+  store.updateMetadata('ws-a', 'https://user:s3cret@new.example/', { title: 'Yeni' });
+  assert.equal(store.query('ws-a', 'new.example')[0].title, 'Yeni');
+  store.dispose();
+  for (const f of [file, `${file}.bak`]) {
+    assert.equal(fs.readFileSync(f, 'utf-8').includes('s3cret'), false, f);
+  }
+});
+
+test('Storage: a requested purge reaches .bak, and is retried when .bak cannot be written', (t) => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  silenceErrors(t);
+  const dir = tempDir(t);
+  const { statePath, backupPath } = seedProfile(dir);
+  const engine = new StorageEngine(dir);
+  const state = engine.loadState();
+
+  const originalRename = fs.renameSync;
+  const lock = t.mock.method(fs, 'renameSync', ((from: fs.PathLike, to: fs.PathLike) => {
+    if (String(to) === backupPath) throw fsError('ENOSPC');
+    originalRename(from, to);
+  }) as typeof fs.renameSync);
+  assert.equal(engine.saveStateImmediate(withName(state, 'Temiz'), true, true), true);
+  assert.equal(readState(statePath).workspaces[0].name, 'Temiz');
+  assert.equal(readState(backupPath).workspaces[0].name, 'Eski', 'a failed write keeps the old .bak');
+  t.mock.timers.tick(2000);
+  assert.equal(readState(backupPath).workspaces[0].name, 'Eski');
+
+  lock.mock.restore();
+  t.mock.timers.tick(5000);
+  assert.equal(readState(backupPath).workspaces[0].name, 'Temiz');
+
+  // Ordinary saves keep the previous state again
+  engine.saveStateImmediate(withName(state, 'Sonraki'));
+  assert.equal(readState(backupPath).workspaces[0].name, 'Temiz');
+  engine.dispose();
+});
+
+test('Storage: only real snapshot names can be deleted', (t) => {
+  const dir = tempDir(t);
+  const engine = new StorageEngine(dir);
+  const state = engine.loadState();
+  const snap = engine.createSnapshot(state, 'manual')!;
+  const outside = path.join(dir, snap.filename);
+  fs.writeFileSync(outside, 'x');
+  for (const name of [
+    `../${snap.filename}`, `..\\${snap.filename}`, outside, '../state.json', 'state.json', '', '.',
+  ]) {
+    assert.equal(engine.deleteSnapshot(name), false, name);
+  }
+  assert.equal(engine.deleteSnapshot(undefined as unknown as string), false);
+  assert.equal(fs.existsSync(outside), true);
+  assert.equal(engine.deleteSnapshot(snap.filename), true);
+  assert.equal(engine.listSnapshots().some((s) => s.filename === snap.filename), false);
+  engine.dispose();
 });

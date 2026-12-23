@@ -8,6 +8,7 @@ import {
   History,
   RotateCcw,
   ShieldCheck,
+  Trash2,
   Upload,
   X,
 } from 'lucide-react';
@@ -103,6 +104,14 @@ export const BackupSettingsModal: React.FC<BackupSettingsModalProps> = ({
       } else if (res.error) {
         setError(`Yedek geri yüklenemedi: ${res.error}`);
       }
+    });
+
+  const handleDelete = (snap: SnapshotMeta) =>
+    runExclusive('Yedek silinemedi.', async () => {
+      const res = await window.orbit.deleteSnapshot(snap.filename);
+      if (res.ok) onToast('Yedek silindi.');
+      else if (res.error) setError(`Yedek silinemedi: ${res.error}`);
+      await refreshSnapshots();
     });
 
   const handleExport = () =>
@@ -251,9 +260,19 @@ export const BackupSettingsModal: React.FC<BackupSettingsModalProps> = ({
                       {Math.max(1, Math.round(snap.sizeBytes / 1024))} KB
                     </div>
                   </div>
-                  <button className="btn sm" disabled={busy} onClick={() => void handleRestore(snap)}>
-                    <RotateCcw size={12} /> Geri Yükle
-                  </button>
+                  <div style={{ display: 'flex', gap: 6, flexShrink: 0 }}>
+                    <button className="btn sm" disabled={busy} onClick={() => void handleRestore(snap)}>
+                      <RotateCcw size={12} /> Geri Yükle
+                    </button>
+                    <button
+                      className="btn sm danger"
+                      disabled={busy}
+                      aria-label={`${new Date(snap.timestamp).toLocaleString('tr-TR')} tarihli yedeği sil`}
+                      onClick={() => void handleDelete(snap)}
+                    >
+                      <Trash2 size={12} /> Sil
+                    </button>
+                  </div>
                 </div>
               ))}
             </div>

@@ -40,6 +40,7 @@ import {
   resolveUserNavigation,
   sanitizePageUrl,
   sanitizeStoredTabUrl,
+  stripUrlCredentials,
 } from './urlUtils';
 import { HistoryStore } from './historyStore';
 import {
@@ -53,6 +54,7 @@ import {
   shouldFetchRemoteSuggestions,
 } from './suggestions';
 import {
+  getMediaPermissionLabel,
   isTabEligibleForAutoSleep,
   shouldClearWorkspaceDataOnDelete,
 } from './tabPolicy';
@@ -102,6 +104,8 @@ export class BrowserController {
   private lastSentBookmarks: BookmarkItem[] | null = null;
   private suggestionAbort: AbortController | null = null;
   private shuttingDown = false;
+  /** Sessions being cleared right now, by partition. No page may load in them meanwhile. */
+  private sessionClears = new Map<string, Promise<boolean>>();
 
   private hibernationTimer: NodeJS.Timeout | null = null;
   private broadcastTimer: NodeJS.Timeout | null = null;
@@ -180,18 +184,14 @@ export class BrowserController {
       this.storage.dataDir,
       () => this.settings,
       (partition, host) => this.isAdblockPaused(partition, host),
-      () => this.scheduleBroadcast()
+      () => this.scheduleBroadcast(),
+      (webContentsId) => this.viewManager.syncMediaGrants(webContentsId)
     );
 
     this.viewManager = new ViewManager(this.window, this.sessionPolicy, {
       getTab: (tabId) => this.tabs.find((t) => t.id === tabId),
-      getTabPartition: (tabId) => {
-        const tab = this.tabs.find((t) => t.id === tabId);
-        const ws =
-          (tab && this.workspaces.find((w) => w.id === tab.workspaceId)) ||
-          this.getActiveWorkspace();
-        return this.getWorkspacePartition(ws);
-      },
+      getTabPartition: (tabId) => this.getTabPartition(tabId),
+      isSessionClearing: (tabId) => this.sessionClears.has(this.getTabPartition(tabId)),
       getSiteZoom: (host, tabId) => {
         const tab = this.tabs.find((t) => t.id === tabId);
         const ws = tab ? this.workspaces.find((w) => w.id === tab.workspaceId) : undefined;
@@ -256,7 +256,16 @@ export class BrowserController {
         this.onFullscreenChanged(fs);
         this.scheduleBroadcast();
       },
-      onAuthRequired: (req) => this.onAuthRequired(req),
+      onFullscreenHintChanged: () => this.scheduleBroadcast(),
+      onAuthRequired: (req) => {
+        this.onAuthRequired(req);
+        // The shell shows the prompt only while its tab is visible, so it cannot pose as another page
+        if (!this.getProtectedVisibleTabIds().has(req.tabId)) {
+          this.onToast(
+            `Arka plandaki bir sekme (${req.pageHost || req.host}) oturum bilgisi istiyor. Yanıtlamak için o sekmeye geçin.`
+          );
+        }
+      },
       onAuthCancelled: (requestId) => this.onAuthCancelled(requestId),
       onToast: (msg) => this.onToast(msg),
       confirmLeavePage: (tabId) => this.confirmLeavePage(tabId),
@@ -286,6 +295,7 @@ export class BrowserController {
       settings: this.getVisibleSettings(),
       downloads: this.sessionPolicy.getDownloads(),
       isHtmlFullscreen: this.viewManager.isHtmlFullscreen(),
+      fullscreenHintHost: this.viewManager.getFullscreenHintHost(),
       lastSaveError: this.storage.getLastSaveError(),
       startupNotice: this.storage.getStartupNotice(),
     };
@@ -501,15 +511,16 @@ export class BrowserController {
     this.broadcastImmediate();
   }
 
-  private persist(immediate: boolean): void {
+  /** `syncBackup`: the user removed data, so it must leave state.json.bak too (implies immediate). */
+  private persist(immediate: boolean, syncBackup = false): void {
     if (this.metadataPersistTimer) {
       clearTimeout(this.metadataPersistTimer);
       this.metadataPersistTimer = null;
     }
     this.updatedAt = Date.now();
     const persisted = this.toPersistedState();
-    if (immediate) {
-      this.storage.saveStateImmediate(persisted);
+    if (immediate || syncBackup) {
+      this.storage.saveStateImmediate(persisted, true, syncBackup);
     } else {
       this.storage.scheduleSave(persisted);
     }
@@ -552,6 +563,13 @@ export class BrowserController {
       return `ephemeral-ws-${ws.id}`;
     }
     return ws.isolated ? `persist:ws-${ws.id}` : 'persist:shared-default';
+  }
+
+  private getTabPartition(tabId: string): string {
+    const tab = this.tabs.find((t) => t.id === tabId);
+    const ws =
+      (tab && this.workspaces.find((w) => w.id === tab.workspaceId)) || this.getActiveWorkspace();
+    return this.getWorkspacePartition(ws);
   }
 
   private getWorkspaceHistoryScope(ws: Workspace): string | null {
@@ -765,29 +783,78 @@ export class BrowserController {
       title: 'Ortak Oturuma Geç',
       message: `"${ws.name}" artık ortak oturumu kullanacak. Bu alana özel eski veriler silinsin mi?`,
       detail:
-        'Çerezler, site izinleri ve geçmiş bu alana özeldi. Saklarsanız yalnızca alanı yeniden izole yaptığınızda geri gelir.',
+        'Çerezler, site izinleri ve geçmiş bu alana özeldi. Saklarsanız yalnızca alanı yeniden izole yaptığınızda geri gelir. Bu alandaki açık sayfalar yeniden yüklenir.',
       buttons: ['Sil ve Geç', 'Sakla ve Geç', 'İptal'],
       defaultId: 1,
       cancelId: 2,
       noLink: true,
     });
     if (res.response === 2) return null;
-    const updated = this.updateWorkspace(input);
-    if (updated && res.response === 0) {
-      this.purgeIsolatedData(ws.id);
-      this.persist(true);
+    if (res.response === 1) return this.updateWorkspace(input);
+
+    // Clear first: if that fails the workspace stays isolated, so the user can try again
+    const cleared = await this.clearSessionData(`persist:ws-${ws.id}`);
+    if (this.shuttingDown) return null;
+    if (!cleared) {
+      this.syncActiveView();
+      this.broadcastImmediate();
+      this.onToast('Eski verilerin tamamı silinemedi, alan izole kaldı. Lütfen yeniden deneyin.');
+      return null;
     }
+    this.forgetIsolatedRecords(ws.id);
+    const updated = this.updateWorkspace(input);
+    this.persist(true, true);
     return updated;
   }
 
-  /** Permanently remove everything stored in a workspace's own container. */
-  private purgeIsolatedData(workspaceId: string): void {
+  /**
+   * Remove cookies, site storage, cache and saved HTTP logins of one session; resolves false when
+   * something may be left. Its open pages are put to sleep, so the caller must run syncActiveView()
+   * afterwards to load the visible ones again.
+   */
+  private clearSessionData(partition: string): Promise<boolean> {
+    const running = this.sessionClears.get(partition);
+    if (running) return running;
+    const run = this.runSessionClear(partition).finally(() => this.sessionClears.delete(partition));
+    this.sessionClears.set(partition, run);
+    return run;
+  }
+
+  private async runSessionClear(partition: string): Promise<boolean> {
+    // A live page would write its data back
+    const sleepPages = () => {
+      for (const tab of this.tabs) {
+        if (!tab.url || this.getTabPartition(tab.id) !== partition) continue;
+        if (this.viewManager.hasView(tab.id)) this.viewManager.sleepView(tab.id);
+        tab.sleeping = true;
+        tab.loading = false;
+        tab.audible = false;
+      }
+    };
+    sleepPages();
+    this.scheduleBroadcast();
+    const pagesClosed = await this.viewManager.whenPagesClosed(partition);
+
+    const ses = session.fromPartition(partition);
+    const results = await Promise.allSettled([
+      ses.clearStorageData(),
+      ses.clearCache(),
+      ses.clearAuthCache(),
+    ]);
+    for (const result of results) {
+      if (result.status === 'rejected') {
+        console.error('[BrowserController] Failed to clear session data:', result.reason);
+      }
+    }
+    sleepPages(); // tabs used meanwhile did not get a page: show them as asleep
+    return pagesClosed && results.every((r) => r.status === 'fulfilled');
+  }
+
+  /** Remove what Orbit itself stored about an isolated workspace, outside its web session. */
+  private forgetIsolatedRecords(workspaceId: string): void {
     const partition = `persist:ws-${workspaceId}`;
     this.sessionPolicy.clearPartitionPermissions(partition);
     this.viewManager.clearPartitionFaviconCache(partition);
-    const ses = session.fromPartition(partition);
-    void ses.clearStorageData().catch(() => {});
-    void ses.clearCache().catch(() => {});
     this.history.clearScope(workspaceId);
     this.faviconStore.clearScope(workspaceId);
     this.closedTabStack = this.closedTabStack.filter((c) => c.workspaceId !== workspaceId);
@@ -853,11 +920,19 @@ export class BrowserController {
   }
 
   deleteWorkspace(workspaceId: string, clearIsolatedData = false): boolean {
+    return this.removeWorkspace(workspaceId, clearIsolatedData) !== null;
+  }
+
+  /**
+   * Returns null when the workspace was not deleted; otherwise a promise that tells whether its
+   * private data is gone (also true when there was nothing to clear).
+   */
+  private removeWorkspace(workspaceId: string, clearIsolatedData: boolean): Promise<boolean> | null {
     const idx = this.workspaces.findIndex((w) => w.id === workspaceId);
-    if (idx === -1) return false;
+    if (idx === -1) return null;
     const deletedWs = this.workspaces[idx];
     const nonEphemeralCount = this.workspaces.filter((w) => !w.ephemeral).length;
-    if (!deletedWs.ephemeral && nonEphemeralCount <= 1) return false;
+    if (!deletedWs.ephemeral && nonEphemeralCount <= 1) return null;
 
     const deletedPartition = this.getWorkspacePartition(deletedWs);
     if (!deletedWs.ephemeral) {
@@ -868,7 +943,7 @@ export class BrowserController {
       );
       if (!snapshot) {
         this.onToast('Güvenlik yedeği alınamadığı için workspace silinmedi.');
-        return false;
+        return null;
       }
     }
 
@@ -881,19 +956,16 @@ export class BrowserController {
     this.ephemeralZoomFactors.delete(workspaceId);
     this.ephemeralAdblockOverrides.delete(workspaceId);
 
-    if (shouldClearWorkspaceDataOnDelete(deletedWs, deletedPartition, clearIsolatedData)) {
-      if (deletedWs.ephemeral) {
-        this.sessionPolicy.clearPartitionPermissions(deletedPartition);
-        this.viewManager.clearPartitionFaviconCache(deletedPartition);
-        const ses = session.fromPartition(deletedPartition);
-        void ses.clearStorageData().catch(() => {});
-        void ses.clearCache().catch(() => {});
-      } else {
-        this.purgeIsolatedData(deletedWs.id);
-      }
-    } else if (!deletedWs.isolated && this.hasLeftoverIsolatedData(deletedWs.id)) {
-      // Data from when this workspace was isolated would be unreachable from now on
-      this.purgeIsolatedData(deletedWs.id);
+    // Data from when a shared workspace was isolated would be unreachable from now on
+    const purgeIsolated =
+      !deletedWs.ephemeral &&
+      (shouldClearWorkspaceDataOnDelete(deletedWs, deletedPartition, clearIsolatedData) ||
+        (!deletedWs.isolated && this.hasLeftoverIsolatedData(deletedWs.id)));
+    if (deletedWs.ephemeral) {
+      this.sessionPolicy.clearPartitionPermissions(deletedPartition);
+      this.viewManager.clearPartitionFaviconCache(deletedPartition);
+    } else if (purgeIsolated) {
+      this.forgetIsolatedRecords(deletedWs.id);
     }
 
     this.tabs = this.tabs.filter((t) => t.workspaceId !== workspaceId || t.essential);
@@ -917,10 +989,17 @@ export class BrowserController {
       this.activeWorkspaceId = nextWs.id;
     }
 
-    this.persist(true);
+    // Only now: every page of the deleted session, Essentials included, has been told to close
+    const cleared = deletedWs.ephemeral
+      ? this.clearSessionData(deletedPartition)
+      : purgeIsolated
+        ? this.clearSessionData(`persist:ws-${deletedWs.id}`)
+        : Promise.resolve(true);
+
+    this.persist(true, purgeIsolated);
     this.syncActiveView();
     this.broadcastImmediate();
-    return true;
+    return cleared;
   }
 
   switchWorkspace(workspaceId: string): void {
@@ -983,8 +1062,8 @@ export class BrowserController {
         ? `"${ws.name}" workspace oturumu temizlensin mi?`
         : 'Ortak oturum çerezleri temizlensin mi?',
       detail: ws.isolated
-        ? 'Bu alandaki tüm hesap girişleri, çerezler ve site izinleri kalıcı olarak silinir. Geçmiş korunur, diğer workspace\'ler etkilenmez.'
-        : 'Bu workspace "Ortak Oturum" kullandığı için ortak oturumu paylaşan TÜM workspace\'lerdeki girişler, çerezler ve site izinleri temizlenir. Geçmiş korunur.',
+        ? 'Bu alandaki tüm hesap girişleri, çerezler ve site izinleri kalıcı olarak silinir. Geçmiş korunur, diğer workspace\'ler etkilenmez.\n\nBu alandaki açık sayfalar yeniden yüklenir; kaydedilmemiş form verileri kaybolur.'
+        : 'Bu workspace "Ortak Oturum" kullandığı için ortak oturumu paylaşan TÜM workspace\'lerdeki girişler, çerezler ve site izinleri temizlenir. Geçmiş korunur.\n\nOrtak oturumdaki açık sayfalar yeniden yüklenir; kaydedilmemiş form verileri kaybolur.',
       buttons: ['Evet, Temizle', 'İptal'],
       defaultId: 1,
       cancelId: 1,
@@ -994,18 +1073,17 @@ export class BrowserController {
     if (confirmRes.response !== 0) return;
 
     const partition = this.getWorkspacePartition(ws);
-    const ses = session.fromPartition(partition);
-    await ses.clearStorageData();
-    await ses.clearCache();
+    const cleared = await this.clearSessionData(partition);
+    if (this.shuttingDown) return;
     this.sessionPolicy.clearPartitionPermissions(partition);
     this.viewManager.clearPartitionFaviconCache(partition);
-
-    const activeTab = this.getActiveTab();
-    if (activeTab && activeTab.workspaceId === workspaceId && activeTab.url) {
-      const view = this.viewManager.getView(activeTab.id);
-      view?.webContents.reload();
-    }
-    this.onToast('Oturum ve çerezler temizlendi.');
+    this.syncActiveView();
+    this.broadcastImmediate();
+    this.onToast(
+      cleared
+        ? 'Oturum ve çerezler temizlendi.'
+        : 'Oturum verilerinin tamamı silinemedi. Lütfen yeniden deneyin.'
+    );
   }
 
   clearWorkspacePermissions(workspaceId: string): void {
@@ -1084,10 +1162,13 @@ export class BrowserController {
       this.stampTabDeactivated(this.getActiveTab());
     }
 
-    const tab = this.createRuntimeTab(ws.id, { url: safeUrl, activate });
+    const storedUrl = stripUrlCredentials(safeUrl);
+    const tab = this.createRuntimeTab(ws.id, { url: storedUrl, activate });
 
     this.tabs.push(tab);
 
+    // The tab keeps no credentials, so load the full address before anything loads `tab.url`
+    if (storedUrl !== safeUrl) this.viewManager.loadUrlInTab(tab, safeUrl);
     if (activate) {
       this.activeWorkspaceId = ws.id;
       ws.activeTabId = tab.id;
@@ -1101,9 +1182,16 @@ export class BrowserController {
     return tab;
   }
 
+  /** An Essential runs in a normal session, so its visits would be recorded despite the private workspace. */
+  private refuseEssentialInPrivate(...tabs: Array<Tab | undefined>): boolean {
+    if (!this.getActiveWorkspace().ephemeral || !tabs.some((t) => t?.essential)) return false;
+    this.onToast('Essentials sekmeleri gizli alanda açılamaz. Önce normal bir alana geçin.');
+    return true;
+  }
+
   activateTab(tabId: string): void {
     const tab = this.tabs.find((t) => t.id === tabId);
-    if (!tab) return;
+    if (!tab || this.refuseEssentialInPrivate(tab)) return;
 
     const prev = this.getActiveTab();
     if (prev && prev.id !== tab.id) {
@@ -1352,6 +1440,7 @@ export class BrowserController {
     if (!tabA) return;
 
     let tabB = tabIdB ? this.tabs.find((t) => t.id === tabIdB && t.id !== tabA.id) : undefined;
+    if (this.refuseEssentialInPrivate(tabA, tabB)) return;
     if (!tabB) {
       // Pick another tab in the workspace or create a fresh right-pane New Tab
       const other = this.getVisualWorkspaceTabs(ws.id).find((t) => t.id !== tabA.id);
@@ -1453,8 +1542,8 @@ export class BrowserController {
         ? `"${ws.name}" geçmişi temizlensin mi?`
         : 'Ortak oturumun geçmişi temizlensin mi?',
       detail: ws.isolated
-        ? 'Bu alanın geçmişi ve kapatılan sekme listesi kalıcı olarak silinir. Daha önce alınmış yedekler değişmez.'
-        : `Ortak oturum kullanan TÜM alanların (${sharedNames}) geçmişi ve kapatılan sekme listesi kalıcı olarak silinir. Daha önce alınmış yedekler değişmez.`,
+        ? 'Bu alanın geçmişi ve kapatılan sekme listesi kalıcı olarak silinir. Daha önce alınmış yedekler değişmez; onları Yedekleme ekranından tek tek silebilirsiniz.'
+        : `Ortak oturum kullanan TÜM alanların (${sharedNames}) geçmişi ve kapatılan sekme listesi kalıcı olarak silinir. Daha önce alınmış yedekler değişmez; onları Yedekleme ekranından tek tek silebilirsiniz.`,
       buttons: ['Evet, Temizle', 'İptal'],
       defaultId: 1,
       cancelId: 1,
@@ -1478,7 +1567,7 @@ export class BrowserController {
         const owner = this.workspaces.find((w) => w.id === c.workspaceId);
         return (owner ? this.getWorkspaceHistoryScope(owner) : 'shared') !== scope;
       });
-      this.persist(true);
+      this.persist(true, true);
     }
     this.onToast(ws.isolated ? `"${ws.name}" geçmişi temizlendi.` : 'Ortak geçmiş temizlendi.');
   }
@@ -1714,6 +1803,32 @@ export class BrowserController {
     this.broadcastImmediate();
   }
 
+  /** Forget the camera/microphone access of the open page and reload it, which also ends a capture. */
+  async confirmAndRevokeMediaAccess(tabId: string): Promise<boolean> {
+    const tab = this.tabs.find((t) => t.id === tabId);
+    const grants = tab?.mediaGrants;
+    if (!grants?.length) return false;
+    const partition = this.getTabPartition(tabId);
+    const sites = Array.from(new Set(grants.map((g) => g.origin))).join(', ');
+    const label = getMediaPermissionLabel(
+      grants.map((g) => (g.kind === 'camera' ? 'media:video' : 'media:audio'))
+    );
+    const res = await dialog.showMessageBox(this.window, {
+      type: 'question',
+      title: 'Kamera / Mikrofon Erişimi',
+      message: `${label} erişimi kaldırılsın mı?`,
+      detail: `Erişim verilen site: ${sites}\n\nİzin unutulur ve sekme yeniden yüklenir. Site bir sonraki kullanımda yeniden sorar.`,
+      buttons: ['Kaldır ve Yenile', 'İptal'],
+      defaultId: 1,
+      cancelId: 1,
+      noLink: true,
+    });
+    if (res.response !== 0) return false;
+    this.sessionPolicy.forgetMediaGrants(partition, grants);
+    this.reload(tabId);
+    return true;
+  }
+
   // --- Navigation, Zoom & Find ---
 
   navigate(rawInput: string, tabId?: string): void {
@@ -1743,7 +1858,7 @@ export class BrowserController {
       return;
     }
 
-    tab.url = intent.url;
+    tab.url = stripUrlCredentials(intent.url);
     tab.sleeping = false;
     tab.explicitlySlept = false;
     tab.error = null;
@@ -1950,8 +2065,8 @@ export class BrowserController {
 
   // --- Downloads ---
 
-  openDownload(id: string): void {
-    this.sessionPolicy.openDownload(id);
+  openDownload(id: string): Promise<void> {
+    return this.sessionPolicy.openDownload(id);
   }
 
   showDownloadInFolder(id: string): void {
@@ -1964,6 +2079,27 @@ export class BrowserController {
 
   clearDownloads(): void {
     this.sessionPolicy.clearFinishedDownloads();
+  }
+
+  // --- Snapshots ---
+
+  async confirmAndDeleteSnapshot(filename: string): Promise<{ ok: boolean; error?: string }> {
+    const snapshot = this.storage.listSnapshots().find((s) => s.filename === filename);
+    if (!snapshot) return { ok: false, error: 'Yedek bulunamadı.' };
+    const res = await dialog.showMessageBox(this.window, {
+      type: 'warning',
+      title: 'Yedeği Sil',
+      message: `${new Date(snapshot.timestamp).toLocaleString('tr-TR')} tarihli yedek silinsin mi?`,
+      detail: `Bu yedekte ${snapshot.workspaceCount} workspace ve ${snapshot.tabCount} sekme var. Silinen yedek geri getirilemez.`,
+      buttons: ['Sil', 'İptal'],
+      defaultId: 1,
+      cancelId: 1,
+      noLink: true,
+    });
+    if (res.response !== 0) return { ok: false };
+    return this.storage.deleteSnapshot(filename)
+      ? { ok: true }
+      : { ok: false, error: 'Dosya silinemedi. Başka bir program kullanıyor olabilir.' };
   }
 
   // --- Settings, Adblock Allowlist & Metrics ---
@@ -2095,17 +2231,24 @@ export class BrowserController {
     if (res.response !== 0) return false;
 
     const clearIsolatedData = isIsolatedPersistent ? Boolean(res.checkboxChecked) : false;
-    const deleted = this.deleteWorkspace(workspaceId, clearIsolatedData);
-    if (deleted) {
+    const dataCleared = this.removeWorkspace(workspaceId, clearIsolatedData);
+    if (!dataCleared) return false;
+    if (!(await dataCleared)) {
       this.onToast(
         ws.ephemeral
-          ? 'Gizli alan kapatıldı.'
-          : clearIsolatedData
-            ? 'Workspace ve oturum verileri silindi (öncesi yedeklendi).'
-            : 'Workspace silindi (öncesi yedeklendi).'
+          ? 'Gizli alan kapatıldı ama geçici verilerinin tamamı silinemedi. Orbit kapanınca silinir.'
+          : 'Workspace silindi (öncesi yedeklendi) ama oturum verilerinin tamamı silinemedi.'
       );
+      return true;
     }
-    return deleted;
+    this.onToast(
+      ws.ephemeral
+        ? 'Gizli alan kapatıldı.'
+        : clearIsolatedData
+          ? 'Workspace ve oturum verileri silindi (öncesi yedeklendi).'
+          : 'Workspace silindi (öncesi yedeklendi).'
+    );
+    return true;
   }
 
   showWorkspaceContextMenu(workspaceId: string): void {

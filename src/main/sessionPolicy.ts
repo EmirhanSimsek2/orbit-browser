@@ -9,12 +9,13 @@ import {
 } from 'electron';
 import fs from 'node:fs';
 import path from 'node:path';
-import type { BrowserSettings, DownloadItemState } from '../shared/types';
+import type { BrowserSettings, DownloadItemState, MediaGrant } from '../shared/types';
 import { AdblockEngine } from './adblockEngine';
 import { writeFileAtomicSync } from './storage';
 import {
   buildChromeUserAgent,
   getMediaPermissionLabel,
+  isRunnableFile,
   migratePermissionEntries,
   resolveMediaPermissionKeys,
   rewriteUserAgentHeader,
@@ -45,6 +46,18 @@ const PROMPTABLE_PERMISSIONS: Record<string, string> = {
 
 type PermissionDecision = 'allow' | 'deny';
 
+const MEDIA_GRANT_KINDS = { 'media:video': 'camera', 'media:audio': 'microphone' } as const;
+
+/** Host a file came from; `blob:` downloads belong to the page that created them. */
+function downloadSourceHost(url: string): string {
+  try {
+    const parsed = new URL(url);
+    return parsed.hostname || new URL(parsed.origin).hostname || 'Bilinmeyen kaynak';
+  } catch {
+    return 'Bilinmeyen kaynak';
+  }
+}
+
 /** After "İptal", the same site cannot raise another external-app dialog for this long. */
 const EXTERNAL_DENY_COOLDOWN_MS = 10_000;
 
@@ -56,7 +69,9 @@ export class SessionPolicy {
   private onDownloadsChanged: () => void;
   private configuredPartitions = new Set<string>();
   private permissionMemory = new Map<string, PermissionDecision>();
-  private activeMediaWebContents = new Set<number>();
+  private onMediaGrantsChanged: (webContentsId: number) => void;
+  /** Camera/microphone access given to the current page of each WebContents. */
+  private mediaGrants = new Map<number, MediaGrant[]>();
   private downloads = new Map<string, { state: DownloadItemState; item?: DownloadItem }>();
   private externalPromptInFlight = false;
   private externalDeniedUntil = new Map<string, number>();
@@ -68,13 +83,15 @@ export class SessionPolicy {
     dataDir: string,
     getSettings: () => BrowserSettings,
     isAdblockPaused: (partition: string, host: string) => boolean,
-    onDownloadsChanged: () => void
+    onDownloadsChanged: () => void,
+    onMediaGrantsChanged: (webContentsId: number) => void
   ) {
     this.window = window;
     this.permissionsPath = path.join(dataDir, 'permissions.json');
     this.getSettings = getSettings;
     this.isAdblockPaused = isAdblockPaused;
     this.onDownloadsChanged = onDownloadsChanged;
+    this.onMediaGrantsChanged = onMediaGrantsChanged;
     this.adblockEngine = new AdblockEngine(dataDir);
     void this.adblockEngine.ensureUpToDate((url) => net.fetch(url));
     this.loadPermissions();
@@ -121,11 +138,38 @@ export class SessionPolicy {
   }
 
   hasActiveMediaPermission(webContentsId: number): boolean {
-    return this.activeMediaWebContents.has(webContentsId);
+    return this.mediaGrants.has(webContentsId);
+  }
+
+  getMediaGrants(webContentsId: number): MediaGrant[] {
+    return this.mediaGrants.get(webContentsId) ?? [];
+  }
+
+  private recordMediaGrants(
+    webContentsId: number,
+    origin: string,
+    keys: ReadonlyArray<keyof typeof MEDIA_GRANT_KINDS>
+  ): void {
+    const known = this.getMediaGrants(webContentsId);
+    const added = keys
+      .map((key) => ({ kind: MEDIA_GRANT_KINDS[key], origin }))
+      .filter((g) => !known.some((k) => k.kind === g.kind && k.origin === g.origin));
+    if (added.length === 0) return;
+    this.mediaGrants.set(webContentsId, [...known, ...added]);
+    this.onMediaGrantsChanged(webContentsId);
+  }
+
+  /** Forget the remembered decisions behind these grants, so the site has to ask again. */
+  forgetMediaGrants(partition: string, grants: readonly MediaGrant[]): void {
+    for (const { kind, origin } of grants) {
+      const key = kind === 'camera' ? 'media:video' : 'media:audio';
+      this.permissionMemory.delete(`${partition}|${origin}|${key}`);
+    }
+    if (partition.startsWith('persist:')) this.savePermissions();
   }
 
   clearWebContentsTracking(webContentsId: number): void {
-    this.activeMediaWebContents.delete(webContentsId);
+    if (this.mediaGrants.delete(webContentsId)) this.onMediaGrantsChanged(webContentsId);
   }
 
   clearPartitionPermissions(partition: string): void {
@@ -149,11 +193,26 @@ export class SessionPolicy {
       .slice(0, 30);
   }
 
-  openDownload(downloadId: string): void {
-    const entry = this.downloads.get(downloadId);
-    if (entry?.state.savePath && entry.state.state === 'completed') {
-      void shell.openPath(entry.state.savePath);
-    }
+  async openDownload(downloadId: string): Promise<void> {
+    const download = this.downloads.get(downloadId)?.state;
+    if (!download?.savePath || download.state !== 'completed') return;
+    // The saved name decides what Windows runs, not the name the site suggested
+    if (isRunnableFile(download.savePath) && !(await this.confirmRunDownload(download))) return;
+    void shell.openPath(download.savePath);
+  }
+
+  private async confirmRunDownload(download: DownloadItemState): Promise<boolean> {
+    const res = await dialog.showMessageBox(this.window, {
+      type: 'warning',
+      title: 'İndirilen Dosyayı Aç',
+      message: `"${path.basename(download.savePath)}" açılsın mı?`,
+      detail: `Kaynak: ${downloadSourceHost(download.url)}\n\nBu dosya türü program çalıştırabilir veya bilgisayarınızda değişiklik yapabilir. Yalnızca kaynağına güveniyorsanız açın.`,
+      buttons: ['Aç', 'İptal'],
+      defaultId: 1,
+      cancelId: 1,
+      noLink: true,
+    });
+    return res.response === 0;
   }
 
   showDownloadInFolder(downloadId: string): void {
@@ -288,18 +347,14 @@ export class SessionPolicy {
           (subkey) => this.permissionMemory.get(`${partition}|${origin}|${subkey}`) !== 'allow'
         );
         if (undecided.length === 0) {
-          if (!wc.isDestroyed()) {
-            this.activeMediaWebContents.add(wc.id);
-          }
+          if (!wc.isDestroyed()) this.recordMediaGrants(wc.id, origin, subkeys);
           callback(true);
           return;
         }
         const mediaLabel = getMediaPermissionLabel(undecided);
         void this.promptForPermissionKeys(partition, origin, undecided, mediaLabel).then(
           (allowed) => {
-            if (allowed && !wc.isDestroyed()) {
-              this.activeMediaWebContents.add(wc.id);
-            }
+            if (allowed && !wc.isDestroyed()) this.recordMediaGrants(wc.id, origin, subkeys);
             callback(allowed);
           }
         );

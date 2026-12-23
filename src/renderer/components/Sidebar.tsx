@@ -40,7 +40,7 @@ import type {
 import { getWorkspaceAccentPreview } from '../../shared/themeModel';
 import { bookmarkKey } from '../bookmarkKey';
 import { useStableCallback } from '../hooks';
-import { TabRow } from './TabRow';
+import { MediaAccessButton, TabRow } from './TabRow';
 import { WorkspaceIcon } from './WorkspaceIcon';
 
 export const SIDEBAR_MIN_WIDTH = 204;
@@ -267,7 +267,8 @@ const SidebarImpl: React.FC<SidebarProps> = ({
     };
   }, [drawer, historyTab, historyQuery, activeWorkspace.id, tabs.length, onToast]);
 
-  const essentialTabs = tabs.filter((t) => t.essential);
+  // Essentials run in normal sessions, so a private workspace neither shows nor opens them
+  const essentialTabs = activeWorkspace.ephemeral ? [] : tabs.filter((t) => t.essential);
   const wsTabs = tabs.filter((t) => t.workspaceId === activeWorkspace.id && !t.essential);
   const pinnedTabs = wsTabs.filter((t) => t.pinned);
   const wsFolders = folders.filter((f) => f.workspaceId === activeWorkspace.id);
@@ -391,6 +392,7 @@ const SidebarImpl: React.FC<SidebarProps> = ({
             </button>
             {activeTab?.url && (
               <>
+                <MediaAccessButton tab={activeTab} className="micro-btn is-accent" />
                 <button
                   type="button"
                   className={`micro-btn ${isActiveBookmarked ? 'is-accent' : ''}`}

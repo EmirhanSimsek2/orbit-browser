@@ -43,6 +43,24 @@ export function sanitizePageUrl(raw: string): string | null {
   }
 }
 
+/** Remove `user:pass@` from a web address. Credentials are used to load a page, never kept. */
+export function stripUrlCredentials(url: string): string {
+  try {
+    const parsed = new URL(url);
+    if (!/^https?:$/.test(parsed.protocol) || (!parsed.username && !parsed.password)) return url;
+    parsed.username = '';
+    parsed.password = '';
+    return parsed.toString();
+  } catch {
+    return url;
+  }
+}
+
+/** The same for a stored title: a page without a title is listed under its address. */
+export function stripTitleCredentials(title: string): string {
+  return title.replace(/^(https?:\/\/)[^/?#\s]*@/i, '$1');
+}
+
 /** Check if a URL is a safe external OS handoff (mailto:, tel:). */
 export function isSafeExternalProtocol(raw: string): boolean {
   try {

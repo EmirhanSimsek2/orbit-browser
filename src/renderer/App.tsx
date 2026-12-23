@@ -31,9 +31,10 @@ import { ipcErrorText } from './ipcError';
 import { describeTabError } from './netErrors';
 import { shareState } from './stateSharing';
 import { applyWorkspaceAppearanceToRoot } from './themeDom';
-import { AuthDialog } from './components/AuthDialog';
+import { AuthDialog, visibleAuthRequests } from './components/AuthDialog';
 import { ErrorScreen } from './components/ErrorScreen';
 import { Sidebar, SIDEBAR_MAX_WIDTH, SIDEBAR_MIN_WIDTH } from './components/Sidebar';
+import { MediaAccessButton } from './components/TabRow';
 import { TopNotices } from './components/TopNotices';
 import { NewTabPage } from './components/NewTabPage';
 import { WorkspaceModal } from './components/WorkspaceModal';
@@ -91,8 +92,9 @@ export const App: React.FC = () => {
     seq: number;
   } | null>(null);
   const [authQueue, setAuthQueue] = useState<AuthPromptRequest[]>([]);
+  const visibleAuth = visibleAuthRequests(authQueue, state);
   // Typing in the omnibar must never leak into a sign-in form, so the prompt waits until it closes
-  const authRequest = omnibar.open ? null : (authQueue[0] ?? null);
+  const authRequest = omnibar.open ? null : (visibleAuth[0] ?? null);
 
   const viewportRef = useRef<HTMLDivElement | null>(null);
   const sidebarHostRef = useRef<HTMLDivElement | null>(null);
@@ -104,8 +106,6 @@ export const App: React.FC = () => {
   const anyOverlayOpenRef = useRef(false);
   /** Set by palette commands that open a sidebar field: closing the palette must not focus the page. */
   const keepShellFocusRef = useRef(false);
-  const authQueueRef = useRef<AuthPromptRequest[]>([]);
-  authQueueRef.current = authQueue;
   const findOpenRef = useRef(false);
   findOpenRef.current = findOpen;
 
@@ -312,12 +312,10 @@ export const App: React.FC = () => {
     };
   }, [anyOverlayOpen]);
 
-  const resolveCurrentAuth = useCallback(
-    (credentials: { username: string; password: string } | null) => {
-      const current = authQueueRef.current[0];
-      if (!current) return;
-      setAuthQueue((prev) => prev.filter((r) => r.requestId !== current.requestId));
-      void window.orbit.respondAuth(current.requestId, credentials);
+  const resolveAuth = useCallback(
+    (requestId: string, credentials: { username: string; password: string } | null) => {
+      setAuthQueue((prev) => prev.filter((r) => r.requestId !== requestId));
+      void window.orbit.respondAuth(requestId, credentials);
     },
     []
   );
@@ -825,6 +823,15 @@ export const App: React.FC = () => {
 
   return (
     <div className="app-shell">
+      {/* Main keeps the page below this line while it is shown */}
+      {!showChrome && state.fullscreenHintHost && (
+        <div className="fullscreen-hint" role="status">
+          <span className="host">
+            <bdi>{state.fullscreenHintHost}</bdi>
+          </span>
+          <span>tam ekranda · çıkmak için Esc</span>
+        </div>
+      )}
       {showChrome && (
         <div className="win-strip">
           <div className="win-strip-left no-drag">
@@ -923,6 +930,9 @@ export const App: React.FC = () => {
                 {isHttps ? <Lock size={11} /> : <Globe size={11} />}
                 <span>{activeHostLabel || activeWorkspace.name}</span>
               </button>
+            )}
+            {showTopDomainPill && !toast && activeTab && (
+              <MediaAccessButton tab={activeTab} className="micro-btn is-accent no-drag" />
             )}
             {toastInStrip && toast && (
               <div className="strip-toast no-drag" role="status" aria-live="polite" title={toast}>
@@ -1167,8 +1177,8 @@ export const App: React.FC = () => {
         <AuthDialog
           key={authRequest.requestId}
           request={authRequest}
-          waiting={authQueue.length - 1}
-          onResolve={resolveCurrentAuth}
+          waiting={visibleAuth.length - 1}
+          onResolve={(credentials) => resolveAuth(authRequest.requestId, credentials)}
         />
       )}
     </div>

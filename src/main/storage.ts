@@ -23,7 +23,12 @@ import {
   MAX_THEME_TEMPLATES,
   normalizeAppearance,
 } from '../shared/themeModel';
-import { bookmarkUrlKey, sanitizeStoredTabUrl } from './urlUtils';
+import {
+  bookmarkUrlKey,
+  sanitizeStoredTabUrl,
+  stripTitleCredentials,
+  stripUrlCredentials,
+} from './urlUtils';
 
 const DEBOUNCE_MS = 350;
 const MAX_WAIT_MS = 2000;
@@ -194,7 +199,11 @@ function sanitizeBookmarks(
   return out;
 }
 
-function sanitizeClosedTabs(raw: unknown, allowFile: boolean): ClosedTabItem[] {
+function sanitizeClosedTabs(
+  raw: unknown,
+  allowFile: boolean,
+  report?: SanitizeReport
+): ClosedTabItem[] {
   if (!Array.isArray(raw)) return [];
   const out: ClosedTabItem[] = [];
   const seenIds = new Set<string>();
@@ -204,8 +213,9 @@ function sanitizeClosedTabs(raw: unknown, allowFile: boolean): ClosedTabItem[] {
     if (!item || typeof item !== 'object') continue;
     const c = item as Partial<ClosedTabItem>;
     if (typeof c.url !== 'string') continue;
-    const cleanUrl = sanitizeStoredTabUrl(c.url, { allowFile });
-    if (!cleanUrl) continue;
+    const storedUrl = sanitizeStoredTabUrl(c.url, { allowFile });
+    if (!storedUrl) continue;
+    const { url: cleanUrl, title } = scrubCredentials(storedUrl, c.title, report);
     const id = sanitizeSafeId(c.id, 'closed', seenIds);
     const workspaceId =
       typeof c.workspaceId === 'string' && SAFE_ID_RE.test(c.workspaceId)
@@ -214,7 +224,7 @@ function sanitizeClosedTabs(raw: unknown, allowFile: boolean): ClosedTabItem[] {
     out.push({
       id,
       workspaceId,
-      title: typeof c.title === 'string' && c.title.trim() ? c.title.trim().slice(0, 200) : cleanUrl,
+      title: title || cleanUrl,
       url: cleanUrl,
       favicon: sanitizeFavicon(c.favicon),
       pinned: Boolean(c.pinned),
@@ -408,6 +418,8 @@ export function createInitialState(): PersistedBrowserState {
 /** Counts user content that sanitizing could not keep, so the caller can preserve the raw file. */
 export interface SanitizeReport {
   dropped: number;
+  /** Set when a stored address contained `user:pass@`, so the files on disk must be rewritten. */
+  hadCredentials?: boolean;
 }
 
 export interface SanitizeOptions {
@@ -418,6 +430,19 @@ export interface SanitizeOptions {
 
 function noteDropped(report?: SanitizeReport): void {
   if (report) report.dropped++;
+}
+
+/** Address and title of a stored tab without `user:pass@` (older versions saved it). */
+function scrubCredentials(
+  storedUrl: string,
+  rawTitle: unknown,
+  report?: SanitizeReport
+): { url: string; title: string } {
+  const storedTitle = typeof rawTitle === 'string' ? rawTitle.trim() : '';
+  const url = stripUrlCredentials(storedUrl);
+  const title = stripTitleCredentials(storedTitle);
+  if (report && (url !== storedUrl || title !== storedTitle)) report.hadCredentials = true;
+  return { url, title: title.slice(0, 200) };
 }
 
 // Page-internal addresses that cannot be reopened anyway; clearing them loses nothing
@@ -564,16 +589,15 @@ export function sanitizeState(raw: unknown, opts: SanitizeOptions = {}): Persist
       tabIdRemap.set(rawTabId, safeTabId);
     }
 
-    const cleanUrl = sanitizeStoredTabUrl(t.url, { allowFile });
+    const { url: cleanUrl, title: cleanTitle } = scrubCredentials(
+      sanitizeStoredTabUrl(t.url, { allowFile }),
+      t.title,
+      report
+    );
     if (!cleanUrl && typeof t.url === 'string' && t.url.trim() && !UNRESTORABLE_URL_RE.test(t.url.trim())) {
       noteDropped(report);
     }
-    const title =
-      typeof t.title === 'string' && t.title.trim()
-        ? t.title.trim().slice(0, 200)
-        : cleanUrl
-          ? cleanUrl
-          : 'Yeni Sekme';
+    const title = cleanTitle || cleanUrl || 'Yeni Sekme';
 
     const isEssential = Boolean(t.essential);
     const rawFolderId = typeof t.folderId === 'string' ? t.folderId : null;
@@ -649,7 +673,7 @@ export function sanitizeState(raw: unknown, opts: SanitizeOptions = {}): Persist
     folders,
     tabs,
     bookmarks: sanitizeBookmarks(obj.bookmarks, wsIdSet, wsIdRemap, report),
-    closedTabs: sanitizeClosedTabs(obj.closedTabs, allowFile),
+    closedTabs: sanitizeClosedTabs(obj.closedTabs, allowFile, report),
     themeTemplates: sanitizeThemeTemplates(obj.themeTemplates),
     settings: sanitizeSettings(obj.settings),
   };
@@ -768,7 +792,14 @@ const SNAPSHOT_NAME_RE =
 type SnapshotIndexEntry = Pick<SnapshotMeta, 'filename' | 'timestamp' | 'reason'>;
 
 type StateFileRead =
-  | { status: 'ok'; state: PersistedBrowserState; raw: string; lossy: boolean; newerVersion: boolean }
+  | {
+      status: 'ok';
+      state: PersistedBrowserState;
+      raw: string;
+      lossy: boolean;
+      newerVersion: boolean;
+      hadCredentials: boolean;
+    }
   | { status: 'missing' | 'corrupt' | 'unreadable' };
 
 export class StorageEngine {
@@ -796,6 +827,9 @@ export class StorageEngine {
   /** Files whose content is not safe elsewhere yet; they must be set aside before being overwritten. */
   private unpreserved = new Set<string>();
   private startupNotice: string | null = null;
+  /** .bak still holds data the user cleared, so it must get the content of state.json. */
+  private backupSyncPending = false;
+  private failedBackupSyncs = 0;
 
   /**
    * `onSaveError` fires once per failure streak; `onSaveStatusChanged` fires whenever
@@ -850,6 +884,7 @@ export class StorageEngine {
         raw: file.raw,
         lossy: report.dropped > 0,
         newerVersion: typeof parsed.version === 'number' && parsed.version > 2,
+        hadCredentials: Boolean(report.hadCredentials),
       };
     } catch {
       return { status: 'corrupt' };
@@ -923,6 +958,7 @@ export class StorageEngine {
         ? 'Kayıtlar daha yeni bir Orbit sürümüne ait. Orijinal dosyanın kopyası veri klasöründe saklandı.'
         : 'Bazı kayıtlar okunamadı ve atlandı. Orijinal dosyanın kopyası veri klasöründe saklandı.';
     }
+    if (result.status === 'ok' && result.hadCredentials) this.backupSyncPending = true;
     return result;
   }
 
@@ -936,7 +972,7 @@ export class StorageEngine {
     const primary = this.loadOwnFile(this.statePath);
     if (primary.status === 'ok') {
       this.lastWrittenStateRaw = primary.raw;
-      if (!primary.lossy && !primary.newerVersion) {
+      if (!primary.lossy && !primary.newerVersion && !primary.hadCredentials) {
         this.lastSavedBody = this.serializeBody(primary.state);
       }
       this.ensureStartupSnapshot(primary.state);
@@ -1037,6 +1073,7 @@ export class StorageEngine {
       this.saveStateImmediate(this.pendingState);
     } else {
       this.clearSaveTimers();
+      this.syncBackupIfPending();
     }
   }
 
@@ -1075,10 +1112,35 @@ export class StorageEngine {
     }
   }
 
-  /** Returns true when `state` is on disk. On failure it stays pending and is retried with backoff. */
-  saveStateImmediate(state: PersistedBrowserState, copyPreviousToBak = true): boolean {
+  /** Give .bak the content of the saved state.json. A failed attempt stays pending and is retried. */
+  private syncBackupIfPending(): void {
+    if (!this.backupSyncPending || this.lastWrittenStateRaw === null) return;
+    try {
+      this.preserveBeforeOverwrite(this.backupPath);
+      writeFileAtomicSync(this.backupPath, this.lastWrittenStateRaw);
+      this.backupSyncPending = false;
+      this.failedBackupSyncs = 0;
+    } catch (err) {
+      console.error('[StorageEngine] Failed to remove cleared data from state.json.bak:', err);
+      const delay =
+        SAVE_RETRY_DELAYS_MS[Math.min(this.failedBackupSyncs, SAVE_RETRY_DELAYS_MS.length - 1)];
+      this.failedBackupSyncs++;
+      this.retryTimer = setTimeout(() => this.flushPendingSave(), delay);
+    }
+  }
+
+  /**
+   * Returns true when `state` is on disk. On failure it stays pending and is retried with backoff.
+   * `syncBackup`: the user cleared data, so .bak must get the new content too, not the previous one.
+   */
+  saveStateImmediate(
+    state: PersistedBrowserState,
+    copyPreviousToBak = true,
+    syncBackup = false
+  ): boolean {
     this.clearSaveTimers();
     this.pendingState = null;
+    if (syncBackup) this.backupSyncPending = true;
 
     try {
       const body = this.serializeBody(state);
@@ -1088,11 +1150,13 @@ export class StorageEngine {
         this.ensureDirs();
         const serialized = `{"updatedAt":${Date.now()},${body.slice(1)}`;
         this.preserveBeforeOverwrite(this.statePath);
-        if (copyPreviousToBak) this.refreshBackup();
+        // While a sync is pending .bak keeps its old content until state.json is safely written
+        if (copyPreviousToBak && !this.backupSyncPending) this.refreshBackup();
         writeFileAtomicSync(this.statePath, serialized);
         this.lastWrittenStateRaw = serialized;
         this.lastSavedBody = body;
       }
+      this.syncBackupIfPending();
       this.failedSaves = 0;
       this.setLastError(null);
       return true;
@@ -1356,6 +1420,21 @@ export class StorageEngine {
     const result = this.readStateFile(path.join(this.snapshotsDir, safeName), true);
     if (result.status === 'corrupt') this.corruptSnapshots.add(safeName);
     return result.status === 'ok' ? result.state : null;
+  }
+
+  /** Permanently delete one snapshot. The name must be exactly one that createSnapshot() produces. */
+  deleteSnapshot(filename: string): boolean {
+    if (typeof filename !== 'string' || path.basename(filename) !== filename) return false;
+    if (!SNAPSHOT_NAME_RE.test(filename)) return false;
+    try {
+      fs.rmSync(path.join(this.snapshotsDir, filename), { force: true });
+    } catch (err) {
+      console.error('[StorageEngine] Failed to delete snapshot:', err);
+      return false;
+    }
+    this.snapshotCache.delete(filename);
+    this.corruptSnapshots.delete(filename);
+    return true;
   }
 
   exportToFile(state: PersistedBrowserState, destPath: string): void {

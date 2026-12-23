@@ -220,6 +220,19 @@ export class SlidingWindowLimiter {
   }
 }
 
+/** File types that run code, change the system or mount a disk when Windows opens them. */
+const RUNNABLE_EXTENSIONS = new Set([
+  'exe', 'msi', 'msix', 'appx', 'bat', 'cmd', 'com', 'scr', 'pif', 'cpl',
+  'ps1', 'vbs', 'vbe', 'js', 'jse', 'wsf', 'hta', 'lnk', 'url', 'reg', 'jar',
+  'iso', 'img', 'vhd', 'vhdx',
+]);
+
+/** Windows ignores letter case and trailing dots or spaces in a file name, so this does too. */
+export function isRunnableFile(fileName: string): boolean {
+  const extension = /\.([^.\\/]+)$/.exec(fileName.replace(/[.\s]+$/, ''))?.[1] ?? '';
+  return RUNNABLE_EXTENSIONS.has(extension.trim().toLowerCase());
+}
+
 export type MediaTypeKind = 'video' | 'audio';
 
 /**

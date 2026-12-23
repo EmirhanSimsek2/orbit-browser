@@ -1,6 +1,32 @@
 import React, { memo } from 'react';
-import { Columns2, Globe, Loader2, Moon, Volume2, VolumeX, X } from 'lucide-react';
+import { Columns2, Globe, Loader2, Mic, Moon, Video, Volume2, VolumeX, X } from 'lucide-react';
 import type { Tab } from '../../shared/types';
+
+/** Shows that the open page was given the camera or microphone; a click asks to take it back. */
+export const MediaAccessButton: React.FC<{ tab: Tab; className: string }> = ({ tab, className }) => {
+  const grants = tab.mediaGrants ?? [];
+  if (grants.length === 0) return null;
+  const camera = grants.some((g) => g.kind === 'camera');
+  const microphone = grants.some((g) => g.kind === 'microphone');
+  const kinds = [camera && 'Kamera', microphone && 'Mikrofon'].filter(Boolean).join(' ve ');
+  const sites = Array.from(new Set(grants.map((g) => g.origin))).join(', ');
+  // Electron does not report live capture, so this must not claim that the device is in use
+  const label = `${kinds} erişimi verildi: ${sites}`;
+  return (
+    <button
+      type="button"
+      className={className}
+      aria-label={`${label}. Erişimi kaldır`}
+      title={`${label}\nKaldırmak için tıkla`}
+      onClick={(e) => {
+        e.stopPropagation();
+        void window.orbit.revokeMediaAccess(tab.id);
+      }}
+    >
+      {camera ? <Video size={12} /> : <Mic size={12} />}
+    </button>
+  );
+};
 
 interface TabRowProps {
   tab: Tab;
@@ -86,6 +112,7 @@ export const TabRow = memo<TabRowProps>(function TabRow({
                 <Moon size={11} />
               </span>
             )}
+            <MediaAccessButton tab={tab} className="tab-mini visible is-accent" />
             {(tab.audible || tab.muted) && (
               <button
                 type="button"
