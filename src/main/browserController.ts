@@ -1153,7 +1153,7 @@ export class BrowserController {
       const intent = resolveUserNavigation(rawUrl, this.settings.searchEngine);
       if (intent.kind === 'web') safeUrl = intent.url;
       else if (intent.kind === 'external') {
-        void this.sessionPolicy.openExternalWithPrompt('Adres Çubuğu', intent.url);
+        void this.sessionPolicy.openExternalWithPrompt('Adres Çubuğu', intent.url, true);
       }
     }
 
@@ -1845,7 +1845,7 @@ export class BrowserController {
       return;
     }
     if (intent.kind === 'external') {
-      void this.sessionPolicy.openExternalWithPrompt('Adres Çubuğu', intent.url);
+      void this.sessionPolicy.openExternalWithPrompt('Adres Çubuğu', intent.url, true);
       return;
     }
     if (intent.kind === 'newtab') {

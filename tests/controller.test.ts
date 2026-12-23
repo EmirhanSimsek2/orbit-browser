@@ -771,6 +771,33 @@ test('the external app prompt shows the whole address, or how much of it is hidd
   }
 });
 
+test('after "İptal" a site has to wait before it asks for an external app again, the user does not', async () => {
+  const { c, open, cleanup } = setup();
+  try {
+    const { wc } = open('https://site.example/');
+    const fromPage = async () => {
+      wc.emit('will-navigate', { preventDefault: () => undefined }, 'mailto:x@example.com');
+      await tick();
+      return stub.dialogs.length;
+    };
+    assert.equal(await fromPage(), 1);
+    assert.equal(await fromPage(), 1, 'silent');
+
+    c.navigate('mailto:x@example.com');
+    await tick();
+    assert.equal(stub.dialogs.length, 2);
+    c.navigate('mailto:x@example.com');
+    await tick();
+    assert.equal(stub.dialogs.length, 3, 'typed again right after "İptal"');
+    c.createTab(undefined, 'mailto:x@example.com', true);
+    await tick();
+    assert.equal(stub.dialogs.length, 4, 'typed in a new tab');
+    assert.equal(await fromPage(), 4, 'the site is still silent');
+  } finally {
+    cleanup();
+  }
+});
+
 test('a long site name cannot hide the real domain in a native dialog', async () => {
   assert.equal(formatSiteForPrompt('https://normal-site.example:8443'), 'https://normal-site.example:8443');
   const fake = `accounts.google.com.${'a'.repeat(60)}.evil.example`;
