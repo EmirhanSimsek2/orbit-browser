@@ -51,8 +51,6 @@ export const stub = {
   clearGate: null as Promise<void> | null,
   /** Order of page closings and session clears. */
   timeline: [] as string[],
-  /** Addresses requested through `net.fetch`. */
-  netFetches: [] as string[],
   /** Requests sent through `net.request`, each followed redirect included. */
   netRequests: [] as Array<{ url: string; credentials?: string }>,
   /** Answers of `net.request` by address; an address without one fails. */
@@ -61,7 +59,6 @@ export const stub = {
   /** Items of the last native menu. */
   menu: [] as Array<{ label?: string; type?: string }>,
   reset(): void {
-    this.netFetches = [];
     this.netRequests = [];
     this.netResponses.clear();
     this.abortedRequests = 0;
@@ -290,10 +287,7 @@ class StubClientRequest extends EventEmitter {
 }
 
 export const net = {
-  fetch: async (url: string) => {
-    stub.netFetches.push(url);
-    throw new Error('offline');
-  },
+  fetch: async () => Promise.reject(new Error('offline')),
   request: (options: { url: string; credentials?: string; redirect?: string }) =>
     new StubClientRequest(options),
 };

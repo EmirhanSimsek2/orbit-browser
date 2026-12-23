@@ -6,6 +6,7 @@ import os from 'node:os';
 import path from 'node:path';
 import type { BaseWindow as ElectronWindow, Input } from 'electron';
 import { BaseWindow, dialog, stub, type StubWebContents } from './electronStub';
+import { AdblockEngine } from '../src/main/adblockEngine';
 import { BrowserController } from '../src/main/browserController';
 import { createInitialState, StorageEngine } from '../src/main/storage';
 import { isRunnableFile, SlidingWindowLimiter } from '../src/main/tabPolicy';
@@ -749,12 +750,13 @@ test('camera and microphone grants are shown on the tab, stay off the disk and c
 test('the external app prompt shows the whole address, or how much of it is hidden', async () => {
   const exact = `mailto:${'a'.repeat(993)}`;
   assert.equal(exact.length, 1000);
-  assert.equal(formatExternalUrlForPrompt(exact), exact);
+  const joined = (text = '') => text.replace(/\n/g, '');
+  assert.equal(joined(formatExternalUrlForPrompt(exact)), exact);
   const long = `mailto:${'a'.repeat(1000)}${'b'.repeat(193)}?cc=end`; // 1207
   const shown = formatExternalUrlForPrompt(long);
-  assert.ok(shown.startsWith(long.slice(0, 700)) && !shown.startsWith(long.slice(0, 701)));
-  assert.ok(shown.endsWith(`\n${long.slice(-200)}`));
-  assert.match(shown, /307 karakter gizlendi/);
+  assert.equal(joined(shown), `${long.slice(0, 700)}… (307 karakter gizlendi) …${long.slice(-200)}`);
+  // Windows cuts longer lines of the dialog
+  assert.ok([exact, long].every((u) => formatExternalUrlForPrompt(u).split('\n').every((l) => l.length <= 40)));
 
   const { c, cleanup } = setup();
   try {
@@ -763,7 +765,7 @@ test('the external app prompt shows the whole address, or how much of it is hidd
     c.navigate(target);
     await tick();
     assert.ok(stub.dialogs.length > 0);
-    assert.ok(stub.dialogs[0].detail?.includes(target));
+    assert.ok(joined(stub.dialogs[0].detail).includes(target));
   } finally {
     cleanup();
   }
@@ -826,42 +828,33 @@ test('downloads of a private workspace are listed and cleared only there, and go
   }
 });
 
-test('filter lists are requested only while the ad blocker is on', async (t) => {
-  t.mock.method(console, 'warn', () => undefined); // the stub is offline
-  t.mock.timers.enable({ apis: ['setInterval', 'setTimeout'] });
+test('filter lists are requested only while the ad blocker is on', (t) => {
+  const update = t.mock.method(AdblockEngine.prototype, 'ensureUpToDate', async () => undefined);
+  t.mock.timers.enable({ apis: ['setInterval'] });
   const HOURS_6 = 6 * 60 * 60 * 1000;
+  const requests = () => {
+    const count = update.mock.callCount();
+    update.mock.resetCalls();
+    return count;
+  };
   const { c, cleanup } = setup();
   try {
-    const requests = async () => {
-      // The library tries a failed list again three times, 500 ms apart
-      for (let i = 0; i < 5; i++) {
-        await tick();
-        t.mock.timers.tick(500);
-      }
-      await tick();
-      const count = stub.netFetches.length;
-      stub.netFetches = [];
-      return count > 0;
-    };
-    assert.equal(await requests(), true, 'at startup');
+    assert.equal(requests(), 1, 'at startup');
     t.mock.timers.tick(HOURS_6);
-    assert.equal(await requests(), true, 'from the timer');
+    assert.equal(requests(), 1, 'from the timer');
 
     c.updateSettings({ adBlockerEnabled: false });
     t.mock.timers.tick(HOURS_6);
-    assert.equal(await requests(), false, 'off');
+    assert.equal(requests(), 0, 'off');
     c.updateSettings({ adBlockerEnabled: true });
-    assert.equal(await requests(), true, 'turned on');
+    assert.equal(requests(), 1, 'turned on');
     c.updateSettings({ sidebarCollapsed: true });
-    assert.equal(await requests(), false, 'another setting');
+    assert.equal(requests(), 0, 'another setting');
   } finally {
     cleanup();
   }
-  await tick();
-  stub.netFetches = [];
   t.mock.timers.tick(HOURS_6);
-  await tick();
-  assert.equal(stub.netFetches.length, 0, 'the timer stops with the controller');
+  assert.equal(requests(), 0, 'the timer stops with the controller');
 });
 
 test('private hosts are recognised by name and by address', () => {

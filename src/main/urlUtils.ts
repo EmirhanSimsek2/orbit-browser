@@ -149,10 +149,15 @@ export function isPrivateHost(hostname: string): boolean {
   return !host.includes('.') || host.endsWith('.localhost') || host.endsWith('.local');
 }
 
-/** An external address for the confirm dialog: complete, or with the size of the hidden part. */
+/**
+ * An external address for the confirm dialog: complete, or with the size of the hidden part.
+ * Windows cuts a line without spaces at the dialog's width ("..."), so it is split into lines that
+ * fit even when they hold only the widest letters.
+ */
 export function formatExternalUrlForPrompt(url: string): string {
-  if (url.length <= 1000) return url;
-  return `${url.slice(0, 700)}\n… (${url.length - 900} karakter gizlendi) …\n${url.slice(-200)}`;
+  const lines = (text: string) => (text.match(/.{1,40}/gsu) ?? []).join('\n');
+  if (url.length <= 1000) return lines(url);
+  return `${lines(url.slice(0, 700))}\n… (${url.length - 900} karakter gizlendi) …\n${lines(url.slice(-200))}`;
 }
 
 const NON_TLD_FILE_EXTENSIONS = new Set([
