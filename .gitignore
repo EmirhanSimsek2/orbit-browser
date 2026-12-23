@@ -6,3 +6,8 @@ npm-debug.log*
 Thumbs.db
 .env
 .env.local
+
+# Local agent workflow files
+docs/handoff/
+.claude/settings.local.json
+.claude/launch.json
