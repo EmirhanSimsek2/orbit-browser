@@ -11,7 +11,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import type { BrowserSettings, DownloadItemState, MediaGrant } from '../shared/types';
 import { AdblockEngine } from './adblockEngine';
-import { writeFileAtomicSync } from './storage';
+import { asidePath, readFileWithRetrySync, writeFileAtomicSync } from './storage';
 import {
   buildChromeUserAgent,
   getMediaPermissionLabel,
@@ -80,6 +80,8 @@ export class SessionPolicy {
   private onDownloadsChanged: () => void;
   private configuredPartitions = new Set<string>();
   private permissionMemory = new Map<string, PermissionDecision>();
+  /** Label for permissions.json when startup could not use it and it must be set aside before a save. */
+  private setAsideBeforeSave: 'corrupt' | 'recovered' | null = null;
   private onMediaGrantsChanged: (webContentsId: number) => void;
   /** Camera/microphone access given to the current page of each WebContents. */
   private mediaGrants = new Map<number, MediaGrant[]>();
@@ -127,25 +129,50 @@ export class SessionPolicy {
   }
 
   private loadPermissions(): void {
-    try {
-      if (!fs.existsSync(this.permissionsPath)) return;
-      const raw = JSON.parse(fs.readFileSync(this.permissionsPath, 'utf-8'));
-      if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return;
-      const { entries, migrated } = migratePermissionEntries(raw as Record<string, unknown>);
-      for (const [key, val] of entries) {
-        this.permissionMemory.set(key, val);
-      }
-      if (migrated) {
-        this.savePermissions();
-      }
-    } catch {
-      // ignore corrupted permissions cache
+    const file = readFileWithRetrySync(this.permissionsPath);
+    if (file.status === 'missing') return;
+    if (file.status === 'unreadable') {
+      console.error('[SessionPolicy] Could not read permissions.json:', file.error);
+      this.setAsideBeforeSave = 'recovered'; // only locked: its content may be fine
+      return;
     }
+    let raw: unknown;
+    try {
+      raw = JSON.parse(file.raw);
+    } catch {
+      raw = null;
+    }
+    if (!raw || typeof raw !== 'object' || Array.isArray(raw)) {
+      this.setAsideBeforeSave = 'corrupt';
+      try {
+        this.setPermissionsFileAside();
+      } catch (err) {
+        console.error('[SessionPolicy] Failed to quarantine permissions.json:', err);
+      }
+      return;
+    }
+    const { entries, migrated } = migratePermissionEntries(raw as Record<string, unknown>);
+    for (const [key, val] of entries) {
+      this.permissionMemory.set(key, val);
+    }
+    if (migrated) {
+      this.savePermissions();
+    }
+  }
+
+  /** Throws while the file cannot be moved, so the caller must not overwrite it. */
+  private setPermissionsFileAside(): void {
+    if (!this.setAsideBeforeSave) return;
+    if (fs.existsSync(this.permissionsPath)) {
+      fs.renameSync(this.permissionsPath, asidePath(this.permissionsPath, this.setAsideBeforeSave));
+    }
+    this.setAsideBeforeSave = null;
   }
 
   private savePermissions(): void {
     try {
       fs.mkdirSync(path.dirname(this.permissionsPath), { recursive: true });
+      this.setPermissionsFileAside();
       const obj: Record<string, PermissionDecision> = {};
       for (const [k, v] of this.permissionMemory) {
         if (k.startsWith('persist:') && !k.endsWith('|openExternal')) {
@@ -153,8 +180,9 @@ export class SessionPolicy {
         }
       }
       writeFileAtomicSync(this.permissionsPath, JSON.stringify(obj, null, 2));
-    } catch {
-      // non-fatal
+    } catch (err) {
+      // Non-fatal: the decisions stay in memory and the next save writes all of them again
+      console.error('[SessionPolicy] Failed to save permissions:', err);
     }
   }
 

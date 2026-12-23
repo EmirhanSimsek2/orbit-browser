@@ -8,6 +8,7 @@ import type { BaseWindow as ElectronWindow, Input } from 'electron';
 import { BaseWindow, dialog, stub, type StubWebContents } from './electronStub';
 import { AdblockEngine } from '../src/main/adblockEngine';
 import { BrowserController } from '../src/main/browserController';
+import { SessionPolicy } from '../src/main/sessionPolicy';
 import { createInitialState, StorageEngine } from '../src/main/storage';
 import { formatAuthPopupWindowTitle, isRunnableFile, SlidingWindowLimiter } from '../src/main/tabPolicy';
 import { formatExternalUrlForPrompt, formatSiteForPrompt, isPrivateHost } from '../src/main/urlUtils';
@@ -28,8 +29,9 @@ function setup() {
     shellFocus: 0,
     auth: [] as AuthPromptRequest[],
   };
+  const win = new BaseWindow();
   const c = new BrowserController(
-    new BaseWindow() as unknown as ElectronWindow,
+    win as unknown as ElectronWindow,
     storage,
     createInitialState(),
     {
@@ -53,7 +55,7 @@ function setup() {
     c.dispose();
     fs.rmSync(dataDir, { recursive: true, force: true });
   };
-  return { c, storage, log, open, hasTab, cleanup };
+  return { c, win, storage, log, open, hasTab, cleanup };
 }
 
 function key(k: string, mods: Partial<Input> = {}): Input {
@@ -1071,6 +1073,268 @@ test('a permission prompt names the embedding page, and "Şimdi Değil" is not r
     await ask(true, wc, 'notifications');
     assert.equal(stub.dialogs.length, 6);
   } finally {
+    cleanup();
+  }
+});
+
+// --- Overlays, fullscreen and native bounds ---
+
+test('opening an overlay ends page fullscreen first and leaves no page above it', () => {
+  const { c, win, open, cleanup } = setup();
+  try {
+    const { wc } = open('https://video.example/');
+    const view = viewOf(wc);
+    wc.emit('enter-html-full-screen');
+    assert.equal(win.fullScreen, true);
+
+    c.setOverlayOpen(true);
+    assert.equal(win.fullScreen, false);
+    assert.equal(c.getState().isHtmlFullscreen, false);
+    assert.ok(wc.executedScripts.some((s) => s.includes('exitFullscreen')));
+    assert.equal(win.children.has(view), false);
+
+    // A request the page made just before the overlay opened arrives late
+    win.setFullScreen(true);
+    wc.emit('enter-html-full-screen');
+    assert.equal(win.fullScreen, false);
+    assert.equal(c.getState().isHtmlFullscreen, false);
+    assert.equal(win.children.has(view), false);
+
+    c.setOverlayOpen(false);
+    assert.equal(win.children.has(view), true);
+    wc.emit('enter-html-full-screen');
+    assert.equal(win.fullScreen, true);
+  } finally {
+    cleanup();
+  }
+});
+
+test('an overlay locks the shortcuts at once but lets a running screenshot finish', async () => {
+  const { c, win, open, hasTab, cleanup } = setup();
+  try {
+    const { tab, wc } = open('https://under.example/');
+    const view = viewOf(wc);
+    let finish = () => {};
+    const hold = () => (wc.captureGate = new Promise((resolve) => (finish = resolve)));
+
+    hold();
+    const shot = c.captureActivePage();
+    c.setOverlayOpen(true);
+    assert.equal(win.children.has(view), true, 'the screenshot needs the page attached');
+    assert.equal(c.handleKeyboardInput(key('w'), 'page'), true);
+    assert.equal(hasTab(tab.id), true, 'Ctrl+W is already swallowed');
+    finish();
+    assert.match((await shot) ?? '', /^data:image\/jpeg;base64,/);
+    await tick();
+    assert.equal(win.children.has(view), false);
+
+    // Closed again before the screenshot is done: the page must stay
+    c.setOverlayOpen(false);
+    hold();
+    const second = c.captureActivePage();
+    c.setOverlayOpen(true);
+    c.setOverlayOpen(false);
+    finish();
+    await second;
+    await tick();
+    assert.equal(win.children.has(view), true);
+  } finally {
+    cleanup();
+  }
+});
+
+test('a screenshot that never finishes cannot keep the page above an overlay', (t) => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const { c, win, open, cleanup } = setup();
+  try {
+    const { wc } = open('https://hung.example/');
+    wc.captureGate = new Promise(() => {});
+    void c.captureActivePage();
+    c.setOverlayOpen(true);
+    t.mock.timers.tick(249);
+    assert.equal(win.children.has(viewOf(wc)), true);
+    t.mock.timers.tick(1);
+    assert.equal(win.children.has(viewOf(wc)), false);
+  } finally {
+    cleanup();
+  }
+});
+
+test('viewport bounds and split ratio ignore values that are not finite numbers', () => {
+  const { c, open, cleanup } = setup();
+  try {
+    const { tab, wc } = open('https://a.example/');
+    c.setViewportBounds({ x: 10, y: 20, width: 800, height: 600 });
+    const good = { x: 10, y: 20, width: 800, height: 600 };
+    assert.deepEqual(viewOf(wc).bounds, good);
+    for (const bad of [{ ...good, x: NaN }, { ...good, width: Infinity }, { ...good, y: '5' }, undefined]) {
+      c.setViewportBounds(bad as never);
+      assert.deepEqual(viewOf(wc).bounds, good);
+    }
+
+    c.openSplitView(tab.id);
+    c.setSplitRatio(0.6);
+    for (const bad of [NaN, Infinity, '0.3', undefined]) c.setSplitRatio(bad as never);
+    const ws = c.getState().workspaces.find((w) => w.id === tab.workspaceId);
+    assert.equal(ws?.splitRatio, 0.6);
+  } finally {
+    cleanup();
+  }
+});
+
+// --- Split View and tab ownership ---
+
+test('Split View takes only tabs of the active workspace and Essentials', () => {
+  const { c, open, cleanup } = setup();
+  try {
+    const [first, second] = c.getState().workspaces;
+    const essential = open('https://essential.example/', first.id).tab;
+    c.toggleEssentialTab(essential.id);
+    const foreign = open('https://foreign.example/', first.id).tab;
+    const own = open('https://own.example/', second.id).tab;
+    const split = () => c.getState().workspaces.find((w) => w.id === second.id)?.splitTabIds ?? null;
+
+    c.openSplitView(foreign.id, own.id);
+    assert.equal(split(), null);
+    c.openSplitView(own.id, foreign.id);
+    assert.equal(split(), null);
+    c.openSplitView(own.id, essential.id);
+    assert.deepEqual(split(), [own.id, essential.id]);
+  } finally {
+    cleanup();
+  }
+});
+
+test('an Essential tab is not moved to another workspace', () => {
+  const { c, log, open, cleanup } = setup();
+  try {
+    const [first, second] = c.getState().workspaces;
+    const { tab, wc } = open('https://essential.example/', first.id);
+    c.toggleEssentialTab(tab.id);
+    c.moveTabToWorkspace(tab.id, second.id);
+    const after = c.getState().tabs.find((t) => t.id === tab.id);
+    assert.equal(after?.workspaceId, first.id);
+    assert.equal(after?.essential, true);
+    assert.equal(wc.destroyed, false, 'its page keeps its session');
+    assert.equal(log.toasts.length, 1);
+  } finally {
+    cleanup();
+  }
+});
+
+test('putting a split pane to sleep ends the split and shows its partner', () => {
+  const { c, storage, open, cleanup } = setup();
+  try {
+    const wsId = c.getState().activeWorkspaceId;
+    open('https://other.example/', wsId); // comes first in the sidebar
+    const left = open('https://left.example/', wsId).tab;
+    const right = open('https://right.example/', wsId).tab;
+    const ws = () => c.getState().workspaces.find((w) => w.id === wsId)!;
+
+    c.openSplitView(left.id, right.id);
+    c.sleepTab(left.id); // the active pane
+    assert.equal(ws().splitTabIds, null);
+    assert.equal(ws().activeTabId, right.id);
+
+    c.openSplitView(left.id, right.id);
+    c.sleepTab(right.id); // the other pane
+    assert.equal(ws().splitTabIds, null);
+    assert.equal(ws().activeTabId, left.id);
+
+    c.retrySave();
+    const saved = JSON.parse(fs.readFileSync(storage.statePath, 'utf-8'));
+    assert.ok(!saved.workspaces.find((w: { id: string }) => w.id === wsId).splitTabIds);
+  } finally {
+    cleanup();
+  }
+});
+
+test('an address that is not allowed says so instead of silently opening an empty tab', () => {
+  const { c, log, cleanup } = setup();
+  try {
+    const tab = c.createTab(undefined, 'javascript:alert(1)', true);
+    assert.equal(tab.url, '');
+    assert.equal(log.toasts.length, 1);
+    c.createTab(undefined, '', true);
+    assert.equal(log.toasts.length, 1);
+  } finally {
+    cleanup();
+  }
+});
+
+test('the ad blocker sees allowlist changes at once, per private partition', () => {
+  const { c, cleanup } = setup();
+  try {
+    const paused = (partition: string) =>
+      (c as unknown as { isAdblockPaused(p: string, h: string): boolean }).isAdblockPaused(partition, 'site.example');
+    const [normal] = c.getState().workspaces;
+    c.switchWorkspace(normal.id);
+    assert.equal(paused('persist:shared-default'), false);
+    c.toggleAdblockSite('site.example');
+    assert.equal(paused('persist:shared-default'), true);
+
+    const secret = c.createWorkspace({ name: 'Gizli', ephemeral: true } as never);
+    c.switchWorkspace(secret.id);
+    const partition = `ephemeral-ws-${secret.id}`;
+    assert.equal(paused(partition), true, 'follows the saved list');
+    c.toggleAdblockSite('site.example');
+    assert.equal(paused(partition), false);
+    assert.equal(paused('persist:shared-default'), true);
+
+    c.switchWorkspace(normal.id);
+    c.updateSettings({ adBlockAllowlist: [] });
+    assert.equal(paused('persist:shared-default'), false);
+  } finally {
+    cleanup();
+  }
+});
+
+test('an unusable permissions.json is set aside, never overwritten', (t) => {
+  t.mock.method(console, 'error', () => {});
+  const { c, cleanup } = setup();
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'orbit-permissions-'));
+  try {
+    const file = path.join(dir, 'permissions.json');
+    const aside = (label: string) => fs.readdirSync(dir).filter((f) => f.startsWith(`permissions.json.${label}-`));
+    const settings = c.getState().settings;
+    const start = () => {
+      const policy = new SessionPolicy(
+        new BaseWindow() as never, dir, () => settings, () => false, () => undefined, () => undefined
+      );
+      policy.dispose(); // only its timer, which would keep the test process alive
+      return policy;
+    };
+    const save = (policy: SessionPolicy) => (policy as unknown as { savePermissions(): void }).savePermissions();
+
+    fs.writeFileSync(file, '{ broken');
+    start();
+    assert.equal(fs.existsSync(file), false);
+    assert.equal(fs.readFileSync(path.join(dir, aside('corrupt')[0]), 'utf-8'), '{ broken');
+
+    // Only locked: it is moved aside before the first save, so the old decisions survive
+    const saved = '{"persist:x|https://a.example|geolocation":"allow"}';
+    fs.writeFileSync(file, saved);
+    const read = fs.readFileSync;
+    const lock = t.mock.method(fs, 'readFileSync', ((target: unknown, ...rest: unknown[]) => {
+      if (target === file) throw Object.assign(new Error('EBUSY'), { code: 'EBUSY' });
+      return (read as (...args: unknown[]) => unknown)(target, ...rest);
+    }) as typeof fs.readFileSync);
+    const policy = start();
+    lock.mock.restore();
+    assert.equal(fs.readFileSync(file, 'utf-8'), saved);
+
+    const stuck = t.mock.method(fs, 'renameSync', () => {
+      throw new Error('EPERM');
+    });
+    save(policy);
+    stuck.mock.restore();
+    assert.equal(fs.readFileSync(file, 'utf-8'), saved, 'not overwritten while it cannot be moved');
+
+    save(policy);
+    assert.equal(fs.readFileSync(path.join(dir, aside('recovered')[0]), 'utf-8'), saved);
+    assert.equal(fs.readFileSync(file, 'utf-8').includes('a.example'), false);
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
     cleanup();
   }
 });

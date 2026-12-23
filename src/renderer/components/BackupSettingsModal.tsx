@@ -13,6 +13,7 @@ import {
   X,
 } from 'lucide-react';
 import type { BrowserSettings, SearchEngineId, SnapshotMeta } from '../../shared/types';
+import { useActionRunner } from '../hooks';
 import { ipcErrorText } from '../ipcError';
 import { Dialog } from './Dialog';
 import { Switch } from './Switch';
@@ -28,7 +29,6 @@ const REASON_LABELS: Record<string, string> = {
   startup: 'Başlangıç',
   hourly: 'Saatlik Otomatik',
   manual: 'Manuel Yedek',
-  'workspace-created': 'Yeni Workspace',
   'before-delete-workspace': 'Silme Öncesi Koruması',
   'before-restore': 'Geri Yükleme Öncesi',
   'before-import': 'İçe Aktarma Öncesi',
@@ -47,25 +47,15 @@ export const BackupSettingsModal: React.FC<BackupSettingsModalProps> = ({
   onToast,
 }) => {
   const [tab, setTab] = useState<'backup' | 'performance'>('backup');
-  const [snapshots, setSnapshots] = useState<SnapshotMeta[]>([]);
+  const [snapshots, setSnapshots] = useState<SnapshotMeta[] | null>(null); // null until the list is read
   const [detectedBrowsers, setDetectedBrowsers] = useState<
     Array<{ id: 'chrome' | 'edge' | 'brave'; label: string }>
   >([]);
 
-  const [error, setError] = useState<string | null>(null);
+  const { error, setError, run } = useActionRunner();
   const [busy, setBusy] = useState(false);
 
-  /** Runs one action; a rejected call becomes a visible message instead of an unhandled rejection. */
-  const run = async (failure: string, action: () => Promise<unknown>) => {
-    setError(null);
-    try {
-      await action();
-    } catch (err) {
-      setError(ipcErrorText(failure, err));
-    }
-  };
-
-  /** Same, for actions that must not be started twice (they write files or open a native dialog). */
+  /** run() for actions that must not be started twice (they write files or open a native dialog). */
   const runExclusive = async (failure: string, action: () => Promise<unknown>) => {
     if (busy) return;
     setBusy(true);
@@ -166,7 +156,7 @@ export const BackupSettingsModal: React.FC<BackupSettingsModalProps> = ({
           className={`modal-tab ${tab === 'backup' ? 'active' : ''}`}
           onClick={() => setTab('backup')}
         >
-          <History size={14} /> Kayıp Korumalı Yedekler ({snapshots.length})
+          <History size={14} /> Kayıp Korumalı Yedekler {snapshots && ` (${snapshots.length})`}
         </button>
         <button
           type="button"
@@ -245,7 +235,10 @@ export const BackupSettingsModal: React.FC<BackupSettingsModalProps> = ({
             </div>
 
             <div className="snapshot-list">
-              {snapshots.map((snap) => (
+              {snapshots?.length === 0 && (
+                <div className="setting-desc">Henüz yedek yok. "Şimdi Yedek Al" ile ilk yedeği oluşturabilirsiniz.</div>
+              )}
+              {snapshots?.map((snap) => (
                 <div key={snap.filename} className="snapshot-row">
                   <div>
                     <div className="setting-title">

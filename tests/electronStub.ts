@@ -123,7 +123,14 @@ export class StubWebContents extends EventEmitter {
   setAudioMuted = () => undefined;
   isCurrentlyAudible = () => false;
   insertCSS = async () => '';
-  executeJavaScript = async () => undefined;
+  executedScripts: string[] = [];
+  executeJavaScript = async (code: string) => void this.executedScripts.push(code);
+  /** Holds screenshots back until it resolves. */
+  captureGate: Promise<void> | null = null;
+  capturePage = async () => {
+    await this.captureGate;
+    return { isEmpty: () => false, toJPEG: () => Buffer.from('jpeg') };
+  };
   stopFindInPage = () => undefined;
   reload = () => void this.reloads++;
   focus = () => void this.focused++;
@@ -180,8 +187,9 @@ export class BaseWindow extends EventEmitter {
     removeChildView: (v: unknown) => void this.children.delete(v),
   };
   isDestroyed = () => false;
-  isFullScreen = () => false;
-  setFullScreen = () => undefined;
+  fullScreen = false;
+  isFullScreen = () => this.fullScreen;
+  setFullScreen = (on: boolean) => void (this.fullScreen = on);
   getContentBounds = () => ({ x: 0, y: 0, width: 1200, height: 800 });
 }
 

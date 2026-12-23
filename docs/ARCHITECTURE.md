@@ -20,9 +20,12 @@ State has **one owner**: the Electron main process. The React renderer is a pure
 - `ipc.ts` — Single source of truth for all IPC channel names.
 - `types.ts` — Persisted (`PersistedTab`, `Workspace`, `TabFolder`, `PersistedState`) vs. runtime/ephemeral (`Tab`, `BrowserState`, `SuggestionItem`, `HistoryItem`, `DownloadItemState`) types and the `OrbitAPI` preload contract.
 - `themeModel.ts` — Pure Ritim palette metadata, 40 Lucide icon definitions, 40 emojis, icon color swatches, Theme Studio presets, sanitization, and WCAG AA contrast math.
+- `urlKey.ts` — `bookmarkUrlKey`, the identity of a bookmark URL for both processes.
+- `splitView.ts` — `resolveActiveSplitPair` and the split ratio limits for both processes.
 
 ### `src/main/`
-- `index.ts` — App bootstrap, `requestSingleInstanceLock()`, clean Chrome `userAgentFallback`, locked `mainWindow`, `Menu.setApplicationMenu(null)`, Windows `session-end` / `before-quit` flush, and `handleSecure` IPC sender verification.
+- `index.ts` — App bootstrap, `requestSingleInstanceLock()`, clean Chrome `userAgentFallback`, locked `mainWindow`, `Menu.setApplicationMenu(null)`, Windows `session-end` / `before-quit` flush, and IPC registration through `handleSecure`.
+- `ipcSecurity.ts` — `createHandleSecure`, the sender check (`isTrustedSender`, `isAllowedRendererUrl`) and IPC argument guards.
 - `browserController.ts` — Central orchestrator separating persisted state from ephemeral UI state, batching state broadcasts (~16 ms), managing workspaces, tabs, essentials, folders, split view, history, and hibernation.
 - `viewManager.ts` — Manages `WebContentsView` instances (never use deprecated `BrowserView` or `<webview>`), dual-pane Split View bounds, focus tracking, hibernation navigation history save/restore, HTML5/OS fullscreen lifecycle (`fullscreenTabId`), load error / crash states, and `captureTabPage()` JPEG snapshots for modal/Omnibar backdrops.
 - `storage.ts` — Atomic `fsync` + rename persistence with Windows `EPERM`/`EBUSY` retries, `350ms` debounce + `2000ms` `maxWait`, corrupt-file quarantine (`state.json.corrupt-<ts>`) without clobbering `.bak`, hourly snapshots when dirty, separate tiered retention quotas (critical `before-*`, `manual`, recent hourly, daily), and strict `sanitizeState`.
@@ -32,7 +35,7 @@ State has **one owner**: the Electron main process. The React renderer is a pure
 - `historyStore.ts` — Workspace-container-scoped `history.json` with frecency ranking.
 - `suggestions.ts` — Main-process `net.fetch` live search suggestions (Google/DuckDuckGo/Bing) merged with open tabs, workspace shortcuts, and history.
 - `adblockEngine.ts` — `AdblockEngine` on `@ghostery/adblocker` filter lists, with a built-in fallback domain list.
-- `bookmarksImport.ts` — Parses Chromium JSON and Netscape HTML bookmarks, detects installed browsers' bookmark files, merges with a limit.
+- `bookmarksImport.ts` — Parses Chromium JSON and Netscape HTML bookmarks, detects the bookmark files of every profile of installed browsers, merges with a limit.
 - `faviconService.ts` — Favicon fetch, decode and validation (size limits, raster only), `FaviconCache`, persistent `FaviconStore`, `BookmarkHydrationCache`.
 - `tabPolicy.ts` — Pure policies: Chrome user agent, auto-sleep eligibility, trusted OAuth popups, workspace data clearing, runnable file types, media permission keys.
 - `menuFactory.ts` — Native Electron context menus (page editing + spellcheck suggestions + images/links, tab actions, workspace actions).
@@ -45,7 +48,8 @@ State has **one owner**: the Electron main process. The React renderer is a pure
 - `themeDom.ts` — Applies resolved Ritim palette/custom Theme Studio CSS variables to `:root`.
 - `useSuggestions.ts` — Suggestion hook: local results first, then remote, with a request sequence guard.
 - `stateSharing.ts` — Reuses unchanged objects between broadcasts so `React.memo` works.
-- `bookmarkKey.ts` — Same logic as `bookmarkUrlKey` in `src/main/urlUtils.ts`; keep them in sync.
+- `hooks.ts` — Shared hooks, including `useActionRunner` (error text of failed dialog actions).
+- `shortcutInput.ts` — Checks the address of a new shortcut card.
 - `styles.css` — Ritim 7-palette light/dark tokens, glass/studio rules, type scale, reduced-motion overrides.
 - `components/` — `Sidebar.tsx`, `CommandOmnibar.tsx`, `NewTabPage.tsx`, `WorkspaceModal.tsx`, `BackupSettingsModal.tsx`, `WorkspaceIcon.tsx`, `TabRow.tsx`, `TopNotices.tsx` (save errors), `ErrorBoundary.tsx`, and `Dialog.tsx`, the shared modal shell (focus trap, Escape): every new overlay must use it.
 
@@ -54,6 +58,7 @@ State has **one owner**: the Electron main process. The React renderer is a pure
 - `tests/dataLayer.test.ts` — Storage failure paths, URL privacy, Turkish search folding, bookmark parsing.
 - `tests/theme.test.ts` — WCAG contrast of the `styles.css` tokens in all 7 palettes (light and dark) and Theme Studio surfaces.
 - `tests/controller.test.ts` — `BrowserController` + `ViewManager` behaviour against `tests/electronStub.ts`, which `npm test` substitutes for `electron`.
+- `tests/ipcSecurity.test.ts` — IPC sender check and argument guards.
 - `scripts/launch.js` — Deletes inherited `ELECTRON_RUN_AS_NODE` before spawning Electron (required when launching from Electron-based IDEs).
 - `scripts/make-icon.js` — Generates `assets/orbit.ico` and `assets/orbit.png`.
 - `scripts/create-desktop-shortcut.ps1` — Creates/updates `Desktop\Orbit Browser.lnk` relative to the project folder.
@@ -63,6 +68,7 @@ State has **one owner**: the Electron main process. The React renderer is a pure
 ### 1. Electron Security
 - Keep `contextIsolation: true`, `sandbox: true`, `nodeIntegration: false` on both `mainWindow` and every `WebContentsView`.
 - Keep `mainWindow` locked: block `will-navigate` away from `index.html`, deny `setWindowOpenHandler`, block external `dragover`/`drop` in the renderer, keep the strict CSP in `index.html`, and register every IPC handler through `handleSecure` (normalized case-insensitive `fileURLToPath` check on Windows).
+- An IPC call is trusted only from the top frame of the shell window; a missing `senderFrame` is refused. Argument types are the renderer's promise only: guard free text with `requireString` and numbers for native bounds with `isFiniteNumber`.
 - Page-originated links (`setWindowOpenHandler`, context menu) must **only** allow `http:` / `https:`. Never let web pages load `file://` or `javascript:`.
 - Pages get a clean Chrome User-Agent, except `accounts.google.com` / `accounts.youtube.com`, whose requests carry Electron's own one (`rewriteUserAgentHeader`): Google rejects sign-in from a browser that claims to be Chrome.
 - Permissions are **deny by default**. `openExternal` must use the `ALLOWED_EXTERNAL_SCHEMES` allowlist, always prompt with the exact target URL (`formatExternalUrlForPrompt` says how much of a very long one is hidden), and **never** be remembered.
@@ -88,11 +94,14 @@ State has **one owner**: the Electron main process. The React renderer is a pure
 - Clearing cookies never clears history. Clearing history always asks first and names every workspace it affects.
 - Clear a web session only through `clearSessionData()`: it puts the session's pages to sleep, waits until they are gone (unload handlers can still write), blocks new loads, then clears storage, cache and HTTP logins. Say "temizlendi" only when it resolves true, and call `syncActiveView()` afterwards.
 - When the user clears history or purges a workspace, `.bak` must get the new content as well: `persist(true, true)` (`backupSyncPending` retries a failed write). Ordinary saves keep the previous state in `.bak`.
+- An unusable `permissions.json` or `history.json` is moved aside (`asidePath`) before anything is saved in its place.
 - Snapshots are deleted one by one, after a native confirm, and only by a name that matches `SNAPSHOT_NAME_RE`.
 - Private (ephemeral) workspaces must leave nothing on disk: zoom and adblock overrides stay in memory, and the spelling dictionary cannot be extended. Their downloads are listed and cleared only while the workspace is active; closing it cancels the unfinished ones and forgets all (finished files stay). Essentials run in normal sessions, so they are hidden and refused (`activateTab`, `openSplitView`) while a private workspace is active.
 
 ### 3. `WebContentsView` & Windows Quirks
 - Native `WebContentsView` surfaces always render **above** HTML. Any overlay (modals, floating `CommandOmnibar`) must call `setOverlayOpen(true)` (detaching views while showing a `captureActivePage()` JPEG backdrop in `.viewport-frame`). Persistent UI such as toasts, Find-in-Page, Downloads, and History drawers must live inside the sidebar or top strip—never over the viewport.
+- `setOverlayOpen(true)` ends page fullscreen, then detaches the views. The renderer sends it right after `captureActivePage()`: shortcuts are locked at once, and main keeps the page attached until the screenshot is done (at most 250 ms).
+- Split View pairs only tabs of the active workspace and Essentials. Whenever a tab leaves a pair (close, move, sleep), use `leaveSplit`, so its partner takes over.
 - Keyboard focus is owned by main: it moves to the shell when an overlay or find opens and back to the page when it closes. Tab shortcuts are ignored while an overlay is open.
 - Close tabs through `closeTab()`: it lets the page run `beforeunload` first and finishes in `onPageClosed`. Electron blocks such navigations silently unless `will-prevent-unload` is handled.
 - A destroyed view has `webContents === undefined`; check views with `isLive()`.
@@ -113,5 +122,7 @@ State has **one owner**: the Electron main process. The React renderer is a pure
 
 ### 6. Design & Scope Boundaries
 - Keep `customTheme.enabled = false` and calm matte surfaces as the default for new workspaces; avoid loud neon clutter.
+- Never put a button inside an element with `role="tab"` or `role="button"`: rows and cards hold their main control and their small buttons as siblings.
+- Without an own background or card color, Theme Studio raises the glass opacity (`minReadableGlassOpacity`) and strengthens `--muted`, so text keeps AA over any ambient color.
 - Keep `src/shared/themeModel.ts` free of DOM references (DOM updates belong in `src/renderer/themeDom.ts`).
 - **Explicit non-goal:** Do **not** add a Workspace Quick Note / sticky-note widget (the user explicitly declined it in favor of their own notes app).

@@ -15,6 +15,8 @@ import type {
   TabErrorState,
   ViewportBounds,
 } from '../shared/types';
+import { MAX_SPLIT_RATIO, MIN_SPLIT_RATIO } from '../shared/splitView';
+import { isFiniteNumber } from './ipcSecurity';
 import { SessionPolicy } from './sessionPolicy';
 import { showWebPageContextMenu } from './menuFactory';
 import {
@@ -77,6 +79,8 @@ const CLOSE_TIMEOUT_MS = 3000;
 /** A page that just went fullscreen leaves this strip to the shell, which names the site there. */
 const FULLSCREEN_HINT_HEIGHT = 36;
 const FULLSCREEN_HINT_MS = 4000;
+/** Longest time an opening overlay leaves the page attached so that its screenshot can finish. */
+const CAPTURE_WAIT_MS = 250;
 /** The realm is free text chosen by the server: too short to imitate a whole message. */
 const MAX_AUTH_REALM_LENGTH = 80;
 
@@ -100,6 +104,9 @@ export class ViewManager {
   private viewportBounds: ViewportBounds = { x: 266, y: 32, width: 1000, height: 780 };
   private activeSplit: { leftId: string; rightId: string; ratio: number } | null = null;
   private overlayOpen = false;
+  /** The page screenshot being taken; it needs the view attached. */
+  private pendingCapture: Promise<unknown> | null = null;
+  private detachTimer: NodeJS.Timeout | null = null;
   private pendingCloses = new Map<string, NodeJS.Timeout>();
   private pageOpenLimiter = new SlidingWindowLimiter(
     MAX_PAGE_OPENED_TABS,
@@ -166,6 +173,12 @@ export class ViewManager {
   }
 
   private enterFullscreenForTab(tabId: string): void {
+    if (this.overlayOpen) {
+      // The page asked just before the overlay opened: undo it, or an unseen page would own the screen
+      this.fullscreenTabId = tabId;
+      this.exitFullscreenIfNeeded();
+      return;
+    }
     if (this.fullscreenTabId !== tabId) this.startFullscreenHint();
     this.fullscreenTabId = tabId;
     if (!this.window.isDestroyed() && !this.window.isFullScreen()) {
@@ -213,6 +226,8 @@ export class ViewManager {
   }
 
   setViewportBounds(bounds: ViewportBounds): void {
+    // Math.max() keeps NaN, and native bounds must never get it
+    if (![bounds?.x, bounds?.y, bounds?.width, bounds?.height].every(isFiniteNumber)) return;
     this.viewportBounds = {
       x: Math.max(0, Math.round(bounds.x)),
       y: Math.max(0, Math.round(bounds.y)),
@@ -224,10 +239,35 @@ export class ViewManager {
 
   setOverlayOpen(open: boolean): void {
     if (this.overlayOpen === open) return;
-    this.overlayOpen = open;
-    if (open) {
+    this.overlayOpen = open; // from here on shortcuts are swallowed and no view is attached
+    this.cancelDeferredDetach();
+    if (!open) return;
+    if (this.fullscreenTabId) {
+      this.exitFullscreenIfNeeded();
+      this.detachAll();
+    } else if (this.pendingCapture) {
+      this.detachAfterCapture(this.pendingCapture);
+    } else {
       this.detachAll();
     }
+  }
+
+  private detachAfterCapture(capture: Promise<unknown>): void {
+    const timer = setTimeout(() => {
+      this.detachTimer = null;
+      this.detachAll();
+    }, CAPTURE_WAIT_MS);
+    this.detachTimer = timer;
+    void capture.then(() => {
+      if (this.detachTimer !== timer) return; // timed out, or the overlay has closed since
+      this.cancelDeferredDetach();
+      this.detachAll();
+    });
+  }
+
+  private cancelDeferredDetach(): void {
+    if (this.detachTimer) clearTimeout(this.detachTimer);
+    this.detachTimer = null;
   }
 
   isOverlayOpen(): boolean {
@@ -257,7 +297,7 @@ export class ViewManager {
 
     if (this.activeSplit) {
       const gap = 8;
-      const ratio = Math.min(0.75, Math.max(0.25, this.activeSplit.ratio));
+      const ratio = Math.min(MAX_SPLIT_RATIO, Math.max(MIN_SPLIT_RATIO, this.activeSplit.ratio));
       const leftW = Math.max(120, Math.round((b.width - gap) * ratio));
       const rightX = b.x + leftW + gap;
       const rightW = Math.max(120, b.width - leftW - gap);
@@ -1032,7 +1072,15 @@ export class ViewManager {
     view.webContents.stopFindInPage('clearSelection');
   }
 
-  async captureTabPage(tabId: string): Promise<string | null> {
+  captureTabPage(tabId: string): Promise<string | null> {
+    const capture = this.takeScreenshot(tabId).finally(() => {
+      if (this.pendingCapture === capture) this.pendingCapture = null;
+    });
+    this.pendingCapture = capture;
+    return capture;
+  }
+
+  private async takeScreenshot(tabId: string): Promise<string | null> {
     const view = this.getView(tabId);
     if (!view) return null;
     try {

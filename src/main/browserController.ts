@@ -26,9 +26,17 @@ import {
   createDefaultAppearance,
   DEFAULT_SHORTCUTS,
   isValidHex,
+  MAX_SHORTCUTS,
   MAX_THEME_TEMPLATES,
   normalizeAppearance,
 } from '../shared/themeModel';
+import {
+  MAX_SPLIT_RATIO,
+  MIN_SPLIT_RATIO,
+  resolveActiveSplitPair,
+  type SplitPair,
+} from '../shared/splitView';
+import { isFiniteNumber } from './ipcSecurity';
 import { createId, MAX_BOOKMARKS, sanitizeSettings, StorageEngine } from './storage';
 import { SessionPolicy } from './sessionPolicy';
 import { ViewManager } from './viewManager';
@@ -100,8 +108,10 @@ export class BrowserController {
 
   private closedTabStack: Array<ClosedTabItem & { pinned: boolean }> = [];
   private ephemeralZoomFactors = new Map<string, Map<string, number>>();
-  /** Hosts whose adblock state differs from the saved allowlist in a private workspace (RAM only). */
+  /** By private partition: hosts whose adblock state differs from the saved allowlist (RAM only). */
   private ephemeralAdblockOverrides = new Map<string, Set<string>>();
+  /** `settings.adBlockAllowlist` as a Set. Settings are replaced, never changed, so a new array means new content. */
+  private allowlistIndex: { source: string[]; hosts: Set<string> } = { source: [], hosts: new Set() };
   private lastSentBookmarks: BookmarkItem[] | null = null;
   private suggestionAbort: AbortController | null = null;
   private shuttingDown = false;
@@ -342,18 +352,21 @@ export class BrowserController {
     this.broadcastImmediate();
   }
 
+  /** Runs for every request of every page, so it only looks things up. */
   private isAdblockPaused(partition: string, host: string): boolean {
-    const saved = this.settings.adBlockAllowlist.includes(host);
-    const ws = this.workspaces.find(
-      (w) => w.ephemeral && this.getWorkspacePartition(w) === partition
-    );
-    const overridden = Boolean(ws && this.ephemeralAdblockOverrides.get(ws.id)?.has(host));
-    return overridden ? !saved : saved;
+    const source = this.settings.adBlockAllowlist;
+    if (this.allowlistIndex.source !== source) {
+      this.allowlistIndex = { source, hosts: new Set(source) };
+    }
+    const saved = this.allowlistIndex.hosts.has(host);
+    return this.ephemeralAdblockOverrides.get(partition)?.has(host) ? !saved : saved;
   }
 
   /** Settings as the active workspace sees them (private workspaces may override adblock hosts). */
   private getVisibleSettings(): BrowserSettings {
-    const overrides = this.ephemeralAdblockOverrides.get(this.getActiveWorkspace().id);
+    const overrides = this.ephemeralAdblockOverrides.get(
+      this.getWorkspacePartition(this.getActiveWorkspace())
+    );
     if (!overrides?.size) return this.settings;
     const saved = this.settings.adBlockAllowlist;
     return {
@@ -605,14 +618,16 @@ export class BrowserController {
     return [...wsTabs.filter((t) => t.pinned), ...wsTabs.filter((t) => !t.pinned)];
   }
 
-  private getActiveSplitPair(ws: Workspace): { left: Tab; right: Tab; ratio: number } | null {
-    if (!ws.splitTabIds || !ws.activeTabId) return null;
-    const [aId, bId] = ws.splitTabIds;
-    if (ws.activeTabId !== aId && ws.activeTabId !== bId) return null;
-    const left = this.tabs.find((t) => t.id === aId);
-    const right = this.tabs.find((t) => t.id === bId);
-    if (!left || !right || left.id === right.id) return null;
-    return { left, right, ratio: ws.splitRatio ?? 0.5 };
+  private getActiveSplitPair(ws: Workspace): SplitPair | null {
+    return resolveActiveSplitPair(ws, this.tabs);
+  }
+
+  /** Ends the split if this tab is in it; its partner takes over as the active tab when needed. */
+  private leaveSplit(ws: Workspace, tabId: string): void {
+    if (!ws.splitTabIds?.includes(tabId)) return;
+    const [a, b] = ws.splitTabIds;
+    ws.splitTabIds = null;
+    if (ws.activeTabId === tabId) ws.activeTabId = a === tabId ? b : a;
   }
 
   private stampTabDeactivated(tab: Tab | null): void {
@@ -897,7 +912,7 @@ export class BrowserController {
     }
     if (Array.isArray(input.shortcuts)) {
       ws.shortcuts = input.shortcuts
-        .slice(0, 50)
+        .slice(0, MAX_SHORTCUTS)
         .filter((s) => Boolean(s && s.url && sanitizePageUrl(s.url)))
         .map((s) => ({
           id: s.id || createId('sc'),
@@ -957,7 +972,7 @@ export class BrowserController {
     }
 
     this.ephemeralZoomFactors.delete(workspaceId);
-    this.ephemeralAdblockOverrides.delete(workspaceId);
+    this.ephemeralAdblockOverrides.delete(deletedPartition);
 
     // Data from when a shared workspace was isolated would be unreachable from now on
     const purgeIsolated =
@@ -1154,6 +1169,8 @@ export class BrowserController {
       if (intent.kind === 'web') safeUrl = intent.url;
       else if (intent.kind === 'external') {
         void this.sessionPolicy.openExternalWithPrompt('Adres Çubuğu', intent.url, true);
+      } else if (intent.kind === 'blocked') {
+        this.onToast(intent.reason);
       }
     }
 
@@ -1256,15 +1273,7 @@ export class BrowserController {
     }
 
     // Clear any split view referencing this tab
-    for (const w of this.workspaces) {
-      if (w.splitTabIds && (w.splitTabIds[0] === tabId || w.splitTabIds[1] === tabId)) {
-        const survivor = w.splitTabIds[0] === tabId ? w.splitTabIds[1] : w.splitTabIds[0];
-        w.splitTabIds = null;
-        if (w.activeTabId === tabId) {
-          w.activeTabId = survivor;
-        }
-      }
-    }
+    for (const w of this.workspaces) this.leaveSplit(w, tabId);
 
     this.viewManager.destroyView(tabId);
     this.tabs.splice(tabIdx, 1);
@@ -1360,13 +1369,7 @@ export class BrowserController {
       // Clear references to this tab from any other workspace's active/split state
       for (const w of this.workspaces) {
         if (w.id === nextWs.id) continue;
-        if (w.splitTabIds && (w.splitTabIds[0] === tab.id || w.splitTabIds[1] === tab.id)) {
-          const survivor = w.splitTabIds[0] === tab.id ? w.splitTabIds[1] : w.splitTabIds[0];
-          w.splitTabIds = null;
-          if (w.activeTabId === tab.id) {
-            w.activeTabId = survivor;
-          }
-        }
+        this.leaveSplit(w, tab.id);
         if (w.activeTabId === tab.id) {
           const rem = this.getVisualWorkspaceTabs(w.id);
           w.activeTabId = rem[0]?.id ?? null;
@@ -1440,10 +1443,13 @@ export class BrowserController {
 
   openSplitView(tabIdA: string, tabIdB?: string): void {
     const ws = this.getActiveWorkspace();
+    // Only this workspace's own tabs and Essentials: another workspace may use another session
+    const usable = (t: Tab) => t.essential || t.workspaceId === ws.id;
     const tabA = this.tabs.find((t) => t.id === tabIdA);
-    if (!tabA) return;
+    if (!tabA || !usable(tabA)) return;
 
     let tabB = tabIdB ? this.tabs.find((t) => t.id === tabIdB && t.id !== tabA.id) : undefined;
+    if (tabB && !usable(tabB)) return;
     if (this.refuseEssentialInPrivate(tabA, tabB)) return;
     if (!tabB) {
       // Pick another tab in the workspace or create a fresh right-pane New Tab
@@ -1477,8 +1483,9 @@ export class BrowserController {
 
   setSplitRatio(ratio: number): void {
     const ws = this.getActiveWorkspace();
-    if (!ws.splitTabIds) return;
-    ws.splitRatio = Math.round(Math.min(0.75, Math.max(0.25, ratio)) * 1000) / 1000;
+    if (!ws.splitTabIds || !isFiniteNumber(ratio)) return;
+    const clamped = Math.min(MAX_SPLIT_RATIO, Math.max(MIN_SPLIT_RATIO, ratio));
+    ws.splitRatio = Math.round(clamped * 1000) / 1000;
     this.syncActiveView();
     this.persist(false);
     this.scheduleBroadcast();
@@ -1681,6 +1688,11 @@ export class BrowserController {
     const tab = this.tabs.find((t) => t.id === tabId);
     const targetWs = this.workspaces.find((w) => w.id === targetWorkspaceId);
     if (!tab || !targetWs || tab.workspaceId === targetWorkspaceId) return;
+    if (tab.essential) {
+      // Shown in every workspace; a move would only switch its session and sign it out
+      this.onToast('Essentials sekmeleri taşınamaz. Önce Essentials\'tan çıkarın.');
+      return;
+    }
 
     const sourceWs = this.workspaces.find((w) => w.id === tab.workspaceId);
     const sourcePartition = sourceWs ? this.getWorkspacePartition(sourceWs) : '';
@@ -1692,13 +1704,7 @@ export class BrowserController {
     tab.folderId = null;
 
     if (sourceWs) {
-      if (sourceWs.splitTabIds && (sourceWs.splitTabIds[0] === tab.id || sourceWs.splitTabIds[1] === tab.id)) {
-        const survivor = sourceWs.splitTabIds[0] === tab.id ? sourceWs.splitTabIds[1] : sourceWs.splitTabIds[0];
-        sourceWs.splitTabIds = null;
-        if (sourceWs.activeTabId === tab.id) {
-          sourceWs.activeTabId = survivor;
-        }
-      }
+      this.leaveSplit(sourceWs, tab.id);
       const remaining = this.getVisualWorkspaceTabs(sourceWs.id);
       if (remaining.length === 0) {
         const fresh = this.createRuntimeTab(sourceWs.id, { activate: true });
@@ -1748,6 +1754,9 @@ export class BrowserController {
     tab.loading = false;
     tab.audible = false;
 
+    // A sleeping pane would leave half of the split empty
+    for (const w of this.workspaces) this.leaveSplit(w, tab.id);
+
     const activeTab = this.getActiveTab();
     if (activeTab && activeTab.id === tab.id) {
       // An Essential tab may belong to another workspace: stay inside the active one
@@ -1761,6 +1770,7 @@ export class BrowserController {
     }
 
     this.syncActiveView();
+    this.persist(false);
     this.broadcastImmediate();
   }
 
@@ -2124,13 +2134,14 @@ export class BrowserController {
     const host = rawHost.trim().toLowerCase();
     if (!host) return false;
     const activeWs = this.getActiveWorkspace();
-    const exists = this.isAdblockPaused(this.getWorkspacePartition(activeWs), host);
+    const partition = this.getWorkspacePartition(activeWs);
+    const exists = this.isAdblockPaused(partition, host);
 
     if (activeWs.ephemeral) {
       // Hosts visited in a private workspace must never reach the disk
-      const overrides = this.ephemeralAdblockOverrides.get(activeWs.id) ?? new Set<string>();
+      const overrides = this.ephemeralAdblockOverrides.get(partition) ?? new Set<string>();
       if (!overrides.delete(host)) overrides.add(host);
-      this.ephemeralAdblockOverrides.set(activeWs.id, overrides);
+      this.ephemeralAdblockOverrides.set(partition, overrides);
     } else {
       const nextList = exists
         ? this.settings.adBlockAllowlist.filter((h) => h !== host)

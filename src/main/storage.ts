@@ -20,9 +20,11 @@ import {
   DEFAULT_SHORTCUTS,
   isValidHex,
   LUCIDE_WORKSPACE_ICONS,
+  MAX_SHORTCUTS,
   MAX_THEME_TEMPLATES,
   normalizeAppearance,
 } from '../shared/themeModel';
+import { MAX_SPLIT_RATIO, MIN_SPLIT_RATIO } from '../shared/splitView';
 import {
   bookmarkUrlKey,
   sanitizeStoredTabUrl,
@@ -53,7 +55,6 @@ const SAFE_ID_RE = /^[a-zA-Z0-9_-]{2,48}$/;
 const MAX_WORKSPACES = 200;
 const MAX_FOLDERS = 1000;
 const MAX_TABS = 5000;
-const MAX_SHORTCUTS = 50;
 const MAX_ADBLOCK_ALLOWLIST = 1000;
 const MAX_SITE_ZOOM_FACTORS = 1000;
 export const MAX_BOOKMARKS = 10000;
@@ -523,7 +524,7 @@ export function sanitizeState(raw: unknown, opts: SanitizeOptions = {}): Persist
         typeof w.splitTabIds[1] === 'string'
           ? [w.splitTabIds[0], w.splitTabIds[1]]
           : null,
-      splitRatio: clampNum(w.splitRatio, 0.25, 0.75, 0.5),
+      splitRatio: clampNum(w.splitRatio, MIN_SPLIT_RATIO, MAX_SPLIT_RATIO, 0.5),
       createdAt: typeof w.createdAt === 'number' && Number.isFinite(w.createdAt) ? w.createdAt : Date.now(),
     });
   }
@@ -720,7 +721,7 @@ export function readFileWithRetrySync(
 }
 
 /** `<file>.<label>-<timestamp>`, with a suffix when that name is already taken. */
-function asidePath(filePath: string, label: string): string {
+export function asidePath(filePath: string, label: string): string {
   const base = `${filePath}.${label}-${Date.now()}`;
   let candidate = base;
   for (let n = 1; fs.existsSync(candidate); n++) candidate = `${base}-${n}`;
@@ -731,7 +732,8 @@ export function writeFileAtomicSync(destPath: string, content: string | Uint8Arr
   const tmpPath = `${destPath}.${process.pid}.${Date.now()}.${Math.random().toString(36).slice(2, 6)}.tmp`;
   const fd = fs.openSync(tmpPath, 'w');
   try {
-    fs.writeFileSync(fd, content, 'utf-8'); // unlike writeSync, loops until every byte is written
+    // Unlike writeSync, writeFileSync loops until every byte is written. Bytes have no encoding.
+    fs.writeFileSync(fd, content, typeof content === 'string' ? 'utf-8' : undefined);
     fs.fsyncSync(fd);
   } catch (err) {
     try {

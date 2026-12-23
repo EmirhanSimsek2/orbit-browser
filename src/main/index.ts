@@ -7,11 +7,8 @@ import {
   powerMonitor,
   session,
   shell,
-  type IpcMainInvokeEvent,
 } from 'electron';
-import fs from 'node:fs';
 import path from 'node:path';
-import { fileURLToPath } from 'node:url';
 import type {
   BrowserSettings,
   CreateWorkspaceInput,
@@ -23,11 +20,14 @@ import { IPC } from '../shared/ipc';
 import { StorageEngine } from './storage';
 import { BrowserController } from './browserController';
 import { CHROME_USER_AGENT } from './sessionPolicy';
+import { getDetectedBrowserBookmarkPaths, readBookmarkFiles } from './bookmarksImport';
 import {
-  getDetectedBrowserBookmarkPaths,
-  MAX_BOOKMARK_FILE_BYTES,
-  parseBookmarksContentWithStats,
-} from './bookmarksImport';
+  createHandleSecure,
+  isAllowedRendererUrl,
+  isTrustedSender,
+  normalizeFilePathForCompare,
+  requireString,
+} from './ipcSecurity';
 
 // P0: Enforce single instance so two processes can NEVER corrupt state.json or Chromium profiles
 const gotLock = app.requestSingleInstanceLock();
@@ -48,40 +48,13 @@ let allowedRendererPath = '';
 const MAX_SHELL_RELOADS = 3;
 const SHELL_RELOAD_WINDOW_MS = 60_000;
 
-function normalizeFilePathForCompare(p: string): string {
-  const resolved = path.resolve(p);
-  return process.platform === 'win32' ? resolved.toLowerCase() : resolved;
-}
-
-function isAllowedRendererUrl(rawUrl: string | undefined): boolean {
-  if (!rawUrl || !allowedRendererPath) return false;
-  try {
-    const parsed = new URL(rawUrl);
-    if (parsed.protocol !== 'file:') return false;
-    return normalizeFilePathForCompare(fileURLToPath(parsed)) === allowedRendererPath;
-  } catch {
-    return false;
-  }
-}
-
-function isTrustedSender(event: IpcMainInvokeEvent): boolean {
-  if (!mainWindow || mainWindow.isDestroyed()) return false;
-  if (event.sender !== mainWindow.webContents) return false;
-  const frameUrl = event.senderFrame?.url || event.sender.getURL();
-  return isAllowedRendererUrl(frameUrl);
-}
-
-function handleSecure<Args extends unknown[], Result>(
-  channel: string,
-  handler: (...args: Args) => Result
-): void {
-  ipcMain.handle(channel, (event, ...args) => {
-    if (!isTrustedSender(event)) {
-      throw new Error(`Untrusted IPC sender blocked on channel ${channel}`);
-    }
-    return handler(...(args as Args));
-  });
-}
+const handleSecure = createHandleSecure(ipcMain, (event) =>
+  isTrustedSender(
+    event,
+    mainWindow && !mainWindow.isDestroyed() ? mainWindow.webContents : null,
+    allowedRendererPath
+  )
+);
 
 function hardenDefaultSession(): void {
   const def = session.defaultSession;
@@ -149,7 +122,7 @@ function createWindow(): void {
 
   // P0: Lock main UI window so external links/files can NEVER navigate it and gain window.orbit access
   mainWindow.webContents.on('will-navigate', (event, targetUrl) => {
-    if (!isAllowedRendererUrl(targetUrl)) {
+    if (!isAllowedRendererUrl(targetUrl, allowedRendererPath)) {
       event.preventDefault();
     }
   });
@@ -324,7 +297,7 @@ function registerIpc(): void {
 
   // Theme Templates
   handleSecure(IPC.SAVE_THEME_TEMPLATE, (name: string, appearance: WorkspaceAppearance) =>
-    controller?.saveThemeTemplate(name, appearance) ?? { ok: false }
+    controller?.saveThemeTemplate(requireString(name, 'name'), appearance) ?? { ok: false }
   );
   handleSecure(IPC.DELETE_THEME_TEMPLATE, (templateId: string) =>
     controller?.deleteThemeTemplate(templateId) ?? []
@@ -332,7 +305,7 @@ function registerIpc(): void {
 
   // Tabs
   handleSecure(IPC.CREATE_TAB, (workspaceId?: string, url?: string, activate?: boolean) =>
-    controller?.createTab(workspaceId, url, activate ?? true)
+    controller?.createTab(workspaceId, requireString(url ?? '', 'url'), activate ?? true)
   );
   handleSecure(IPC.ACTIVATE_TAB, (tabId: string) => {
     controller?.activateTab(tabId);
@@ -380,7 +353,7 @@ function registerIpc(): void {
 
   // Tab Folders
   handleSecure(IPC.CREATE_FOLDER, (workspaceId: string, name: string) =>
-    controller?.createFolder(workspaceId, name)
+    controller?.createFolder(workspaceId, requireString(name, 'name'))
   );
   handleSecure(
     IPC.UPDATE_FOLDER,
@@ -443,7 +416,7 @@ function registerIpc(): void {
         return { ok: false, added: 0, skipped: 0, error: 'Hazır değil' };
       }
       try {
-        let filePath = '';
+        let filePaths: string[];
         if (source === 'file') {
           const res = await dialog.showOpenDialog(mainWindow, {
             title: 'Yer İmlerini İçe Aktar (HTML veya Chrome/Edge JSON)',
@@ -456,7 +429,7 @@ function registerIpc(): void {
           if (res.canceled || !res.filePaths[0]) {
             return { ok: false, added: 0, skipped: 0 };
           }
-          filePath = res.filePaths[0];
+          filePaths = [res.filePaths[0]];
         } else {
           const detected = getDetectedBrowserBookmarkPaths().find((s) => s.id === source);
           if (!detected) {
@@ -467,10 +440,11 @@ function registerIpc(): void {
               error: 'Tarayıcı yer imi dosyası bulunamadı.',
             };
           }
-          filePath = detected.filePath;
+          filePaths = detected.filePaths;
         }
 
-        if (fs.statSync(filePath).size > MAX_BOOKMARK_FILE_BYTES) {
+        const { items, duplicates, tooLarge } = readBookmarkFiles(filePaths);
+        if (tooLarge === filePaths.length) {
           return {
             ok: false,
             added: 0,
@@ -478,8 +452,6 @@ function registerIpc(): void {
             error: 'Yer imi dosyası çok büyük (en fazla 32 MB).',
           };
         }
-        const content = fs.readFileSync(filePath, 'utf-8');
-        const { items, duplicates } = parseBookmarksContentWithStats(content);
         if (items.length === 0) {
           return {
             ok: false,
@@ -511,7 +483,7 @@ function registerIpc(): void {
 
   // Navigation, Zoom & Find
   handleSecure(IPC.NAVIGATE, (input: string, tabId?: string) => {
-    controller?.navigate(input, tabId);
+    controller?.navigate(requireString(input, 'input'), tabId);
   });
   handleSecure(IPC.GO_BACK, (tabId?: string) => {
     controller?.goBack(tabId);
@@ -535,7 +507,7 @@ function registerIpc(): void {
     controller?.setZoom(action, tabId) ?? 1.0
   );
   handleSecure(IPC.FIND_IN_PAGE, (text: string, forward?: boolean, newSession?: boolean) => {
-    controller?.findInPage(text, forward ?? true, newSession ?? false);
+    controller?.findInPage(requireString(text, 'text'), forward ?? true, newSession ?? false);
   });
   handleSecure(IPC.STOP_FIND_IN_PAGE, (tabId?: string) => {
     controller?.stopFindInPage(tabId);
@@ -543,7 +515,7 @@ function registerIpc(): void {
   handleSecure(
     IPC.GET_SUGGESTIONS,
     (query: string, workspaceId?: string, includeRemote?: boolean) =>
-      controller?.getSuggestions(query, workspaceId, includeRemote ?? true) ?? []
+      controller?.getSuggestions(requireString(query, 'query'), workspaceId, includeRemote ?? true) ?? []
   );
   handleSecure(IPC.CAPTURE_ACTIVE_PAGE, () => controller?.captureActivePage() ?? null);
 
@@ -558,7 +530,7 @@ function registerIpc(): void {
     controller?.updateSettings(patch)
   );
   handleSecure(IPC.TOGGLE_ADBLOCK_SITE, (hostname: string) =>
-    controller?.toggleAdblockSite(hostname) ?? false
+    controller?.toggleAdblockSite(requireString(hostname, 'hostname')) ?? false
   );
   handleSecure(IPC.GET_MEMORY_STATS, () => controller?.getMemoryStats());
 
@@ -566,7 +538,10 @@ function registerIpc(): void {
   handleSecure(IPC.LIST_SNAPSHOTS, () => storage?.listSnapshots() ?? []);
   handleSecure(IPC.CREATE_SNAPSHOT, (reason?: string) => {
     if (!storage || !controller) return null;
-    return storage.createSnapshot(controller.toPersistedState(), reason || 'manual');
+    return storage.createSnapshot(
+      controller.toPersistedState(),
+      requireString(reason || 'manual', 'reason')
+    );
   });
   handleSecure(IPC.RESTORE_SNAPSHOT, async (filename: string) => {
     if (!storage || !controller || !mainWindow) return { ok: false, error: 'Hazır değil' };

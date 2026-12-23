@@ -63,6 +63,7 @@ import { FiltersEngine } from '@ghostery/adblocker';
 import './dataLayer.test';
 import './controller.test';
 import './theme.test';
+import './ipcSecurity.test';
 
 function makeTempDir(): string {
   return fs.mkdtempSync(path.join(os.tmpdir(), 'orbit-test-'));

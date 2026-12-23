@@ -305,6 +305,16 @@
   --glass-shadow: 0 22px 44px -22px rgba(0, 0, 0, 0.55);
 }
 
+/* Theme Studio over the palette's own surfaces: stronger secondary text (see MUTED_INK_MIX in themeModel.ts).
+   Mixed on :root and applied on body, because a custom property cannot refer to itself. */
+:root[data-custom-theme='1'] {
+  --muted-on-glass: color-mix(in srgb, var(--muted), var(--ink) var(--custom-muted-ink-mix, 0%));
+}
+
+:root[data-custom-theme='1'] body {
+  --muted: var(--muted-on-glass);
+}
+
 * {
   box-sizing: border-box;
   margin: 0;
@@ -757,6 +767,11 @@ select:focus-visible,
   padding: 0 2px;
 }
 
+.downloads-head-actions {
+  display: flex;
+  gap: 2px;
+}
+
 .download-item {
   display: flex;
   flex-direction: column;
@@ -938,8 +953,8 @@ select:focus-visible,
 
 /* Sleeping tabs dim only the icon (plus the moon mark), so labels keep AA contrast */
 .pinned-tile.sleeping > *,
-.tab-row.sleeping > img,
-.tab-row.sleeping > svg {
+.tab-row.sleeping .tab-main > img,
+.tab-row.sleeping .tab-main > svg {
   opacity: 0.55;
   filter: grayscale(1);
 }
@@ -974,7 +989,7 @@ select:focus-visible,
   align-items: center;
   gap: 9px;
   height: 34px;
-  padding: 0 8px 0 10px;
+  padding: 0 8px 0 0;
   border-radius: 10px;
   border: 1px solid transparent;
   color: var(--muted);
@@ -982,8 +997,28 @@ select:focus-visible,
   transition: background 0.14s ease, color 0.14s ease, border-color 0.14s ease;
 }
 
+/* The focusable part of a row; the buttons beside it are its siblings */
+.tab-main {
+  flex: 1;
+  min-width: 0;
+  height: 100%;
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  padding-left: 10px;
+  border-radius: inherit;
+}
+
+.tab-main:focus-visible {
+  outline-offset: -2px;
+}
+
 .tab-row.collapsed-row {
   width: 38px;
+  padding: 0;
+}
+
+.tab-row.collapsed-row .tab-main {
   justify-content: center;
   padding: 0;
 }
@@ -1622,15 +1657,28 @@ select:focus-visible,
 
 .shortcut-card {
   position: relative;
-  display: flex;
-  flex-direction: column;
-  gap: 4px;
-  padding: 13px 14px;
   border-radius: var(--radius, 14px);
   background: var(--paper);
   border: 1px solid var(--line);
-  text-align: left;
   transition: border-color 0.15s ease, background 0.15s ease, transform 0.15s var(--glass-ease, ease);
+}
+
+.shortcut-open {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  width: 100%;
+  height: 100%;
+  padding: 13px 14px;
+  border-radius: inherit;
+  text-align: left;
+}
+
+.shortcut-error {
+  font-size: var(--fs-sm);
+  color: var(--danger-text);
+  padding: 0 4px;
+  overflow-wrap: anywhere;
 }
 
 :root[data-custom-theme='1'] .shortcut-card {
@@ -2566,11 +2614,27 @@ select:focus-visible,
   align-items: center;
   gap: 6px;
   height: 30px;
-  padding: 0 6px 0 7px;
+  padding-right: 6px;
   border-radius: 9px;
   color: var(--muted);
-  cursor: pointer;
   transition: background 0.14s ease, color 0.14s ease;
+}
+
+.folder-toggle {
+  flex: 1;
+  min-width: 0;
+  height: 100%;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 0 0 0 7px;
+  border-radius: inherit;
+  color: inherit;
+  text-align: left;
+}
+
+.folder-toggle:focus-visible {
+  outline-offset: -2px;
 }
 
 .folder-row:hover {
@@ -2603,7 +2667,7 @@ select:focus-visible,
   font-variant-numeric: tabular-nums;
 }
 
-.tab-row.indented {
+.tab-row.indented .tab-main {
   padding-left: 22px;
 }
 

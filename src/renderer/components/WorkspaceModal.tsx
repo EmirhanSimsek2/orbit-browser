@@ -35,6 +35,7 @@ import {
   ICON_COLOR_SWATCHES,
   LUCIDE_WORKSPACE_ICONS,
   MAX_AMBIENT_STOPS,
+  minReadableGlassOpacity,
   OPTIONAL_EMOJIS,
   RITIM_PALETTES,
   rotateStops,
@@ -42,7 +43,7 @@ import {
   STUDIO_PRESETS,
   STUDIO_SWATCHES,
 } from '../../shared/themeModel';
-import { ipcErrorText } from '../ipcError';
+import { useActionRunner } from '../hooks';
 import { Dialog } from './Dialog';
 import { Switch } from './Switch';
 import { WorkspaceIcon } from './WorkspaceIcon';
@@ -112,7 +113,7 @@ export const WorkspaceModal: React.FC<WorkspaceModalProps> = ({
   const [selectedOrbIdx, setSelectedOrbIdx] = useState(0);
   const [templateName, setTemplateName] = useState('');
   const [saving, setSaving] = useState(false);
-  const [error, setError] = useState<string | null>(null);
+  const { error, setError, run } = useActionRunner();
   const [confirmDiscard, setConfirmDiscard] = useState(false);
   const fieldId = useId();
 
@@ -143,28 +144,19 @@ export const WorkspaceModal: React.FC<WorkspaceModalProps> = ({
     else onClose();
   };
 
-  /** Runs one action; a rejected call becomes a visible message instead of an unhandled rejection. */
-  const run = async (failure: string, action: () => Promise<unknown>) => {
-    setError(null);
-    try {
-      await action();
-    } catch (err) {
-      setError(ipcErrorText(failure, err));
-    }
-  };
-
   const scheduleDrag = (fn: () => void) => {
     pendingDragRef.current = fn;
     if (rafRef.current !== null) return;
     rafRef.current = requestAnimationFrame(() => {
       rafRef.current = null;
-      const run = pendingDragRef.current;
+      const move = pendingDragRef.current;
       pendingDragRef.current = null;
-      run?.();
+      move?.();
     });
   };
 
   const ct = appearance.customTheme;
+  const minGlassOpacity = minReadableGlassOpacity(ct);
   const safeIdx = Math.min(selectedOrbIdx, Math.max(0, ct.stops.length - 1));
   const activeStop = ct.stops[safeIdx] ?? ct.stops[0];
 
@@ -1011,7 +1003,10 @@ export const WorkspaceModal: React.FC<WorkspaceModalProps> = ({
                     <div className="ts-slider-row">
                       <div className="ts-slider-head">
                         <span>Cam şeffaflığı</span>
-                        <span>%{ct.glassOpacity}</span>
+                        <span>
+                          %{ct.glassOpacity}
+                          {ct.glassOpacity < minGlassOpacity && ` (okunabilirlik için %${minGlassOpacity} uygulanıyor)`}
+                        </span>
                       </div>
                       <input
                         type="range"

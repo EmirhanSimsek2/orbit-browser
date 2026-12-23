@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import {
   AlertTriangle,
   ArrowLeft,
@@ -26,6 +26,7 @@ import type {
   Workspace,
   WorkspaceAppearance,
 } from '../shared/types';
+import { MAX_SPLIT_RATIO, MIN_SPLIT_RATIO, resolveActiveSplitPair } from '../shared/splitView';
 import { useOptimisticNumber, useStableCallback } from './hooks';
 import { ipcErrorText } from './ipcError';
 import { describeTabError } from './netErrors';
@@ -40,11 +41,6 @@ import { NewTabPage } from './components/NewTabPage';
 import { WorkspaceModal } from './components/WorkspaceModal';
 import { BackupSettingsModal } from './components/BackupSettingsModal';
 import { CommandOmnibar, type PaletteCommand } from './components/CommandOmnibar';
-
-/** Longest time an overlay waits for the page screenshot before the native views are hidden anyway. */
-const BACKDROP_WAIT_MS = 250;
-const MIN_SPLIT_RATIO = 0.25;
-const MAX_SPLIT_RATIO = 0.75;
 
 function formatHostLabel(url?: string): string {
   if (!url) return '';
@@ -283,32 +279,25 @@ export const App: React.FC = () => {
     wsModal || settingsOpen || omnibar.open || authRequest || showLoadError
   );
   anyOverlayOpenRef.current = anyOverlayOpen;
-  useEffect(() => {
+  // Before paint, so no shortcut or page can slip in between the overlay and main hearing of it
+  useLayoutEffect(() => {
     if (!anyOverlayOpen) {
       void window.orbit.setOverlayOpen(false, keepShellFocusRef.current);
       keepShellFocusRef.current = false;
       setPageBackdrop(null);
       return;
     }
-    // Capture needs the native view attached, so main hides the views only afterwards
+    // Capture first: main locks the keyboard at once but keeps the page attached until the screenshot is taken
     let closed = false;
-    let announced = false;
-    const capture = window.orbit
+    void window.orbit
       .captureActivePage()
       .catch(() => null)
       .then((snap) => {
         if (!closed) setPageBackdrop(snap);
       });
-    const timeout = new Promise<void>((resolve) => window.setTimeout(resolve, BACKDROP_WAIT_MS));
-    void Promise.race([capture, timeout]).then(() => {
-      if (closed) return;
-      announced = true;
-      void window.orbit.setOverlayOpen(true);
-    });
+    void window.orbit.setOverlayOpen(true);
     return () => {
       closed = true;
-      // Closed before main heard of it: main returns the keyboard to the page only on an open -> closed change
-      if (!announced) void window.orbit.setOverlayOpen(true);
     };
   }, [anyOverlayOpen]);
 
@@ -367,17 +356,8 @@ export const App: React.FC = () => {
   }, [state, activeWorkspace]);
 
   const activeSplitPair = useMemo(() => {
-    if (!state || !activeWorkspace?.splitTabIds || !activeWorkspace.activeTabId) return null;
-    const [aId, bId] = activeWorkspace.splitTabIds;
-    if (activeWorkspace.activeTabId !== aId && activeWorkspace.activeTabId !== bId) return null;
-    const left = state.tabs.find((t) => t.id === aId);
-    const right = state.tabs.find((t) => t.id === bId);
-    if (!left || !right || left.id === right.id) return null;
-    return {
-      left,
-      right,
-      ratio: splitRatio.local ?? activeWorkspace.splitRatio ?? 0.5,
-    };
+    const pair = state && activeWorkspace && resolveActiveSplitPair(activeWorkspace, state.tabs);
+    return pair && { ...pair, ratio: splitRatio.local ?? pair.ratio };
   }, [state, activeWorkspace, splitRatio.local]);
 
   const revealAutoHideSidebar = () => {

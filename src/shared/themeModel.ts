@@ -10,6 +10,8 @@ import type {
 
 export const MAX_AMBIENT_STOPS = 3;
 export const MAX_THEME_TEMPLATES = 24;
+/** Shortcut cards one workspace may keep on its new tab page. */
+export const MAX_SHORTCUTS = 50;
 
 export interface RitimPaletteMeta {
   id: RitimPaletteId;
@@ -510,7 +512,7 @@ const TEXT_DARK = { ink: '#18181b', muted: '#52525b' };
 const TEXT_LIGHT = { ink: '#f1f5f9', muted: '#a1a1aa' };
 const AA = 4.5;
 
-function mixHex(a: string, b: string, t: number): string {
+export function mixHex(a: string, b: string, t: number): string {
   const ca = hexToRgb(a);
   const cb = hexToRgb(b);
   return `#${ca
@@ -656,36 +658,77 @@ export function rotateStops(stops: AmbientStop[], deltaDeg: number): AmbientStop
   });
 }
 
-export function buildAmbientBackground(config: CustomThemeConfig): string {
-  if (!config.enabled || config.ambientOpacity <= 0 || config.stops.length === 0) return 'none';
+/** Peak alpha (%) of each layer of the ambient background: one per stop, plus the aurora's linear sweep. */
+function ambientAlphas(config: CustomThemeConfig): { stops: number[]; sweep: number } {
+  if (!config.enabled || config.ambientOpacity <= 0) return { stops: [], sweep: 0 };
   const strength = Math.round(config.ambientOpacity * 0.56);
   const scaled = (alpha: number, s: AmbientStop) => Math.round((alpha * stopStrength(s)) / 100);
+  const peak =
+    config.ambientMode === 'linear'
+      ? strength
+      : config.ambientMode === 'aurora'
+        ? Math.min(68, strength + 8)
+        : Math.min(72, strength + 10);
+  const [first] = config.stops;
+  return {
+    stops: config.stops.map((s) => scaled(peak, s)),
+    sweep: config.ambientMode === 'aurora' && first ? scaled(Math.round(strength * 0.32), first) : 0,
+  };
+}
+
+export function buildAmbientBackground(config: CustomThemeConfig): string {
+  const { stops: alphas, sweep: sweepAlpha } = ambientAlphas(config);
+  if (alphas.length === 0) return 'none';
   if (config.ambientMode === 'linear') {
     const parts = config.stops.map((s, idx) => {
       const pct = config.stops.length === 1 ? 50 : Math.round((idx / (config.stops.length - 1)) * 100);
-      return `color-mix(in srgb, ${s.color} ${scaled(strength, s)}%, transparent) ${pct}%`;
+      return `color-mix(in srgb, ${s.color} ${alphas[idx]}%, transparent) ${pct}%`;
     });
     if (parts.length === 1) parts.push('transparent 100%');
     return `linear-gradient(${config.angle}deg, ${parts.join(', ')})`;
   }
   if (config.ambientMode === 'aurora') {
     const rads = config.stops.map(
-      (s) =>
-        `radial-gradient(ellipse 68% 44% at ${s.x}% ${s.y}%, color-mix(in srgb, ${s.color} ${scaled(Math.min(68, strength + 8), s)}%, transparent) 0%, transparent 70%)`
+      (s, idx) =>
+        `radial-gradient(ellipse 68% 44% at ${s.x}% ${s.y}%, color-mix(in srgb, ${s.color} ${alphas[idx]}%, transparent) 0%, transparent 70%)`
     );
-    const sweep = `linear-gradient(${config.angle}deg, color-mix(in srgb, ${config.stops[0].color} ${scaled(Math.round(strength * 0.32), config.stops[0])}%, transparent), transparent 65%)`;
+    const sweep = `linear-gradient(${config.angle}deg, color-mix(in srgb, ${config.stops[0].color} ${sweepAlpha}%, transparent), transparent 65%)`;
     return [...rads, sweep].join(', ');
   }
   return config.stops
     .map(
-      (s) =>
-        `radial-gradient(circle at ${s.x}% ${s.y}%, color-mix(in srgb, ${s.color} ${scaled(Math.min(72, strength + 10), s)}%, transparent) 0%, transparent 56%)`
+      (s, idx) =>
+        `radial-gradient(circle at ${s.x}% ${s.y}%, color-mix(in srgb, ${s.color} ${alphas[idx]}%, transparent) 0%, transparent 56%)`
     )
     .join(', ');
 }
 
+/** Share of the ink mixed into secondary text on the palette's own surfaces, which leave it little spare contrast. */
+const MUTED_INK_MIX = 50;
+/**
+ * How much of any color may shine through a glass card before that text falls below AA. Measured over all
+ * palettes, light and dark; tests/theme.test.ts checks it against the tokens in styles.css.
+ */
+const MAX_GLASS_LEAK = 0.15;
+
+/**
+ * Lowest glass opacity (%) that keeps text readable whatever the ambient colors are. With an own background or
+ * card color deriveSurfaces() picks the text for it, so the slider is left alone.
+ */
+export function minReadableGlassOpacity(config: CustomThemeConfig): number {
+  if (isValidHex(config.bg) || isValidHex(config.paper)) return 0;
+  const { stops, sweep } = ambientAlphas(config);
+  // A linear gradient shows one stop at a time; the other layers may overlap
+  const cover =
+    config.ambientMode === 'linear'
+      ? Math.max(0, ...stops) / 100
+      : 1 - [...stops, sweep].reduce((clear, alpha) => clear * (1 - alpha / 100), 1);
+  return cover > MAX_GLASS_LEAK ? Math.ceil((1 - MAX_GLASS_LEAK / cover) * 100) : 0;
+}
+
 export const CUSTOM_CSS_VAR_KEYS = [
   '--custom-ambient-bg',
+  '--custom-muted-ink-mix',
   '--custom-glass-opacity',
   '--custom-glass-strong-opacity',
   '--custom-glass-blur',
@@ -711,8 +754,9 @@ export function computeCustomThemeVars(config: CustomThemeConfig): Record<string
   if (!config.enabled) return {};
   const vars: Record<string, string> = {};
   vars['--custom-ambient-bg'] = buildAmbientBackground(config);
-  vars['--custom-glass-opacity'] = `${config.glassOpacity}%`;
-  vars['--custom-glass-strong-opacity'] = `${Math.min(96, config.glassOpacity + 24)}%`;
+  const glassOpacity = Math.max(config.glassOpacity, minReadableGlassOpacity(config));
+  vars['--custom-glass-opacity'] = `${glassOpacity}%`;
+  vars['--custom-glass-strong-opacity'] = `${Math.min(96, glassOpacity + 24)}%`;
   vars['--custom-glass-blur'] = `${config.glassBlur}px`;
   vars['--custom-radius'] = `${config.radius}px`;
   vars['--custom-grain-opacity'] = ((config.grain / 100) * 0.075).toFixed(3);
@@ -743,6 +787,8 @@ export function computeCustomThemeVars(config: CustomThemeConfig): Record<string
     vars['--muted'] = surfaces.muted;
     vars['--line'] = mixHex(surfaces.bg, surfaces.ink, 0.15);
     vars['--progress-track'] = surfaces.track;
+  } else {
+    vars['--custom-muted-ink-mix'] = `${MUTED_INK_MIX}%`;
   }
 
   return vars;

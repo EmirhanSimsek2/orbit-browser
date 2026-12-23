@@ -38,7 +38,7 @@ import type {
   Workspace,
 } from '../../shared/types';
 import { getWorkspaceAccentPreview } from '../../shared/themeModel';
-import { bookmarkKey } from '../bookmarkKey';
+import { bookmarkUrlKey } from '../../shared/urlKey';
 import { useStableCallback } from '../hooks';
 import { MediaAccessButton, TabRow } from './TabRow';
 import { WorkspaceIcon } from './WorkspaceIcon';
@@ -49,6 +49,14 @@ export const SIDEBAR_MAX_WIDTH = 360;
 const HISTORY_PAGE = 25;
 const CLOSED_PAGE = 20;
 const BOOKMARK_PAGE = 40;
+
+type DrawerId = 'downloads' | 'history' | 'bookmarks';
+
+const DrawerCloseButton: React.FC<{ onClick: () => void }> = ({ onClick }) => (
+  <button type="button" className="micro-btn" aria-label="Paneli kapat" title="Kapat (Esc)" onClick={onClick}>
+    <X size={12} />
+  </button>
+);
 
 interface SidebarProps {
   workspaces: Workspace[];
@@ -214,7 +222,9 @@ const SidebarImpl: React.FC<SidebarProps> = ({
   onResizeTo,
   onToast,
 }) => {
-  const [drawer, setDrawer] = useState<'none' | 'downloads' | 'history' | 'bookmarks'>('none');
+  const [drawer, setDrawer] = useState<'none' | DrawerId>('none');
+  const drawerRef = useRef<HTMLDivElement | null>(null);
+  const drawerToggleRefs = useRef<Partial<Record<DrawerId, HTMLButtonElement | null>>>({});
   const [historyTab, setHistoryTab] = useState<'history' | 'closed'>('history');
   const [historyQuery, setHistoryQuery] = useState('');
   const [bookmarkQuery, setBookmarkQuery] = useState('');
@@ -245,6 +255,23 @@ const SidebarImpl: React.FC<SidebarProps> = ({
     if (!drawerCommand) return;
     setDrawer((prev) => (prev === drawerCommand.target ? 'none' : drawerCommand.target));
   }, [drawerCommand]);
+
+  // Opened from the keyboard: Escape has to reach the drawer
+  useEffect(() => {
+    if (drawerCommand && drawerCommand.target === drawer) drawerRef.current?.focus();
+  }, [drawer, drawerCommand]);
+
+  const closeDrawer = () => {
+    if (drawer === 'none') return;
+    drawerToggleRefs.current[drawer]?.focus(); // the focused element is about to disappear
+    setDrawer('none');
+  };
+  const closeDrawerOnEscape = (e: React.KeyboardEvent) => {
+    if (e.key !== 'Escape' || drawer === 'none' || e.nativeEvent.isComposing) return;
+    e.preventDefault();
+    e.stopPropagation();
+    closeDrawer();
+  };
 
   // Refresh History / Closed Tabs whenever History drawer is open or query changes
   useEffect(() => {
@@ -281,10 +308,10 @@ const SidebarImpl: React.FC<SidebarProps> = ({
   const activeUrl = activeTab?.url ?? '';
   const isActiveBookmarked = useMemo(() => {
     if (!activeUrl) return false;
-    const key = bookmarkKey(activeUrl);
+    const key = bookmarkUrlKey(activeUrl);
     return bookmarks.some(
       (b) =>
-        (b.workspaceId === null || b.workspaceId === activeWorkspace.id) && bookmarkKey(b.url) === key
+        (b.workspaceId === null || b.workspaceId === activeWorkspace.id) && bookmarkUrlKey(b.url) === key
     );
   }, [bookmarks, activeUrl, activeWorkspace.id]);
 
@@ -624,20 +651,6 @@ const SidebarImpl: React.FC<SidebarProps> = ({
                 <div key={folder.id} className="folder-block">
                   <div
                     className={`folder-row ${isDrop ? 'drag-over-folder' : ''}`}
-                    role="button"
-                    aria-expanded={!folder.collapsed}
-                    aria-label={`${folder.name} klasörü (${fTabs.length} sekme)`}
-                    tabIndex={0}
-                    onClick={() =>
-                      void window.orbit.updateFolder(folder.id, { collapsed: !folder.collapsed })
-                    }
-                    onKeyDown={(e) => {
-                      if (e.target !== e.currentTarget) return; // the remove button handles its own keys
-                      if (e.key === 'Enter' || e.key === ' ') {
-                        e.preventDefault();
-                        void window.orbit.updateFolder(folder.id, { collapsed: !folder.collapsed });
-                      }
-                    }}
                     onDragOver={(e) => {
                       if (dragTabId) {
                         e.preventDefault();
@@ -656,19 +669,26 @@ const SidebarImpl: React.FC<SidebarProps> = ({
                       setDragOverFolderId(null);
                     }}
                   >
-                    {folder.collapsed ? <ChevronRight size={12} /> : <ChevronDown size={12} />}
-                    <Folder size={13} style={{ color: 'var(--accent)', flexShrink: 0 }} />
-                    <span className="folder-name">{folder.name}</span>
-                    <span className="folder-count">{fTabs.length}</span>
+                    <button
+                      type="button"
+                      className="folder-toggle"
+                      aria-expanded={!folder.collapsed}
+                      aria-label={`${folder.name} klasörü (${fTabs.length} sekme)`}
+                      onClick={() =>
+                        void window.orbit.updateFolder(folder.id, { collapsed: !folder.collapsed })
+                      }
+                    >
+                      {folder.collapsed ? <ChevronRight size={12} /> : <ChevronDown size={12} />}
+                      <Folder size={13} style={{ color: 'var(--accent)', flexShrink: 0 }} />
+                      <span className="folder-name">{folder.name}</span>
+                      <span className="folder-count">{fTabs.length}</span>
+                    </button>
                     <button
                       type="button"
                       className="tab-mini"
                       aria-label={`${folder.name} klasörünü kaldır (sekmeler korunur)`}
                       title="Klasörü kaldır (sekmeler korunur)"
-                      onClick={(e) => {
-                        e.stopPropagation();
-                        void window.orbit.deleteFolder(folder.id);
-                      }}
+                      onClick={() => void window.orbit.deleteFolder(folder.id)}
                     >
                       <X size={11} />
                     </button>
@@ -701,20 +721,23 @@ const SidebarImpl: React.FC<SidebarProps> = ({
 
         {/* Inline Downloads Drawer */}
         {!collapsed && drawer === 'downloads' && (
-          <div className="downloads-drawer">
+          <div className="downloads-drawer" ref={drawerRef} tabIndex={-1} onKeyDown={closeDrawerOnEscape}>
             <div className="downloads-head">
               <span>İndirmeler ({downloads.length})</span>
-              {downloads.length > 0 && (
-                <button
-                  type="button"
-                  className="micro-btn"
-                  aria-label="Tamamlanan indirmeleri temizle"
-                  title="Tamamlananları temizle"
-                  onClick={() => void window.orbit.clearDownloads()}
-                >
-                  <Trash2 size={12} />
-                </button>
-              )}
+              <div className="downloads-head-actions">
+                {downloads.length > 0 && (
+                  <button
+                    type="button"
+                    className="micro-btn"
+                    aria-label="Tamamlanan indirmeleri temizle"
+                    title="Tamamlananları temizle"
+                    onClick={() => void window.orbit.clearDownloads()}
+                  >
+                    <Trash2 size={12} />
+                  </button>
+                )}
+                <DrawerCloseButton onClick={closeDrawer} />
+              </div>
             </div>
             {downloads.length === 0 ? (
               <div className="download-meta">Henüz indirilen dosya yok.</div>
@@ -787,7 +810,13 @@ const SidebarImpl: React.FC<SidebarProps> = ({
 
         {/* Inline History & Recently Closed Tabs Drawer */}
         {!collapsed && drawer === 'history' && (
-          <div className="downloads-drawer" style={{ maxHeight: 260 }}>
+          <div
+            className="downloads-drawer"
+            style={{ maxHeight: 260 }}
+            ref={drawerRef}
+            tabIndex={-1}
+            onKeyDown={closeDrawerOnEscape}
+          >
             <div className="downloads-head">
               <div className="segmented" style={{ padding: 2 }}>
                 <button
@@ -809,24 +838,27 @@ const SidebarImpl: React.FC<SidebarProps> = ({
                   Kapananlar
                 </button>
               </div>
-              {historyTab === 'history' && historyItems.length > 0 && (
-                <button
-                  type="button"
-                  className="micro-btn"
-                  aria-label="Bu alanın geçmişini temizle"
-                  title="Bu alanın geçmişini temizle"
-                  onClick={async () => {
-                    try {
-                      // Main asks for confirmation; false means the user kept the history
-                      if (await window.orbit.clearWorkspaceHistory(activeWorkspace.id)) setHistoryItems([]);
-                    } catch {
-                      onToast?.('Geçmiş temizlenemedi.');
-                    }
-                  }}
-                >
-                  <Trash2 size={12} />
-                </button>
-              )}
+              <div className="downloads-head-actions">
+                {historyTab === 'history' && historyItems.length > 0 && (
+                  <button
+                    type="button"
+                    className="micro-btn"
+                    aria-label="Bu alanın geçmişini temizle"
+                    title="Bu alanın geçmişini temizle"
+                    onClick={async () => {
+                      try {
+                        // Main asks for confirmation; false means the user kept the history
+                        if (await window.orbit.clearWorkspaceHistory(activeWorkspace.id)) setHistoryItems([]);
+                      } catch {
+                        onToast?.('Geçmiş temizlenemedi.');
+                      }
+                    }}
+                  >
+                    <Trash2 size={12} />
+                  </button>
+                )}
+                <DrawerCloseButton onClick={closeDrawer} />
+              </div>
             </div>
 
             {historyTab === 'history' ? (
@@ -895,31 +927,40 @@ const SidebarImpl: React.FC<SidebarProps> = ({
 
         {/* Inline Bookmarks Drawer */}
         {bookmarksOpen && (
-          <div className="downloads-drawer" style={{ maxHeight: 260 }}>
+          <div
+            className="downloads-drawer"
+            style={{ maxHeight: 260 }}
+            ref={drawerRef}
+            tabIndex={-1}
+            onKeyDown={closeDrawerOnEscape}
+          >
             <div className="downloads-head">
               <span>Yer İmleri ({visibleBookmarks.length})</span>
-              <button
-                type="button"
-                className="micro-btn"
-                title="HTML / JSON dosyasından yer imi içe aktar"
-                aria-label="Yer imlerini içe aktar"
-                onClick={async () => {
-                  const res = await window.orbit
-                    .importBookmarks('file')
-                    .catch(() => ({ ok: false, added: 0, skipped: 0, limitReached: false, error: 'Yer imleri içe aktarılamadı.' }));
-                  if (res.ok) {
-                    onToast?.(
-                      res.limitReached
-                        ? `${res.added} yer imi içe aktarıldı, ${res.skipped} atlandı (maksimum yer imi sınırına ulaşıldı).`
-                        : `${res.added} yer imi içe aktarıldı (${res.skipped} atlandı).`
-                    );
-                  } else if (res.error) {
-                    onToast?.(`Hata: ${res.error}`);
-                  }
-                }}
-              >
-                <Upload size={12} />
-              </button>
+              <div className="downloads-head-actions">
+                <button
+                  type="button"
+                  className="micro-btn"
+                  title="HTML / JSON dosyasından yer imi içe aktar"
+                  aria-label="Yer imlerini içe aktar"
+                  onClick={async () => {
+                    const res = await window.orbit
+                      .importBookmarks('file')
+                      .catch(() => ({ ok: false, added: 0, skipped: 0, limitReached: false, error: 'Yer imleri içe aktarılamadı.' }));
+                    if (res.ok) {
+                      onToast?.(
+                        res.limitReached
+                          ? `${res.added} yer imi içe aktarıldı, ${res.skipped} atlandı (maksimum yer imi sınırına ulaşıldı).`
+                          : `${res.added} yer imi içe aktarıldı (${res.skipped} atlandı).`
+                      );
+                    } else if (res.error) {
+                      onToast?.(`Hata: ${res.error}`);
+                    }
+                  }}
+                >
+                  <Upload size={12} />
+                </button>
+                <DrawerCloseButton onClick={closeDrawer} />
+              </div>
             </div>
             <input
               className="text-input"
@@ -1066,7 +1107,9 @@ const SidebarImpl: React.FC<SidebarProps> = ({
           {!collapsed && (
             <>
               <button
+                ref={(el) => void (drawerToggleRefs.current.bookmarks = el)}
                 className={`micro-btn ${drawer === 'bookmarks' ? 'is-accent' : ''}`}
+                onKeyDown={closeDrawerOnEscape}
                 aria-label="Yer imleri"
                 aria-expanded={drawer === 'bookmarks'}
                 title="Yer İmleri (Ctrl+Shift+O)"
@@ -1075,7 +1118,9 @@ const SidebarImpl: React.FC<SidebarProps> = ({
                 <Bookmark size={14} />
               </button>
               <button
+                ref={(el) => void (drawerToggleRefs.current.history = el)}
                 className={`micro-btn ${drawer === 'history' ? 'is-accent' : ''}`}
+                onKeyDown={closeDrawerOnEscape}
                 aria-label="Geçmiş ve son kapanan sekmeler"
                 aria-expanded={drawer === 'history'}
                 title="Geçmiş ve Son Kapanan Sekmeler (Ctrl+H)"
@@ -1084,7 +1129,9 @@ const SidebarImpl: React.FC<SidebarProps> = ({
                 <Clock size={14} />
               </button>
               <button
+                ref={(el) => void (drawerToggleRefs.current.downloads = el)}
                 className={`micro-btn ${drawer === 'downloads' ? 'is-accent' : ''}`}
+                onKeyDown={closeDrawerOnEscape}
                 aria-label="İndirmeler"
                 aria-expanded={drawer === 'downloads'}
                 title="İndirmeler (Ctrl+J)"

@@ -1,4 +1,5 @@
 import { useCallback, useLayoutEffect, useRef, useState } from 'react';
+import { ipcErrorText } from './ipcError';
 
 /** A callback whose identity never changes but which always runs the latest closure (for memoised children). */
 export function useStableCallback<A extends unknown[], R>(fn: (...args: A) => R): (...args: A) => R {
@@ -7,6 +8,20 @@ export function useStableCallback<A extends unknown[], R>(fn: (...args: A) => R)
     ref.current = fn;
   });
   return useCallback((...args: A) => ref.current(...args), []);
+}
+
+/** Runs the actions of a dialog; a rejected call becomes a visible message instead of an unhandled rejection. */
+export function useActionRunner() {
+  const [error, setError] = useState<string | null>(null);
+  const run = useCallback(async (failure: string, action: () => Promise<unknown>) => {
+    setError(null);
+    try {
+      await action();
+    } catch (err) {
+      setError(ipcErrorText(failure, err));
+    }
+  }, []);
+  return { error, setError, run };
 }
 
 /** Main batches state broadcasts (~16 ms), so an update can resolve just before its new state arrives. */

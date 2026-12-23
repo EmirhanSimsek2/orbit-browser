@@ -100,17 +100,7 @@ export function sanitizeStoredTabUrl(raw: unknown, opts: { allowFile?: boolean }
   return sanitizePageUrl(trimmed) ?? '';
 }
 
-/** Identity key of a bookmark URL: scheme and host ignore case, path and query do not. */
-export function bookmarkUrlKey(url: string): string {
-  let key = url.trim();
-  try {
-    key = new URL(key).toString();
-  } catch {
-    // not absolute: compare the text as it is
-  }
-  // A trailing slash inside a query or fragment is part of its value
-  return /[?#]/.test(key) ? key : key.replace(/\/+$/, '');
-}
+export { bookmarkUrlKey } from '../shared/urlKey';
 
 /** Case-insensitive search form that also treats the Turkish I, İ, ı and i as one letter. */
 export function foldForSearch(s: string): string {

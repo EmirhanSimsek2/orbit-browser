@@ -8,10 +8,12 @@ import {
   contrastRatio,
   DEFAULT_CUSTOM_THEME,
   deriveSurfaces,
+  minReadableGlassOpacity,
+  mixHex,
   RITIM_PALETTES,
   STUDIO_PRESETS,
 } from '../src/shared/themeModel';
-import { bookmarkKey } from '../src/renderer/bookmarkKey';
+import { bookmarkUrlKey as bookmarkKey } from '../src/shared/urlKey';
 import { describeTabError } from '../src/renderer/netErrors';
 import { shareState } from '../src/renderer/stateSharing';
 import { completionText, moveSelection } from '../src/renderer/suggestionNav';
@@ -136,6 +138,51 @@ test('Theme Studio: mid-tones, mixed pairs, accents and presets stay readable', 
   }
   assert.equal(deriveSurfaces(null, null), null);
   assert.equal(computeCustomThemeVars(customTheme({}))['--ink'], undefined);
+});
+
+test('Theme Studio: text on glass stays readable over any ambient color when no surface is chosen', () => {
+  const modes = ['mesh', 'linear', 'aurora'] as const;
+  const stop = (color: string) => ({ id: color, color, x: 50, y: 50, strength: 100 });
+  for (const ambientMode of modes) {
+    for (const ambientOpacity of [0, 36, 60, 100]) {
+      for (const color of ['#000000', '#ffffff']) {
+        for (const count of [1, 3]) {
+          const config = customTheme({
+            ambientMode, ambientOpacity, glassOpacity: 25, stops: Array.from({ length: count }, () => stop(color)),
+          });
+          const vars = computeCustomThemeVars(config);
+          const glass = parseFloat(vars['--custom-glass-opacity']) / 100;
+          const lift = parseFloat(vars['--custom-muted-ink-mix']) / 100;
+          const alphas = [...vars['--custom-ambient-bg'].matchAll(/#[0-9a-f]{6} (\d+)%/g)].map((m) => Number(m[1]) / 100);
+          for (const { id } of RITIM_PALETTES) {
+            for (const mode of ['light', 'dark'] as const) {
+              const t = paletteTokens(id, mode);
+              const muted = mixHex(t.muted, t.ink, lift);
+              const layers = ambientMode === 'linear' ? alphas.slice(0, 1) : alphas;
+              const back = layers.reduce((under, alpha) => mixHex(under, color, alpha), t.bg);
+              const card = mixHex(back, t.paper, glass);
+              const label = `${id}/${mode} ${ambientMode} ${ambientOpacity} ${count}x${color}`;
+              assertContrast(`${label} ink`, t.ink, card, AA_TEXT);
+              assertContrast(`${label} muted`, muted, card, AA_TEXT);
+            }
+          }
+        }
+      }
+    }
+  }
+});
+
+test('Theme Studio: the glass slider is raised only when it has to be', () => {
+  const vars = (patch: Partial<CustomThemeConfig>) => computeCustomThemeVars(customTheme(patch));
+  assert.equal(minReadableGlassOpacity(customTheme({ ambientOpacity: 0 })), 0);
+  assert.equal(vars({ ambientOpacity: 0, glassOpacity: 30 })['--custom-glass-opacity'], '30%');
+  assert.equal(vars({ glassOpacity: 95 })['--custom-glass-opacity'], '95%');
+  // An own surface brings its own text colors
+  const own = vars({ bg: '#0f0f0f', ambientOpacity: 100, glassOpacity: 30 });
+  assert.equal(own['--custom-glass-opacity'], '30%');
+  assert.equal(own['--custom-muted-ink-mix'], undefined);
+  assert.match(css, /--muted-on-glass: color-mix\(in srgb, var\(--muted\), var\(--ink\) var\(--custom-muted-ink-mix, 0%\)\)/);
+  assert.match(css, /data-custom-theme='1'\] body \{\n  --muted: var\(--muted-on-glass\)/);
 });
 
 // --- Pure renderer helpers ---

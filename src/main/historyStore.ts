@@ -6,7 +6,7 @@ import {
   stripTitleCredentials,
   stripUrlCredentials,
 } from './urlUtils';
-import { readFileWithRetrySync, writeFileAtomicSync } from './storage';
+import { asidePath, readFileWithRetrySync, writeFileAtomicSync } from './storage';
 
 export const MAX_HISTORY_PER_SCOPE = 1500;
 export const MAX_HISTORY_TOTAL = 10000;
@@ -81,7 +81,10 @@ type HistoryFileRead =
 export class HistoryStore {
   readonly filePath: string;
   readonly backupPath: string;
+  /** Replace only through setEntries() and add only in recordVisit(), so that `index` stays right. */
   private entries: HistoryEntry[] = [];
+  /** The entries by scope, then by URL: a visit must not search the whole list. */
+  private index = new Map<string, Map<string, HistoryEntry>>();
   private saveTimer: NodeJS.Timeout | null = null;
   private saveDueAt = 0;
   private lastWrittenRaw: string | null = null;
@@ -96,6 +99,18 @@ export class HistoryStore {
     this.filePath = path.join(dataDir, 'history.json');
     this.backupPath = `${this.filePath}.bak`;
     this.load();
+  }
+
+  private setEntries(entries: HistoryEntry[]): void {
+    this.entries = entries;
+    this.index.clear();
+    for (const entry of entries) this.addToIndex(entry);
+  }
+
+  private addToIndex(entry: HistoryEntry): void {
+    let scoped = this.index.get(entry.scope);
+    if (!scoped) this.index.set(entry.scope, (scoped = new Map()));
+    if (!scoped.has(entry.url)) scoped.set(entry.url, entry);
   }
 
   private readHistoryFile(targetPath: string, retryDelaysMs?: readonly number[]): HistoryFileRead {
@@ -139,8 +154,7 @@ export class HistoryStore {
   private quarantineCorruptFile(targetPath: string): void {
     try {
       if (!fs.existsSync(targetPath)) return;
-      const quarantinePath = `${targetPath}.corrupt-${Date.now()}`;
-      fs.renameSync(targetPath, quarantinePath);
+      fs.renameSync(targetPath, asidePath(targetPath, 'corrupt'));
     } catch (err) {
       console.error('[HistoryStore] Failed to quarantine corrupt history file:', err);
     }
@@ -149,7 +163,7 @@ export class HistoryStore {
   private load(): void {
     const primary = this.readHistoryFile(this.filePath);
     if (primary.status === 'ok') {
-      this.entries = primary.entries;
+      this.setEntries(primary.entries);
       this.lastWrittenRaw = primary.raw;
       return;
     }
@@ -162,13 +176,11 @@ export class HistoryStore {
 
     const fallback = this.readHistoryFile(this.backupPath);
     if (fallback.status === 'ok') {
-      this.entries = fallback.entries;
+      this.setEntries(fallback.entries);
       if (!this.unreadPath) this.saveImmediate(false);
       return;
     }
     if (fallback.status === 'unreadable') this.unreadPath ??= this.backupPath;
-
-    this.entries = [];
   }
 
   /**
@@ -193,21 +205,21 @@ export class HistoryStore {
           current.lastVisitedAt = Math.max(current.lastVisitedAt, entry.lastVisitedAt);
         }
       }
-      this.entries = enforceHistoryLimits([...merged.values()]);
+      this.setEntries(enforceHistoryLimits([...merged.values()]));
     }
     this.unreadPath = null;
     this.clearedWhileUnread.clear();
   }
 
   hasScope(scope: string): boolean {
-    return this.entries.some((e) => e.scope === scope);
+    return this.index.has(scope);
   }
 
   recordVisit(scope: string, rawUrl: string, title?: string): void {
     const safeUrl = toHistoryUrl(rawUrl);
     if (!safeUrl) return;
     const now = Date.now();
-    const existing = this.entries.find((e) => e.scope === scope && e.url === safeUrl);
+    const existing = this.index.get(scope)?.get(safeUrl);
 
     if (existing) {
       existing.visitCount = Math.min(99999, existing.visitCount + 1);
@@ -216,17 +228,19 @@ export class HistoryStore {
         existing.title = title.trim().slice(0, 200);
       }
     } else {
-      this.entries.unshift({
+      const entry: HistoryEntry = {
         scope,
         url: safeUrl,
         title: title && title.trim() ? title.trim().slice(0, 200) : safeUrl,
         visitCount: 1,
         lastVisitedAt: now,
-      });
+      };
+      this.entries.unshift(entry);
+      this.addToIndex(entry);
 
-      const scopedCount = this.entries.reduce((acc, e) => (e.scope === scope ? acc + 1 : acc), 0);
+      const scopedCount = this.index.get(scope)?.size ?? 0;
       if (scopedCount > MAX_HISTORY_PER_SCOPE || this.entries.length > MAX_HISTORY_TOTAL) {
-        this.entries = enforceHistoryLimits(this.entries);
+        this.setEntries(enforceHistoryLimits(this.entries));
       }
     }
 
@@ -236,7 +250,7 @@ export class HistoryStore {
   updateMetadata(scope: string, rawUrl: string, patch: { title?: string }): void {
     const safeUrl = toHistoryUrl(rawUrl);
     if (!safeUrl) return;
-    const existing = this.entries.find((e) => e.scope === scope && e.url === safeUrl);
+    const existing = this.index.get(scope)?.get(safeUrl);
     if (!existing) return;
 
     if (patch.title && patch.title.trim() && existing.title !== patch.title.trim()) {
@@ -289,7 +303,7 @@ export class HistoryStore {
 
   clearScope(scope: string): void {
     const before = this.entries.length;
-    this.entries = this.entries.filter((e) => e.scope !== scope);
+    this.setEntries(this.entries.filter((e) => e.scope !== scope));
     if (this.unreadPath) this.clearedWhileUnread.add(scope);
     if (this.entries.length !== before || this.unreadPath || fs.existsSync(this.backupPath)) {
       this.saveImmediate(false, true);

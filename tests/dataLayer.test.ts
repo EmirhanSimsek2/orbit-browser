@@ -21,16 +21,21 @@ import {
   writeFileAtomicSync,
 } from '../src/main/storage';
 import { routeKeyboardInput, type ShortcutHandlers } from '../src/main/shortcutRouter';
-import { HistoryStore } from '../src/main/historyStore';
+import { HistoryStore, MAX_HISTORY_PER_SCOPE } from '../src/main/historyStore';
 import { buildMergedSuggestions, fetchRemoteSearchSuggestions } from '../src/main/suggestions';
 import {
+  getDetectedBrowserBookmarkPaths,
   MAX_BOOKMARK_FILE_BYTES,
   mergeBookmarksWithLimit,
   parseBookmarksContent,
   parseBookmarksContentWithStats,
   parseChromiumBookmarksJson,
   parseNetscapeBookmarksHtml,
+  readBookmarkFiles,
 } from '../src/main/bookmarksImport';
+import { MAX_SHORTCUTS } from '../src/shared/themeModel';
+import { resolveActiveSplitPair } from '../src/shared/splitView';
+import { checkShortcutUrl } from '../src/renderer/shortcutInput';
 
 /** Fresh temp dir, removed after the test. */
 function tempDir(t: TestContext): string {
@@ -989,4 +994,108 @@ test('Storage: only real snapshot names can be deleted', (t) => {
   assert.equal(engine.deleteSnapshot(snap.filename), true);
   assert.equal(engine.listSnapshots().some((s) => s.filename === snap.filename), false);
   engine.dispose();
+});
+
+test('Storage: atomic writes keep binary content byte for byte', (t) => {
+  const file = path.join(tempDir(t), 'icon.bin');
+  const bytes = Buffer.from([0x00, 0xff, 0xfe, 0x80, 0xc3, 0x28]);
+  writeFileAtomicSync(file, bytes);
+  assert.deepEqual(fs.readFileSync(file), bytes);
+  writeFileAtomicSync(file, 'Şğı');
+  assert.equal(fs.readFileSync(file, 'utf-8'), 'Şğı');
+});
+
+test('HistoryStore: visits are counted per scope after a reload, a clear and a trim', (t) => {
+  const dir = tempDir(t);
+  const url = 'https://same.example.com/';
+  const first = new HistoryStore(dir);
+  first.recordVisit('ws-a', url, 'A');
+  first.recordVisit('ws-b', url, 'B');
+  first.dispose();
+
+  const store = new HistoryStore(dir);
+  const count = (scope: string) => store.query(scope, 'same').map((e) => e.visitCount);
+  store.recordVisit('ws-a', url, 'A');
+  assert.deepEqual([count('ws-a'), count('ws-b')], [[2], [1]]);
+  store.updateMetadata('ws-b', url, { title: 'Yeni' });
+  assert.equal(store.query('ws-b', 'same')[0].title, 'Yeni');
+  assert.equal(store.query('ws-a', 'same')[0].title, 'A');
+
+  store.clearScope('ws-a');
+  assert.equal(store.hasScope('ws-a'), false);
+  store.recordVisit('ws-a', url, 'A');
+  assert.deepEqual([count('ws-a'), count('ws-b')], [[1], [1]]);
+
+  // Trimmed entries must leave the index too, or a new visit would update an entry nobody can see
+  for (let i = 0; i <= MAX_HISTORY_PER_SCOPE; i++) store.recordVisit('ws-c', `https://c${i}.example.com/`, 'C');
+  const kept = store.query('ws-c', '', MAX_HISTORY_PER_SCOPE * 2).length;
+  assert.equal(kept, MAX_HISTORY_PER_SCOPE);
+  store.dispose();
+});
+
+test('Bookmark import: every browser profile is found, the default one first', (t) => {
+  const dir = tempDir(t);
+  const before = process.env.LOCALAPPDATA;
+  t.after(() => {
+    if (before === undefined) delete process.env.LOCALAPPDATA;
+    else process.env.LOCALAPPDATA = before;
+  });
+  process.env.LOCALAPPDATA = dir;
+  const chrome = path.join(dir, 'Google', 'Chrome', 'User Data');
+  const add = (profile: string, url: string) => {
+    fs.mkdirSync(path.join(chrome, profile), { recursive: true });
+    const roots = { bookmark_bar: { type: 'folder', name: 'Bar', children: [{ type: 'url', name: profile, url }] } };
+    fs.writeFileSync(path.join(chrome, profile, 'Bookmarks'), JSON.stringify({ roots }));
+  };
+  add('Profile 10', 'https://ten.example/');
+  add('Profile 2', 'https://two.example/');
+  add('Default', 'https://default.example/');
+  add('System Profile', 'https://system.example/');
+  fs.mkdirSync(path.join(chrome, 'Profile 3')); // a profile without bookmarks
+
+  const sources = getDetectedBrowserBookmarkPaths();
+  assert.deepEqual(sources.map((s) => s.id), ['chrome']);
+  assert.deepEqual(
+    sources[0].filePaths.map((f) => path.basename(path.dirname(f))),
+    ['Default', 'Profile 2', 'Profile 10']
+  );
+  const { items, tooLarge } = readBookmarkFiles(sources[0].filePaths);
+  assert.deepEqual(items.map((i) => i.url), ['https://default.example/', 'https://two.example/', 'https://ten.example/']);
+  assert.equal(tooLarge, 0);
+
+  fs.truncateSync(sources[0].filePaths[1], MAX_BOOKMARK_FILE_BYTES + 1);
+  const rest = readBookmarkFiles(sources[0].filePaths);
+  assert.equal(rest.tooLarge, 1);
+  assert.equal(rest.items.length, 2, 'one oversized profile does not block the others');
+});
+
+test('Split pair: shown only while the active tab is one of two existing tabs', () => {
+  const tabs = [{ id: 'a' }, { id: 'b' }, { id: 'c' }] as Tab[];
+  const pair = (splitTabIds: [string, string] | null, activeTabId: string | null, splitRatio?: number) =>
+    resolveActiveSplitPair({ splitTabIds, activeTabId, splitRatio }, tabs);
+  assert.deepEqual(pair(['a', 'b'], 'b', 0.3), { left: tabs[0], right: tabs[1], ratio: 0.3 });
+  assert.equal(pair(['a', 'b'], 'a')?.ratio, 0.5);
+  assert.equal(pair(null, 'a'), null);
+  assert.equal(pair(['a', 'b'], null), null);
+  assert.equal(pair(['a', 'b'], 'c'), null);
+  assert.equal(pair(['a', 'a'], 'a'), null);
+  assert.equal(pair(['a', 'gone'], 'a'), null);
+});
+
+test('Shortcut form: only web addresses are accepted, up to the limit', () => {
+  const url = (input: string) => {
+    const result = checkShortcutUrl(input, 0);
+    return result.ok ? result.url : null;
+  };
+  assert.equal(url(' notion.so '), 'https://notion.so/');
+  assert.equal(url('HTTP://nas/'), 'http://nas/');
+  assert.equal(url('localhost:3000/x'), 'https://localhost:3000/x');
+  assert.equal(url('[::1]:8080'), 'https://[::1]:8080/');
+  for (const bad of ['', '   ', 'iki kelime', 'notion', 'a\\b.com', 'javascript:alert(1)', 'mailto:a@b.com',
+    'tel:12345', 'ftp://a.com/', 'file:///C:/x', 'https://']) {
+    assert.equal(url(bad), null, bad);
+  }
+  assert.equal(checkShortcutUrl('a.com', MAX_SHORTCUTS - 1).ok, true);
+  const full = checkShortcutUrl('a.com', MAX_SHORTCUTS);
+  assert.match(full.ok ? '' : full.error, /En fazla 50/);
 });

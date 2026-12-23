@@ -4,6 +4,8 @@ import type { SuggestionItem, Workspace, WorkspaceShortcut } from '../../shared/
 import { WorkspaceIcon } from './WorkspaceIcon';
 import { optionId, SuggestionList } from './SuggestionList';
 import { completionText, moveSelection } from '../suggestionNav';
+import { checkShortcutUrl } from '../shortcutInput';
+import { ipcErrorText } from '../ipcError';
 import { useSuggestions } from '../useSuggestions';
 
 interface NewTabPageProps {
@@ -37,6 +39,8 @@ export const NewTabPage: React.FC<NewTabPageProps> = ({
   const [adding, setAdding] = useState(false);
   const [scTitle, setScTitle] = useState('');
   const [scUrl, setScUrl] = useState('');
+  const [scError, setScError] = useState<string | null>(null);
+  const scErrorId = useId();
 
   const showDropdown = focused && query.trim().length > 0;
   const { items: suggestions, fresh } = useSuggestions(query, workspace.id, showDropdown);
@@ -96,22 +100,35 @@ export const NewTabPage: React.FC<NewTabPageProps> = ({
 
   const handleAddShortcut = async (e: React.FormEvent) => {
     e.preventDefault();
-    const rawUrl = scUrl.trim();
-    if (!rawUrl) return;
-    const normalized = /^https?:\/\//i.test(rawUrl) ? rawUrl : `https://${rawUrl}`;
-    const title = scTitle.trim() || formatHost(normalized);
+    const check = checkShortcutUrl(scUrl, workspace.shortcuts.length);
+    if (!check.ok) {
+      setScError(check.error);
+      return;
+    }
+    const title = scTitle.trim() || formatHost(check.url);
     const next: WorkspaceShortcut[] = [
       ...workspace.shortcuts,
-      { id: `sc-${Date.now().toString(36)}`, title, url: normalized },
+      { id: `sc-${Date.now().toString(36)}`, title, url: check.url },
     ];
-    await onUpdateShortcuts(next);
+    setScError(null);
+    try {
+      await onUpdateShortcuts(next);
+    } catch (err) {
+      setScError(ipcErrorText('Kısayol kaydedilemedi.', err));
+      return;
+    }
     setScTitle('');
     setScUrl('');
     setAdding(false);
   };
 
   const handleRemoveShortcut = async (id: string) => {
-    await onUpdateShortcuts(workspace.shortcuts.filter((s) => s.id !== id));
+    setScError(null);
+    try {
+      await onUpdateShortcuts(workspace.shortcuts.filter((s) => s.id !== id));
+    } catch (err) {
+      setScError(ipcErrorText('Kısayol kaldırılamadı.', err));
+    }
   };
 
   const timeStr = now.toLocaleTimeString('tr-TR', { hour: '2-digit', minute: '2-digit' });
@@ -202,7 +219,11 @@ export const NewTabPage: React.FC<NewTabPageProps> = ({
         <div className="shortcuts-section">
           <div className="shortcuts-head">
             <span>Hızlı erişim</span>
-            <button type="button" className="btn sm" onClick={() => setAdding((v) => !v)}>
+            <button type="button" className="btn sm" onClick={() => {
+                setAdding((v) => !v);
+                setScError(null);
+              }}
+            >
               <Plus size={12} /> {adding ? 'Kapat' : 'Kısayol ekle'}
             </button>
           </div>
@@ -222,43 +243,39 @@ export const NewTabPage: React.FC<NewTabPageProps> = ({
                 style={{ flex: '2 1 200px', height: 32 }}
                 aria-label="Kısayol adresi"
                 placeholder="Adres (ör. notion.so)"
+                aria-invalid={Boolean(scError)}
+                aria-describedby={scError ? scErrorId : undefined}
                 value={scUrl}
-                onChange={(e) => setScUrl(e.target.value)}
+                onChange={(e) => {
+                  setScUrl(e.target.value);
+                  setScError(null);
+                }}
               />
               <button type="submit" className="btn primary sm">
                 Ekle
               </button>
             </form>
           )}
+          {scError && (
+            <div id={scErrorId} className="shortcut-error" role="alert">
+              {scError}
+            </div>
+          )}
 
           {workspace.shortcuts.length > 0 && (
             <div className="shortcuts-grid">
               {workspace.shortcuts.map((sc) => (
-                <div
-                  key={sc.id}
-                  className="shortcut-card"
-                  role="button"
-                  tabIndex={0}
-                  onClick={() => onNavigate(sc.url)}
-                  onKeyDown={(e) => {
-                    if (e.target !== e.currentTarget) return; // let the nested button handle its own keys
-                    if (e.key === 'Enter' || e.key === ' ') {
-                      e.preventDefault();
-                      onNavigate(sc.url);
-                    }
-                  }}
-                >
-                  <div className="shortcut-title">{sc.title}</div>
-                  <div className="shortcut-host">{formatHost(sc.url)}</div>
+                <div key={sc.id} className="shortcut-card">
+                  <button type="button" className="shortcut-open" onClick={() => onNavigate(sc.url)}>
+                    <span className="shortcut-title">{sc.title}</span>
+                    <span className="shortcut-host">{formatHost(sc.url)}</span>
+                  </button>
                   <button
                     type="button"
                     className="shortcut-remove"
                     aria-label={`${sc.title} kısayolunu kaldır`}
                     title="Kısayolu kaldır"
-                    onClick={(e) => {
-                      e.stopPropagation();
-                      void handleRemoveShortcut(sc.id);
-                    }}
+                    onClick={() => void handleRemoveShortcut(sc.id)}
                   >
                     <X size={11} />
                   </button>

@@ -17,7 +17,8 @@ export interface ImportedBookmark {
 export interface DetectedBookmarkSource {
   id: 'chrome' | 'edge' | 'brave';
   label: string;
-  filePath: string;
+  /** One file per browser profile that has bookmarks, the default profile first. */
+  filePaths: string[];
 }
 
 const NAMED_ENTITIES: Record<string, string> = {
@@ -217,6 +218,27 @@ export function parseBookmarksContent(content: string): ImportedBookmark[] {
   return parseBookmarksContentWithStats(content).items;
 }
 
+/** Reads the bookmark files of one source. `tooLarge` counts the files that were refused unread. */
+export function readBookmarkFiles(filePaths: readonly string[]): {
+  items: ImportedBookmark[];
+  duplicates: number;
+  tooLarge: number;
+} {
+  const items: ImportedBookmark[] = [];
+  let duplicates = 0;
+  let tooLarge = 0;
+  for (const filePath of filePaths) {
+    if (fs.statSync(filePath).size > MAX_BOOKMARK_FILE_BYTES) {
+      tooLarge++;
+      continue;
+    }
+    const parsed = parseBookmarksContentWithStats(fs.readFileSync(filePath, 'utf-8'));
+    items.push(...parsed.items);
+    duplicates += parsed.duplicates;
+  }
+  return { items, duplicates, tooLarge };
+}
+
 /**
  * Merge imported bookmarks into existing list while enforcing maxBookmarks.
  * Duplicates, invalid URLs, and items exceeding maxBookmarks are counted in `skipped`.
@@ -265,43 +287,44 @@ export function mergeBookmarksWithLimit(
   return { nextBookmarks, added, skipped, limitReached };
 }
 
+const CHROMIUM_USER_DATA_DIRS: Array<{ id: DetectedBookmarkSource['id']; label: string; dir: string[] }> = [
+  { id: 'chrome', label: 'Google Chrome', dir: ['Google', 'Chrome', 'User Data'] },
+  { id: 'edge', label: 'Microsoft Edge', dir: ['Microsoft', 'Edge', 'User Data'] },
+  { id: 'brave', label: 'Brave Browser', dir: ['BraveSoftware', 'Brave-Browser', 'User Data'] },
+];
+
+/** Chromium's own profile folders; "Guest Profile" and "System Profile" hold no user bookmarks. */
+const PROFILE_DIR_RE = /^(?:Default|Profile \d+)$/;
+
+function findProfileBookmarkFiles(userDataDir: string): string[] {
+  let names: string[];
+  try {
+    names = fs.readdirSync(userDataDir);
+  } catch {
+    return []; // not installed
+  }
+  return names
+    .filter((name) => PROFILE_DIR_RE.test(name))
+    .sort((a, b) => a.localeCompare(b, 'en', { numeric: true })) // "Default" sorts before "Profile 1"
+    .map((name) => path.join(userDataDir, name, 'Bookmarks'))
+    .filter((file) => {
+      try {
+        return fs.statSync(file).isFile();
+      } catch {
+        return false;
+      }
+    });
+}
+
 /**
- * Locate existing Chrome / Edge / Brave bookmark files on the local Windows machine.
+ * Locate existing Chrome / Edge / Brave bookmark files, in every profile, on the local Windows machine.
  */
 export function getDetectedBrowserBookmarkPaths(): DetectedBookmarkSource[] {
   const localAppData =
     process.env.LOCALAPPDATA || path.join(os.homedir(), 'AppData', 'Local');
-
-  const candidates: DetectedBookmarkSource[] = [
-    {
-      id: 'chrome',
-      label: 'Google Chrome',
-      filePath: path.join(localAppData, 'Google', 'Chrome', 'User Data', 'Default', 'Bookmarks'),
-    },
-    {
-      id: 'edge',
-      label: 'Microsoft Edge',
-      filePath: path.join(localAppData, 'Microsoft', 'Edge', 'User Data', 'Default', 'Bookmarks'),
-    },
-    {
-      id: 'brave',
-      label: 'Brave Browser',
-      filePath: path.join(
-        localAppData,
-        'BraveSoftware',
-        'Brave-Browser',
-        'User Data',
-        'Default',
-        'Bookmarks'
-      ),
-    },
-  ];
-
-  return candidates.filter((c) => {
-    try {
-      return fs.existsSync(c.filePath) && fs.statSync(c.filePath).isFile();
-    } catch {
-      return false;
-    }
-  });
+  return CHROMIUM_USER_DATA_DIRS.map(({ id, label, dir }) => ({
+    id,
+    label,
+    filePaths: findProfileBookmarkFiles(path.join(localAppData, ...dir)),
+  })).filter((source) => source.filePaths.length > 0);
 }
