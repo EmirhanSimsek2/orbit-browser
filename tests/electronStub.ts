@@ -6,6 +6,11 @@ import { EventEmitter } from 'node:events';
 import os from 'node:os';
 import path from 'node:path';
 
+type BeforeSendHeadersListener = (
+  details: { url: string; requestHeaders: Record<string, string> },
+  callback: (response: { requestHeaders?: Record<string, string> }) => void
+) => void;
+
 /** Test controls: what native dialogs answer, and what the code under test did. */
 export const stub = {
   userData: path.join(os.tmpdir(), 'orbit-stub-user-data'),
@@ -13,11 +18,13 @@ export const stub = {
   dialogs: [] as Array<{ title?: string; message?: string; detail?: string }>,
   clearedPartitions: [] as string[],
   views: [] as WebContentsView[],
+  beforeSendHeaders: new Map<string, BeforeSendHeadersListener>(),
   reset(): void {
     this.dialogAnswers = [];
     this.dialogs = [];
     this.clearedPartitions = [];
     this.views = [];
+    this.beforeSendHeaders.clear();
   },
 };
 
@@ -117,7 +124,11 @@ export const session = {
         setPermissionCheckHandler: () => undefined,
         setPermissionRequestHandler: () => undefined,
         on: () => undefined,
-        webRequest: { onBeforeRequest: () => undefined },
+        webRequest: {
+          onBeforeRequest: () => undefined,
+          onBeforeSendHeaders: (_filter: unknown, listener: BeforeSendHeadersListener) =>
+            void stub.beforeSendHeaders.set(partition, listener),
+        },
         clearStorageData: async () => void stub.clearedPartitions.push(partition),
         clearCache: async () => undefined,
         fetch: async () => Promise.reject(new Error('offline')),
@@ -128,6 +139,7 @@ export const session = {
 };
 
 export const app = {
+  userAgentFallback: 'Mozilla/5.0 orbit-browser/0.1.0 Chrome/150.0.0.0 Electron/45.8.0 Safari/537.36',
   getPath: () => stub.userData,
   getAppMetrics: () => [],
 };

@@ -58,6 +58,23 @@ function key(k: string, mods: Partial<Input> = {}): Input {
   } as Input;
 }
 
+test('a tab session sends the native User-Agent to Google sign-in only', () => {
+  const { open, cleanup } = setup();
+  try {
+    open('https://accounts.google.com/');
+    const [listener] = stub.beforeSendHeaders.values();
+    const send = (url: string) => {
+      let result: { requestHeaders?: Record<string, string> } = {};
+      listener({ url, requestHeaders: { 'User-Agent': 'clean' } }, (r) => (result = r));
+      return result.requestHeaders?.['User-Agent'];
+    };
+    assert.match(send('https://accounts.google.com/signin') ?? '', /Electron\//);
+    assert.equal(send('https://example.com/'), undefined);
+  } finally {
+    cleanup();
+  }
+});
+
 test('closing a tab with unsaved changes asks first and keeps it when the user stays', async () => {
   const { c, open, hasTab, cleanup } = setup();
   try {

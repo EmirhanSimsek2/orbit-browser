@@ -35,7 +35,8 @@ if (!gotLock) {
   app.quit();
 }
 
-// Clean Chrome User-Agent globally so Google Sign-In & OAuth are never blocked
+// Clean Chrome User-Agent globally: some sites refuse Electron's own one. Google sign-in is the
+// opposite case and gets the native User-Agent in sessionPolicy.ts.
 app.userAgentFallback = CHROME_USER_AGENT;
 
 let mainWindow: BrowserWindow | null = null;

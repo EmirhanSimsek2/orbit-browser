@@ -1,4 +1,5 @@
 import {
+  app,
   BaseWindow,
   dialog,
   net,
@@ -16,11 +17,14 @@ import {
   getMediaPermissionLabel,
   migratePermissionEntries,
   resolveMediaPermissionKeys,
+  rewriteUserAgentHeader,
 } from './tabPolicy';
 import { extractHostname, isAllowedExternalScheme } from './urlUtils';
 
 export { buildChromeUserAgent };
 export const CHROME_USER_AGENT = buildChromeUserAgent();
+/** Electron's own User-Agent, read while this module loads: index.ts replaces the fallback afterwards. */
+const NATIVE_USER_AGENT = app.userAgentFallback;
 
 const AUTO_ALLOW_PERMISSIONS = new Set([
   'fullscreen',
@@ -213,6 +217,15 @@ export class SessionPolicy {
         resourceType: details.resourceType,
       });
       callback({ cancel: blocked });
+    });
+
+    // Google sign-in needs the native User-Agent (a session has one listener for this event)
+    ses.webRequest.onBeforeSendHeaders({ urls: ['http://*/*', 'https://*/*'] }, (details, callback) => {
+      const requestHeaders = rewriteUserAgentHeader(details.url, details.requestHeaders, {
+        native: NATIVE_USER_AGENT,
+        clean: CHROME_USER_AGENT,
+      });
+      callback(requestHeaders ? { requestHeaders } : {});
     });
 
     // 2. Deny-by-default Permission Check Handler (synchronous)

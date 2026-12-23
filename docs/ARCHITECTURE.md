@@ -64,6 +64,7 @@ State has **one owner**: the Electron main process. The React renderer is a pure
 - Keep `contextIsolation: true`, `sandbox: true`, `nodeIntegration: false` on both `mainWindow` and every `WebContentsView`.
 - Keep `mainWindow` locked: block `will-navigate` away from `index.html`, deny `setWindowOpenHandler`, block external `dragover`/`drop` in the renderer, keep the strict CSP in `index.html`, and register every IPC handler through `handleSecure` (normalized case-insensitive `fileURLToPath` check on Windows).
 - Page-originated links (`setWindowOpenHandler`, context menu) must **only** allow `http:` / `https:`. Never let web pages load `file://` or `javascript:`.
+- Pages get a clean Chrome User-Agent, except `accounts.google.com` / `accounts.youtube.com`, whose requests carry Electron's own one (`rewriteUserAgentHeader`): Google rejects sign-in from a browser that claims to be Chrome.
 - Permissions are **deny by default**. `openExternal` must use the `ALLOWED_EXTERNAL_SCHEMES` allowlist, always prompt with the exact target URL, and **never** be remembered.
 - `did-navigate-in-page` and similar events fire for **iframes** too: check `isMainFrame` before using their URL. The OAuth popup title must only show the committed main-frame URL.
 - Pages may open a limited number of tabs in a short time (`SlidingWindowLimiter`), and only an attached (visible) page may bring its new tab to the front.

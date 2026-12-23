@@ -36,6 +36,7 @@ import {
   isTrustedAuthPopupUrl,
   migratePermissionEntries,
   resolveMediaPermissionKeys,
+  rewriteUserAgentHeader,
   shouldClearWorkspaceDataOnDelete,
 } from '../src/main/tabPolicy';
 import {
@@ -490,6 +491,29 @@ test('User-Agent & external scheme policy: dynamic Chrome major UA and allowlist
   assert.equal(isAllowedExternalScheme('ms-msdt:/id'), false);
   assert.equal(isAllowedExternalScheme('file:///C:/Windows/win.ini'), false);
   assert.equal(isAllowedExternalScheme('javascript:alert(1)'), false);
+});
+
+test('Google sign-in hosts get the native User-Agent header, every other request keeps the clean one', () => {
+  const ua = { native: 'Chrome/150.0.0.0 Electron/45.8.0', clean: 'Chrome/150.0.0.0' };
+  const rewrite = (url: string, sent = ua.clean) =>
+    rewriteUserAgentHeader(url, { 'user-agent': sent, Accept: '*/*' }, ua);
+
+  const native = { 'user-agent': ua.native, Accept: '*/*' };
+  assert.deepEqual(rewrite('https://accounts.google.com/v3/signin/identifier?x=1'), native);
+  assert.deepEqual(rewrite('https://accounts.youtube.com/accounts/SetSID'), native);
+
+  // Exact HTTPS hosts only
+  assert.equal(rewrite('https://www.google.com/'), null);
+  assert.equal(rewrite('https://accounts.google.com.evil.example/'), null);
+  assert.equal(rewrite('https://evil.example/?u=https://accounts.google.com/'), null);
+  assert.equal(rewrite('http://accounts.google.com/'), null);
+  assert.equal(rewrite('not a url'), null);
+
+  // A redirect from Google back to a site must not leak the native identity
+  assert.deepEqual(rewrite('https://app.example/callback', ua.native), {
+    'user-agent': ua.clean,
+    Accept: '*/*',
+  });
 });
 
 test('Tab hibernation & OAuth popup policy: exempts Essentials and enforces strict OAuth/SAML popup policy', () => {

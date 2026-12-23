@@ -38,6 +38,32 @@ export function buildChromeUserAgent(chromeVersion?: string): string {
   return `Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/${major}.0.0.0 Safari/537.36`;
 }
 
+/** Google rejects sign-in here when the User-Agent claims to be another browser (e.g. plain Chrome). */
+const NATIVE_USER_AGENT_HOSTS = new Set(['accounts.google.com', 'accounts.youtube.com']);
+
+/**
+ * Pick the User-Agent header for one request: the native Electron identity on Google sign-in hosts,
+ * the clean Chrome one everywhere else. Returns the changed headers, or null to leave them as they are.
+ */
+export function rewriteUserAgentHeader(
+  url: string,
+  headers: Record<string, string>,
+  userAgents: { native: string; clean: string }
+): Record<string, string> | null {
+  let parsed: URL;
+  try {
+    parsed = new URL(url);
+  } catch {
+    return null;
+  }
+  const key = Object.keys(headers).find((name) => name.toLowerCase() === 'user-agent') ?? 'User-Agent';
+  if (parsed.protocol === 'https:' && NATIVE_USER_AGENT_HOSTS.has(parsed.hostname)) {
+    return { ...headers, [key]: userAgents.native };
+  }
+  // A redirect can carry the rewritten header along, so restore it once the request leaves Google
+  return headers[key] === userAgents.native ? { ...headers, [key]: userAgents.clean } : null;
+}
+
 /**
  * Determine whether a tab is eligible for automatic hibernation (workspace switch,
  * sleep-inactive-tabs, workspace context sleep, or inactivity timer).
