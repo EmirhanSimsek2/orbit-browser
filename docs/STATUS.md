@@ -9,7 +9,6 @@
 - TODO: not set yet (the user decides).
 
 ## Open questions
-- Upgrade Electron 45.8.0 to 45.8.2? It downloads a new runtime, so Orbit must be closed first.
 - Add a linter (new dependency)?
 
 ## Last known deploy
