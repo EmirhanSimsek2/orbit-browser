@@ -53,7 +53,7 @@ process owns all state; the renderer is a pure view over IPC. Module map and ful
 ## Status
 - `docs/STATUS.md` holds current state, the next target and open questions (short). Update it only when those change.
   History: `git log`.
-- `docs/KOMUTLAR.md` is a user-only guide (Turkish): do not read, search or load it unless the user
+- `docs/KOMUTLAR.md` is a user-only, git-ignored guide (Turkish): never commit it to `master`; do not read, search or load it unless the user
   explicitly asks (e.g. to update it); it adds nothing for agents.
 
 ## Handoff protocol (plan → implement → review)

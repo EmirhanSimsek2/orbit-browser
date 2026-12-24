@@ -10,3 +10,6 @@ Thumbs.db
 docs/handoff/
 .claude/settings.local.json
 .claude/launch.json
+
+# Personal guide, never on master
+docs/KOMUTLAR.md
