@@ -9,6 +9,8 @@ import { createId } from './storage';
 const PENDING_LOGIN_MS = 60_000;
 /** A save question older than this goes away with the next navigation. */
 const SAVE_OFFER_MS = 60_000;
+/** Even without navigation, do not keep a plaintext save offer in RAM indefinitely. */
+const SAVE_OFFER_TTL_MS = 5 * 60_000;
 const MAX_USERNAME_LENGTH = 320;
 const MAX_PASSWORD_LENGTH = 1024;
 
@@ -23,7 +25,7 @@ interface PageLogins {
   wc: WebContents;
   /** Submitted, but not known to be right yet. */
   pending: (Login & { leftPage: boolean; timer: NodeJS.Timeout }) | null;
-  saveOffer: (Login & { id: string; kind: 'save' | 'update'; at: number }) | null;
+  saveOffer: (Login & { id: string; kind: 'save' | 'update'; at: number; timer: NodeJS.Timeout }) | null;
   form: { origin: string; hasPassword: boolean } | null;
   /** How far the user has filled (or refused to fill) the form of the current document. */
   filled: 'none' | 'username' | 'all';
@@ -90,7 +92,7 @@ export class PasswordManager {
       page.form = null;
       page.filled = 'none';
       if (page.pending) page.pending.leftPage = true;
-      if (page.saveOffer && Date.now() - page.saveOffer.at > SAVE_OFFER_MS) page.saveOffer = null;
+      if (page.saveOffer && Date.now() - page.saveOffer.at > SAVE_OFFER_MS) this.dropSaveOffer(page);
       this.callbacks.onOffersChanged();
     });
     wc.on('did-navigate-in-page', (_event, _url, isMainFrame) => {
@@ -98,7 +100,7 @@ export class PasswordManager {
     });
     wc.once('destroyed', () => {
       this.dropPending(page);
-      page.saveOffer = null;
+      this.dropSaveOffer(page);
       if (this.pages.get(tabId) === page) this.pages.delete(tabId);
       this.callbacks.onOffersChanged();
     });
@@ -107,6 +109,11 @@ export class PasswordManager {
   private dropPending(page: PageLogins): void {
     if (page.pending) clearTimeout(page.pending.timer);
     page.pending = null;
+  }
+
+  private dropSaveOffer(page: PageLogins): void {
+    if (page.saveOffer) clearTimeout(page.saveOffer.timer);
+    page.saveOffer = null;
   }
 
   /** The submitted login seems to have worked. Ask only when it is new or has a new password. */
@@ -123,8 +130,15 @@ export class PasswordManager {
     if (known && (await this.store.reveal(known.id)) === password) return;
     if (this.pages.get(page.tabId) !== page) return; // closed meanwhile
 
+    this.dropSaveOffer(page);
+    const timer = setTimeout(() => {
+      if (!page.saveOffer) return;
+      this.dropSaveOffer(page);
+      this.callbacks.onOffersChanged();
+    }, SAVE_OFFER_TTL_MS);
+    timer.unref();
     page.saveOffer = {
-      id: createId('offer'), kind: known ? 'update' : 'save', at: Date.now(), origin, username, password,
+      id: createId('offer'), kind: known ? 'update' : 'save', at: Date.now(), origin, username, password, timer,
     };
     this.callbacks.onOffersChanged();
   }
@@ -164,7 +178,7 @@ export class PasswordManager {
             ? this.store.setNever(offer.origin, true)
             : true;
       // On failure the question stays, so the user can try again
-      if (ok && page.saveOffer === offer) page.saveOffer = null;
+      if (ok && page.saveOffer === offer) this.dropSaveOffer(page);
       if (!ok) this.callbacks.onToast('Şifre bilgisi kaydedilemedi. Disk alanını ve izinleri kontrol edin.');
       else if (answer === 'save') this.callbacks.onToast('Şifre kaydedildi.');
     }

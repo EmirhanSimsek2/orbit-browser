@@ -89,6 +89,20 @@ const FULLSCREEN_HINT_MS = 4000;
 const CAPTURE_WAIT_MS = 250;
 /** The realm is free text chosen by the server: too short to imitate a whole message. */
 const MAX_AUTH_REALM_LENGTH = 80;
+/** Stop a hostile page from flooding the shell with 401 subresource prompts. */
+const MAX_PENDING_AUTH_PER_TAB = 5;
+const SAFE_INTERNAL_NAV_RE = /^(about:blank|chrome-error:)/i;
+const DANGEROUS_SUBFRAME_NAV_RE = /^(file|javascript|vbscript|view-source):/i;
+
+/** A file or document that a web page made itself, e.g. a PDF or an export opened in the same tab. */
+function isWebBlobUrl(url: string): boolean {
+  try {
+    const { protocol, origin } = new URL(url);
+    return protocol === 'blob:' && /^https?:/.test(origin); // the origin of the page that made it
+  } catch {
+    return false;
+  }
+}
 
 /** `webContents` is undefined once a view's contents are destroyed (e.g. window.close()). */
 function isLive(view: WebContentsView | undefined): view is WebContentsView {
@@ -745,35 +759,10 @@ export class ViewManager {
         }
         return { action: 'deny' };
       });
-      childWin.webContents.on('will-navigate', (event, navUrl) => {
-        if (isAllowedExternalScheme(navUrl)) {
-          event.preventDefault();
-          const origin =
-            (!childWin.isDestroyed() ? extractHostname(childWin.webContents.getURL()) : null) ||
-            'Bu sayfa';
-          void this.sessionPolicy.openExternalWithPrompt(origin, navUrl);
-          return;
-        }
-        if (/^file:\/\//i.test(navUrl)) {
-          event.preventDefault();
-          this.callbacks.onToast('Web sayfalarının yerel dosyalara yönlendirmesi engellendi.');
-        }
-      });
+      this.attachNavigationGuards(childWin.webContents);
     });
 
-    // Prevent web pages from navigating themselves to file://
-    wc.on('will-navigate', (event, navUrl) => {
-      if (isAllowedExternalScheme(navUrl)) {
-        event.preventDefault();
-        const origin = (!wc.isDestroyed() ? extractHostname(wc.getURL()) : null) || 'Bu sayfa';
-        void this.sessionPolicy.openExternalWithPrompt(origin, navUrl);
-        return;
-      }
-      if (/^file:\/\//i.test(navUrl)) {
-        event.preventDefault();
-        this.callbacks.onToast('Web sayfalarının yerel dosyalara yönlendirmesi engellendi.');
-      }
-    });
+    this.attachNavigationGuards(wc);
 
     // Unsaved form data: Electron silently blocks the navigation unless we ask the user
     wc.on('will-prevent-unload', (event) => {
@@ -990,6 +979,14 @@ export class ViewManager {
     // HTTP Basic / Digest / Proxy authentication prompt
     wc.on('login', (event, details, authInfo, callback) => {
       event.preventDefault();
+      let pendingForTab = 0;
+      for (const entry of this.pendingAuth.values()) {
+        if (entry.tabId === tab.id) pendingForTab++;
+      }
+      if (pendingForTab >= MAX_PENDING_AUTH_PER_TAB) {
+        callback();
+        return;
+      }
       const requestId = `auth-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 6)}`;
       this.pendingAuth.set(requestId, { tabId: tab.id, callback });
       this.callbacks.onAuthRequired({
@@ -1049,6 +1046,35 @@ export class ViewManager {
     }
 
     return view;
+  }
+
+  /** Enforces protocol & external-app limits on both initial navigations and HTTP redirects. */
+  private attachNavigationGuards(targetWc: WebContents): void {
+    const guard = (event: { preventDefault: () => void; url?: string; isMainFrame?: boolean }, navUrl?: string) => {
+      const targetUrl = (event.url || navUrl || '').trim();
+      if (!targetUrl) return;
+      if (isAllowedExternalScheme(targetUrl)) {
+        event.preventDefault();
+        const origin = (!targetWc.isDestroyed() ? extractHostname(targetWc.getURL()) : null) || 'Bu sayfa';
+        void this.sessionPolicy.openExternalWithPrompt(origin, targetUrl);
+        return;
+      }
+      const isMainFrame = event.isMainFrame ?? true;
+      if (/^file:/i.test(targetUrl)) {
+        event.preventDefault();
+        this.callbacks.onToast('Web sayfalarının yerel dosyalara yönlendirmesi engellendi.');
+        return;
+      }
+      if (isMainFrame) {
+        if (!sanitizePageUrl(targetUrl) && !isWebBlobUrl(targetUrl) && !SAFE_INTERNAL_NAV_RE.test(targetUrl)) {
+          event.preventDefault();
+        }
+      } else if (DANGEROUS_SUBFRAME_NAV_RE.test(targetUrl)) {
+        event.preventDefault();
+      }
+    };
+    targetWc.on('will-navigate', guard as never);
+    targetWc.on('will-redirect', guard as never);
   }
 
   /** Loads `url`, which may carry credentials that `tab.url` must not keep. */

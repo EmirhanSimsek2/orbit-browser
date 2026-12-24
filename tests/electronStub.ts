@@ -19,6 +19,13 @@ type PermissionRequestHandler = (
   details: { requestingUrl?: string; mediaTypes?: string[]; isMainFrame?: boolean }
 ) => void;
 
+type PermissionCheckHandler = (
+  wc: StubWebContents | null,
+  permission: string,
+  requestingOrigin: string,
+  details?: { isMainFrame?: boolean; embeddingOrigin?: string; mediaType?: string; requestingUrl?: string }
+) => boolean;
+
 /** What a fake server answers to `net.request`. */
 interface StubResponse {
   status?: number;
@@ -41,6 +48,8 @@ export const stub = {
   clearedPartitions: [] as string[],
   views: [] as WebContentsView[],
   beforeSendHeaders: new Map<string, BeforeSendHeadersListener>(),
+  beforeRequestFilters: new Map<string, { urls: string[] }>(),
+  permissionChecks: new Map<string, PermissionCheckHandler>(),
   permissionRequests: new Map<string, PermissionRequestHandler>(),
   downloadListeners: new Map<string, (event: unknown, item: unknown) => void>(),
   openedPaths: [] as string[],
@@ -49,6 +58,8 @@ export const stub = {
   failClearCache: false,
   /** Makes safeStorage unusable. */
   failEncryption: false,
+  /** Makes safeStorage.decryptStringAsync request re-encryption. */
+  shouldReEncrypt: false,
   /** Holds clearStorageData() back until it resolves. */
   clearGate: null as Promise<void> | null,
   /** Order of page closings and session clears. */
@@ -65,12 +76,15 @@ export const stub = {
     this.netResponses.clear();
     this.abortedRequests = 0;
     this.menu = [];
+    this.beforeRequestFilters.clear();
+    this.permissionChecks.clear();
     this.permissionRequests.clear();
     this.downloadListeners.clear();
     this.openedPaths = [];
     this.clearedAuthCaches = [];
     this.failClearCache = false;
     this.failEncryption = false;
+    this.shouldReEncrypt = false;
     this.clearGate = null;
     this.timeline = [];
     this.dialogAnswers = [];
@@ -208,14 +222,16 @@ export const session = {
       sessions.set(partition, {
         isPersistent: () => partition.startsWith('persist:'),
         setUserAgent: () => undefined,
-        setPermissionCheckHandler: () => undefined,
+        setPermissionCheckHandler: (handler: PermissionCheckHandler) =>
+          void stub.permissionChecks.set(partition, handler),
         setPermissionRequestHandler: (handler: PermissionRequestHandler) =>
           void stub.permissionRequests.set(partition, handler),
         on: (event: string, listener: (event: unknown, item: unknown) => void) => {
           if (event === 'will-download') stub.downloadListeners.set(partition, listener);
         },
         webRequest: {
-          onBeforeRequest: () => undefined,
+          onBeforeRequest: (filter: { urls: string[] }) =>
+            void stub.beforeRequestFilters.set(partition, filter),
           onBeforeSendHeaders: (_filter: unknown, listener: BeforeSendHeadersListener) =>
             void stub.beforeSendHeaders.set(partition, listener),
         },
@@ -328,7 +344,7 @@ export const safeStorage = {
   encryptStringAsync: async (text: string) => Buffer.from(text).map((b) => b ^ 0x5a) as Buffer,
   decryptStringAsync: async (data: Buffer) => {
     if (stub.failEncryption) throw new Error('simulated');
-    return { result: Buffer.from(data.map((b) => b ^ 0x5a)).toString(), shouldReEncrypt: false };
+    return { result: Buffer.from(data.map((b) => b ^ 0x5a)).toString(), shouldReEncrypt: stub.shouldReEncrypt };
   },
 };
 export const Menu = {
@@ -337,4 +353,9 @@ export const Menu = {
     return { popup: () => undefined };
   },
 };
+/** For the preload of web pages: `emit()` plays main, `sent` holds what the preload told it. */
+export const ipcRenderer = Object.assign(new EventEmitter(), {
+  sent: [] as Array<{ channel: string; args: unknown[] }>,
+  send: (channel: string, ...args: unknown[]) => void ipcRenderer.sent.push({ channel, args }),
+});
 export const nativeImage = { createFromBuffer: () => ({ isEmpty: () => true }) };

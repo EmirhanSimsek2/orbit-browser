@@ -1133,7 +1133,13 @@ export class BrowserController {
   clearWorkspacePermissions(workspaceId: string): void {
     const ws = this.workspaces.find((w) => w.id === workspaceId);
     if (!ws) return;
-    this.sessionPolicy.clearPartitionPermissions(this.getWorkspacePartition(ws));
+    const partition = this.getWorkspacePartition(ws);
+    this.sessionPolicy.clearPartitionPermissions(partition);
+    // Only a reload stops a running stream. It also clears the grants (did-navigate), so the badge
+    // stays while the user keeps a page with unsaved changes open and its camera is still on.
+    for (const tab of this.tabs) {
+      if (tab.mediaGrants?.length && this.getTabPartition(tab.id) === partition) this.reload(tab.id);
+    }
     this.onToast(`"${ws.name}" site izinleri sıfırlandı.`);
   }
 
@@ -1371,6 +1377,8 @@ export class BrowserController {
       this.onToast('Gizli alandaki sekmeler Essentials\'a eklenemez.');
       return;
     }
+    // Taking it out of Essentials would move it into the active private workspace
+    if (this.refuseEssentialInPrivate(tab)) return;
     const nextEssential = !tab.essential;
     tab.essential = nextEssential;
     if (nextEssential) {
@@ -1720,6 +1728,10 @@ export class BrowserController {
     }
 
     const sourceWs = this.workspaces.find((w) => w.id === tab.workspaceId);
+    if (sourceWs?.ephemeral || targetWs.ephemeral) {
+      this.onToast('Gizli alan ile diğer alanlar arasında sekme taşınamaz.');
+      return;
+    }
     const sourcePartition = sourceWs ? this.getWorkspacePartition(sourceWs) : '';
     const targetPartition = this.getWorkspacePartition(targetWs);
 
@@ -1846,7 +1858,7 @@ export class BrowserController {
   async confirmAndRevokeMediaAccess(tabId: string): Promise<boolean> {
     const tab = this.tabs.find((t) => t.id === tabId);
     const grants = tab?.mediaGrants;
-    if (!grants?.length) return false;
+    if (!tab || !grants?.length) return false;
     const partition = this.getTabPartition(tabId);
     const sites = Array.from(new Set(grants.map((g) => formatSiteForPrompt(g.origin)))).join(', ');
     const label = getMediaPermissionLabel(
@@ -1863,7 +1875,7 @@ export class BrowserController {
       noLink: true,
     });
     if (res.response !== 0) return false;
-    this.sessionPolicy.forgetMediaGrants(partition, grants);
+    this.sessionPolicy.forgetMediaGrants(partition, grants, tab.url);
     this.reload(tabId);
     return true;
   }
@@ -2273,7 +2285,10 @@ export class BrowserController {
     const tab = this.tabs.find((t) => t.id === tabId);
     if (!tab) return;
     const ws = this.getActiveWorkspace();
-    const others = this.workspaces.filter((w) => w.id !== tab.workspaceId);
+    const ownerWs = this.workspaces.find((w) => w.id === tab.workspaceId);
+    const others = ownerWs?.ephemeral
+      ? []
+      : this.workspaces.filter((w) => w.id !== tab.workspaceId && !w.ephemeral);
     const wsFolders = this.folders.filter((f) => f.workspaceId === tab.workspaceId);
     const inSplit = Boolean(ws.splitTabIds && ws.splitTabIds.includes(tab.id));
 
@@ -2500,6 +2515,7 @@ export class BrowserController {
     this.storage.saveStateImmediate(this.toPersistedState());
     this.history.saveImmediate();
     this.faviconStore.saveImmediate();
+    this.passwordStore.flushBackup();
   }
 
   dispose(): void {

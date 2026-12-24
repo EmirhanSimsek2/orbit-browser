@@ -119,7 +119,7 @@ export function extractHostname(urlStr: string): string | null {
 
 const PRIVATE_ADDRESSES = new BlockList(); // its IPv4 ranges also match IPv4-mapped IPv6 addresses
 for (const [net, prefix] of [
-  ['0.0.0.0', 8], ['10.0.0.0', 8], ['127.0.0.0', 8], ['169.254.0.0', 16], ['172.16.0.0', 12], ['192.168.0.0', 16],
+  ['0.0.0.0', 8], ['10.0.0.0', 8], ['100.64.0.0', 10], ['127.0.0.0', 8], ['169.254.0.0', 16], ['172.16.0.0', 12], ['192.168.0.0', 16],
 ] as const) {
   PRIVATE_ADDRESSES.addSubnet(net, prefix, 'ipv4');
 }

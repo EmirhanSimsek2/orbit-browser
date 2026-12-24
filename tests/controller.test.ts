@@ -1338,3 +1338,233 @@ test('an unusable permissions.json is set aside, never overwritten', (t) => {
     cleanup();
   }
 });
+
+test('cross-origin iframe permissions are scoped to the embedding site and do not leak elsewhere', async () => {
+  const { open, cleanup } = setup();
+  try {
+    const news = open('https://news.example/');
+    const blog = open('https://blog.example/');
+    const [partition] = stub.permissionRequests.keys();
+    const request = stub.permissionRequests.get(partition)!;
+    const check = stub.permissionChecks.get(partition)!;
+
+    const ask = (wc: StubWebContents, requestingUrl: string, isMainFrame: boolean) =>
+      new Promise<boolean>((resolve) =>
+        request(wc, 'media', resolve, { requestingUrl, mediaTypes: ['video'], isMainFrame })
+      );
+
+    // Allow https://meet.example/ inside https://news.example/
+    stub.dialogAnswers = [0];
+    assert.equal(await ask(news.wc, 'https://meet.example/embed', false), true);
+    assert.equal(
+      check(news.wc, 'media', 'https://meet.example', {
+        isMainFrame: false,
+        embeddingOrigin: 'https://news.example',
+        mediaType: 'video',
+      }),
+      true
+    );
+
+    // Another site embedding meet.example must NOT inherit news.example's grant
+    assert.equal(
+      check(blog.wc, 'media', 'https://meet.example', {
+        isMainFrame: false,
+        embeddingOrigin: 'https://blog.example',
+        mediaType: 'video',
+      }),
+      false
+    );
+    stub.dialogAnswers = [1]; // Reddet inside blog.example
+    assert.equal(await ask(blog.wc, 'https://meet.example/embed', false), false);
+    assert.equal(stub.dialogs.length, 2, 'must prompt again on blog.example');
+
+    // Direct top-level visit to meet.example must NOT inherit either iframe decision
+    const direct = open('https://meet.example/');
+    assert.equal(
+      check(direct.wc, 'media', 'https://meet.example', { isMainFrame: true, mediaType: 'video' }),
+      false
+    );
+    stub.dialogAnswers = [0];
+    assert.equal(await ask(direct.wc, 'https://meet.example/', true), true);
+    assert.equal(stub.dialogs.length, 3);
+
+    // Conversely, top-level grant on meet.example must not leak into an ungranted third-party embed
+    const third = open('https://tracker.example/');
+    assert.equal(
+      check(third.wc, 'media', 'https://meet.example', {
+        isMainFrame: false,
+        embeddingOrigin: 'https://tracker.example',
+        mediaType: 'video',
+      }),
+      false
+    );
+  } finally {
+    cleanup();
+  }
+});
+
+test('clearWorkspacePermissions reloads tabs with active media grants so live streams stop', async () => {
+  const { c, open, cleanup } = setup();
+  try {
+    const wsId = c.getState().activeWorkspaceId;
+    const { tab, wc } = open('https://meet.example/', wsId);
+    const [request] = stub.permissionRequests.values();
+    stub.dialogAnswers = [0];
+    await new Promise<boolean>((resolve) =>
+      request(wc, 'media', resolve, { requestingUrl: 'https://meet.example/', mediaTypes: ['video'], isMainFrame: true })
+    );
+    assert.equal(liveTab(c, tab.id).mediaGrants?.length, 1);
+
+    // A tab of another session with its own camera grant is left alone
+    const isolated = c.createWorkspace({ name: 'Diğer', isolated: true } as never);
+    const other = open('https://meet.example/', isolated.id);
+    stub.dialogAnswers = [0];
+    await new Promise<boolean>((resolve) =>
+      [...stub.permissionRequests.values()].at(-1)!(
+        other.wc, 'media', resolve, { requestingUrl: 'https://meet.example/', mediaTypes: ['video'], isMainFrame: true }
+      )
+    );
+    assert.equal(liveTab(c, other.tab.id).mediaGrants?.length, 1);
+
+    c.clearWorkspacePermissions(wsId);
+    assert.equal(wc.reloads, 1);
+    assert.equal(other.wc.reloads, 0);
+    // The page may still refuse to leave (unsaved changes); until it is gone its camera is on
+    assert.equal(liveTab(c, tab.id).mediaGrants?.length, 1);
+    wc.commit('https://meet.example/'); // the reload
+    assert.equal(liveTab(c, tab.id).mediaGrants, undefined);
+    assert.equal(liveTab(c, other.tab.id).mediaGrants?.length, 1);
+  } finally {
+    cleanup();
+  }
+});
+
+test('ephemeral workspace tabs cannot move to normal workspaces or vice versa', () => {
+  const { c, log, open, cleanup } = setup();
+  try {
+    const normalWs = c.getState().workspaces[0];
+    const privWs = c.createEphemeralWorkspace();
+    const privTab = open('https://secret.example/', privWs.id).tab;
+    const normalTab = open('https://normal.example/', normalWs.id).tab;
+
+    c.moveTabToWorkspace(privTab.id, normalWs.id);
+    c.moveTabToWorkspace(normalTab.id, privWs.id);
+    assert.equal(liveTab(c, privTab.id).workspaceId, privWs.id);
+    assert.equal(liveTab(c, normalTab.id).workspaceId, normalWs.id);
+    assert.equal(JSON.stringify(c.toPersistedState()).includes('secret.example'), false);
+    assert.equal(log.toasts.filter((m) => m.includes('taşınamaz')).length, 2);
+
+    // Taking a tab out of Essentials puts it into the active workspace: not into a private one
+    const essential = open('https://mail.example/', normalWs.id).tab;
+    c.toggleEssentialTab(essential.id);
+    c.switchWorkspace(privWs.id);
+    c.toggleEssentialTab(essential.id);
+    assert.equal(liveTab(c, essential.id).essential, true);
+    assert.equal(liveTab(c, essential.id).workspaceId, normalWs.id);
+
+    // Context menu hides move targets for ephemeral workspaces
+    c.showTabContextMenu(privTab.id);
+    assert.equal(stub.menu.some((i) => i.label?.includes('Başka Workspace')), false);
+  } finally {
+    cleanup();
+  }
+});
+
+test('will-redirect enforces protocol and external-app guards, and pendingAuth is capped per tab', async () => {
+  const { open, cleanup } = setup();
+  try {
+    const { wc } = open('https://site.example/');
+    let prevented = false;
+    wc.emit('will-redirect', { preventDefault: () => (prevented = true), isMainFrame: true }, 'file:///C:/x.html');
+    assert.equal(prevented, true);
+
+    let jsPrevented = false;
+    wc.emit('will-redirect', { preventDefault: () => (jsPrevented = true), isMainFrame: true }, 'javascript:alert(1)');
+    assert.equal(jsPrevented, true);
+
+    // A page may show or download what it made itself, but nothing without a web origin
+    for (const [url, blocked] of [
+      ['blob:https://site.example/3f2a', false],
+      ['blob:null/3f2a', true],
+      ['blob:file:///3f2a', true],
+      ['data:text/html,x', true],
+    ] as const) {
+      let stopped = false;
+      wc.emit('will-navigate', { preventDefault: () => (stopped = true), isMainFrame: true, url }, url);
+      assert.equal(stopped, blocked, url);
+    }
+
+    let mailPrevented = false;
+    wc.emit('will-redirect', { preventDefault: () => (mailPrevented = true), isMainFrame: true }, 'mailto:a@example.com');
+    await tick();
+    assert.equal(mailPrevented, true);
+    assert.equal(stub.dialogs.at(-1)?.title, 'Harici Uygulama Açma İsteği');
+
+    // Cap excess concurrent HTTP auth prompts on a single tab
+    let cancelled = 0;
+    for (let i = 0; i < 8; i++) {
+      wc.emit(
+        'login',
+        { preventDefault: () => undefined },
+        { url: `https://auth${i}.example/` },
+        { isProxy: false, scheme: 'basic', host: `auth${i}.example`, port: 443, realm: 'r' },
+        () => cancelled++
+      );
+    }
+    assert.equal(cancelled, 3);
+  } finally {
+    cleanup();
+  }
+});
+
+test('extended runnable files, WebSocket adblock filter, and CGNAT private addresses are covered', () => {
+  for (const name of ['a.msc', 'help.chm', 'share.scf', 'app.application', 'click.appref-ms', 'fix.msp', 'run.wsh']) {
+    assert.equal(isRunnableFile(name), true, name);
+  }
+  assert.equal(isPrivateHost('100.64.0.1'), true);
+  assert.equal(isPrivateHost('100.127.255.254'), true);
+  assert.equal(isPrivateHost('100.128.0.1'), false);
+
+  const { open, cleanup } = setup();
+  try {
+    open('https://site.example/');
+    const [filter] = stub.beforeRequestFilters.values();
+    assert.deepEqual(filter.urls, ['http://*/*', 'https://*/*', 'ws://*/*', 'wss://*/*']);
+  } finally {
+    cleanup();
+  }
+});
+
+test('remembered permissions keep their embedding site on disk, and older entries count only for the site itself', () => {
+  const { c, open, cleanup } = setup();
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'orbit-permissions-'));
+  try {
+    open('https://news.example/');
+    const [partition] = stub.permissionRequests.keys();
+    fs.writeFileSync(
+      path.join(dir, 'permissions.json'),
+      JSON.stringify({
+        [`${partition}|https://old.example|media`]: 'allow',
+        [`${partition}|https://news.example|https://meet.example|media:video`]: 'allow',
+      })
+    );
+    const settings = c.getState().settings;
+    const policy = new SessionPolicy(
+      new BaseWindow() as never, dir, () => settings, () => false, () => undefined, () => undefined
+    );
+    policy.dispose();
+    policy.ensurePartitionConfigured(partition);
+    const check = stub.permissionChecks.get(partition)!;
+    const allowed = (origin: string, embeddingOrigin?: string) =>
+      check(null, 'media', origin, { isMainFrame: !embeddingOrigin, embeddingOrigin, mediaType: 'video' });
+
+    assert.equal(allowed('https://meet.example', 'https://news.example'), true);
+    assert.equal(allowed('https://meet.example', 'https://blog.example'), false);
+    assert.equal(allowed('https://meet.example'), false);
+    assert.equal(allowed('https://old.example'), true);
+    assert.equal(allowed('https://old.example', 'https://news.example'), false);
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+    cleanup();
+  }
+});

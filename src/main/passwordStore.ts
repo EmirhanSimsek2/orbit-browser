@@ -113,7 +113,7 @@ export class PasswordStore {
       writeFileAtomicSync(this.backupPath, serialized);
       this.backupStale = false;
     } catch (err) {
-      this.backupStale = true; // the next save or dispose() writes it again
+      this.backupStale = true; // the next save or flushBackup() writes it again
       console.error('[PasswordStore] Failed to update the backup:', err);
     }
   }
@@ -130,10 +130,29 @@ export class PasswordStore {
     const entry = this.data.entries.find((e) => e.id === id);
     if (!entry) return null;
     try {
-      return (await safeStorage.decryptStringAsync(Buffer.from(entry.secret, 'base64'))).result;
+      const { result, shouldReEncrypt } = await safeStorage.decryptStringAsync(
+        Buffer.from(entry.secret, 'base64')
+      );
+      if (shouldReEncrypt) {
+        await this.reEncryptEntry(id, entry.secret, result);
+      }
+      return result;
     } catch (err) {
       console.error('[PasswordStore] Could not decrypt a password:', err);
       return null;
+    }
+  }
+
+  /** Replaces only `oldSecret`: a password saved while this one was being encrypted must win. */
+  private async reEncryptEntry(id: string, oldSecret: string, plaintext: string): Promise<void> {
+    try {
+      if (!(await safeStorage.isAsyncEncryptionAvailable())) return;
+      const secret = (await safeStorage.encryptStringAsync(plaintext)).toString('base64');
+      const isSame = (e: { id: string; secret: string }) => e.id === id && e.secret === oldSecret;
+      if (!this.data.entries.some(isSame)) return;
+      this.commit(({ entries }) => ({ entries: entries.map((e) => (isSame(e) ? { ...e, secret } : e)) }));
+    } catch (err) {
+      console.error('[PasswordStore] Could not re-encrypt a password, the old copy stays:', err);
     }
   }
 
@@ -159,6 +178,7 @@ export class PasswordStore {
   }
 
   getNeverOrigins(): string[] {
+    this.load([]);
     return this.data.neverOrigins;
   }
 
@@ -169,7 +189,11 @@ export class PasswordStore {
     });
   }
 
-  dispose(): void {
+  flushBackup(): void {
     if (this.backupStale) this.writeBackup(JSON.stringify(this.data));
+  }
+
+  dispose(): void {
+    this.flushBackup();
   }
 }

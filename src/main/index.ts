@@ -484,15 +484,30 @@ function registerIpc(): void {
 
   // Saved passwords
   handleSecure(IPC.GET_PASSWORDS, () => controller?.getPasswords() ?? { entries: [], neverOrigins: [] });
-  handleSecure(IPC.DELETE_PASSWORD, (id: string) => controller?.confirmAndDeletePassword(id) ?? false);
-  handleSecure(IPC.COPY_PASSWORD, (id: string) => controller?.copyPassword(id) ?? 'failed');
-  handleSecure(IPC.ALLOW_PASSWORD_SITE, (origin: string) => controller?.allowPasswordSite(origin) ?? false);
-  handleSecure(IPC.ANSWER_PASSWORD_OFFER, (offerId: string, answer: PasswordAnswer) =>
-    controller?.answerPasswordOffer(offerId, answer)
+  handleSecure(
+    IPC.DELETE_PASSWORD,
+    (id: string) => controller?.confirmAndDeletePassword(requireString(id, 'id')) ?? false
   );
   handleSecure(
+    IPC.COPY_PASSWORD,
+    (id: string) => controller?.copyPassword(requireString(id, 'id')) ?? 'failed'
+  );
+  handleSecure(
+    IPC.ALLOW_PASSWORD_SITE,
+    (origin: string) => controller?.allowPasswordSite(requireString(origin, 'origin')) ?? false
+  );
+  handleSecure(IPC.ANSWER_PASSWORD_OFFER, (offerId: string, answer: PasswordAnswer) => {
+    const id = requireString(offerId, 'offerId');
+    if (answer !== 'save' && answer !== 'later' && answer !== 'never') {
+      throw new TypeError('Invalid IPC argument: answer must be save, later or never');
+    }
+    return controller?.answerPasswordOffer(id, answer);
+  });
+  handleSecure(
     IPC.FILL_PASSWORD,
-    (tabId: string, entryId: string) => controller?.fillPassword(tabId, entryId) ?? false
+    (tabId: string, entryId: string) =>
+      controller?.fillPassword(requireString(tabId, 'tabId'), requireString(entryId, 'entryId')) ??
+      false
   );
 
   // Navigation, Zoom & Find

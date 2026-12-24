@@ -217,10 +217,19 @@ export class SessionPolicy {
   }
 
   /** Forget the remembered decisions behind these grants, so the site has to ask again. */
-  forgetMediaGrants(partition: string, grants: readonly MediaGrant[]): void {
+  forgetMediaGrants(partition: string, grants: readonly MediaGrant[], pageUrl?: string): void {
+    const topOrigin = pageUrl ? this.normalizeOrigin(pageUrl) : null;
     for (const { kind, origin } of grants) {
       const key = kind === 'camera' ? 'media:video' : 'media:audio';
-      this.permissionMemory.delete(`${partition}|${origin}|${key}`);
+      this.permissionMemory.delete(this.permissionKey(partition, origin, key, topOrigin ?? origin));
+      if (!topOrigin) {
+        const suffix = `|${origin}|${key}`;
+        for (const k of Array.from(this.permissionMemory.keys())) {
+          if (k.startsWith(`${partition}|`) && k.endsWith(suffix)) {
+            this.permissionMemory.delete(k);
+          }
+        }
+      }
     }
     if (partition.startsWith('persist:')) this.savePermissions();
   }
@@ -329,7 +338,8 @@ export class SessionPolicy {
     ses.setUserAgent(CHROME_USER_AGENT);
 
     // 1. EasyList + EasyPrivacy Network Ad & Tracker Blocker (with fallback domain list)
-    ses.webRequest.onBeforeRequest({ urls: ['http://*/*', 'https://*/*'] }, (details, callback) => {
+    const blockable = { urls: ['http://*/*', 'https://*/*', 'ws://*/*', 'wss://*/*'] };
+    ses.webRequest.onBeforeRequest(blockable, (details, callback) => {
       const settings = this.getSettings();
       if (!settings.adBlockerEnabled || details.resourceType === 'mainFrame') {
         callback({ cancel: false });
@@ -366,27 +376,30 @@ export class SessionPolicy {
       callback(requestHeaders ? { requestHeaders } : {});
     });
 
-    // 2. Deny-by-default Permission Check Handler (synchronous)
-    ses.setPermissionCheckHandler((_wc, permission, requestingOrigin, details) => {
+    // 2. Deny-by-default Permission Check Handler (synchronous, double-keyed for cross-origin embeds)
+    ses.setPermissionCheckHandler((wc, permission, requestingOrigin, details) => {
       if (AUTO_ALLOW_PERMISSIONS.has(permission)) return true;
       if (permission === 'openExternal') return false;
-      const origin = this.normalizeOrigin(requestingOrigin);
+      const origin = this.normalizeOrigin(
+        requestingOrigin || details?.securityOrigin || details?.requestingUrl || ''
+      );
       if (!origin) return false;
+      const topOrigin = this.resolveTopOriginForCheck(wc, origin, details);
+      if (!topOrigin) return false;
       if (permission === 'media') {
         const mt = details?.mediaType;
         if (mt === 'video') {
-          return this.permissionMemory.get(`${partition}|${origin}|media:video`) === 'allow';
+          return this.permissionMemory.get(this.permissionKey(partition, origin, 'media:video', topOrigin)) === 'allow';
         }
         if (mt === 'audio') {
-          return this.permissionMemory.get(`${partition}|${origin}|media:audio`) === 'allow';
+          return this.permissionMemory.get(this.permissionKey(partition, origin, 'media:audio', topOrigin)) === 'allow';
         }
         return (
-          this.permissionMemory.get(`${partition}|${origin}|media:video`) === 'allow' ||
-          this.permissionMemory.get(`${partition}|${origin}|media:audio`) === 'allow'
+          this.permissionMemory.get(this.permissionKey(partition, origin, 'media:video', topOrigin)) === 'allow' ||
+          this.permissionMemory.get(this.permissionKey(partition, origin, 'media:audio', topOrigin)) === 'allow'
         );
       }
-      const key = `${partition}|${origin}|${permission}`;
-      return this.permissionMemory.get(key) === 'allow';
+      return this.permissionMemory.get(this.permissionKey(partition, origin, permission, topOrigin)) === 'allow';
     });
 
     // 3. Deny-by-default Permission Request Handler
@@ -415,21 +428,32 @@ export class SessionPolicy {
         return;
       }
 
+      if (!origin) {
+        callback(false);
+        return;
+      }
+      const pageOrigin = !wc.isDestroyed()
+        ? this.normalizeOrigin(wc.mainFrame?.origin ?? wc.getURL())
+        : null;
+      if (details.isMainFrame === false && !pageOrigin) {
+        callback(false);
+        return;
+      }
+      const topOrigin =
+        details.isMainFrame === true ? origin : (pageOrigin ?? origin);
+
       if (permission === 'media') {
-        if (!origin) {
-          callback(false);
-          return;
-        }
         const mediaTypes = (details as { mediaTypes?: Array<'video' | 'audio'> }).mediaTypes;
         const subkeys = resolveMediaPermissionKeys(mediaTypes);
         for (const subkey of subkeys) {
-          if (this.permissionMemory.get(`${partition}|${origin}|${subkey}`) === 'deny') {
+          if (this.permissionMemory.get(this.permissionKey(partition, origin, subkey, topOrigin)) === 'deny') {
             callback(false);
             return;
           }
         }
         const undecided = subkeys.filter(
-          (subkey) => this.permissionMemory.get(`${partition}|${origin}|${subkey}`) !== 'allow'
+          (subkey) =>
+            this.permissionMemory.get(this.permissionKey(partition, origin, subkey, topOrigin)) !== 'allow'
         );
         if (undecided.length === 0) {
           if (!wc.isDestroyed()) this.recordMediaGrants(wc.id, origin, subkeys);
@@ -439,6 +463,7 @@ export class SessionPolicy {
         const mediaLabel = getMediaPermissionLabel(undecided);
         void this.promptForPermissionKeys(
           partition,
+          topOrigin,
           origin,
           undecided,
           mediaLabel,
@@ -451,12 +476,12 @@ export class SessionPolicy {
       }
 
       const label = PROMPTABLE_PERMISSIONS[permission];
-      if (!label || !origin) {
+      if (!label) {
         callback(false);
         return;
       }
 
-      const key = `${partition}|${origin}|${permission}`;
+      const key = this.permissionKey(partition, origin, permission, topOrigin);
       const remembered = this.permissionMemory.get(key);
       if (remembered) {
         callback(remembered === 'allow');
@@ -465,6 +490,7 @@ export class SessionPolicy {
 
       void this.promptForPermissionKeys(
         partition,
+        topOrigin,
         origin,
         [permission],
         label,
@@ -525,6 +551,32 @@ export class SessionPolicy {
         this.onDownloadsChanged();
       });
     });
+  }
+
+  private permissionKey(
+    partition: string,
+    origin: string,
+    permKey: string,
+    topOrigin: string = origin
+  ): string {
+    return topOrigin !== origin
+      ? `${partition}|${topOrigin}|${origin}|${permKey}`
+      : `${partition}|${origin}|${permKey}`;
+  }
+
+  private resolveTopOriginForCheck(
+    wc: Electron.WebContents | null,
+    origin: string,
+    details?: { isMainFrame?: boolean; embeddingOrigin?: string }
+  ): string | null {
+    if (details?.isMainFrame === true) return origin;
+    if (details?.embeddingOrigin) {
+      return this.normalizeOrigin(details.embeddingOrigin);
+    }
+    const pageOrigin =
+      wc && !wc.isDestroyed() ? this.normalizeOrigin(wc.mainFrame?.origin ?? wc.getURL()) : null;
+    if (details?.isMainFrame === false) return pageOrigin;
+    return pageOrigin ?? origin;
   }
 
   private normalizeOrigin(rawUrl: string): string | null {
@@ -598,18 +650,20 @@ export class SessionPolicy {
   /** Repeated requests for the same permission share one dialog instead of stacking up. */
   private promptForPermissionKeys(
     partition: string,
+    topOrigin: string,
     origin: string,
     permissionKeys: string[],
     label: string,
     embedderHost: string | null
   ): Promise<boolean> {
-    const promptKey = `${partition}|${origin}|${permissionKeys.join('+')}|${embedderHost ?? ''}`;
+    const promptKey = `${partition}|${topOrigin}|${origin}|${permissionKeys.join('+')}|${embedderHost ?? ''}`;
     const pending = this.permissionPrompts.get(promptKey);
     if (pending) return pending;
     // A page must not be able to bring the dialog back until the user gives in
     if (Date.now() < (this.permissionDismissedUntil.get(promptKey) ?? 0)) return Promise.resolve(false);
     const prompt = this.showPermissionPrompt(
       partition,
+      topOrigin,
       origin,
       permissionKeys,
       label,
@@ -622,6 +676,7 @@ export class SessionPolicy {
 
   private async showPermissionPrompt(
     partition: string,
+    topOrigin: string,
     origin: string,
     permissionKeys: string[],
     label: string,
@@ -650,7 +705,10 @@ export class SessionPolicy {
       const allowed = res.response === 0;
       const decision: PermissionDecision = allowed ? 'allow' : 'deny';
       for (const permKey of permissionKeys) {
-        this.permissionMemory.set(`${partition}|${origin}|${permKey}`, decision);
+        this.permissionMemory.set(
+          this.permissionKey(partition, origin, permKey, topOrigin),
+          decision
+        );
       }
       if (partition.startsWith('persist:')) {
         this.savePermissions();

@@ -1039,7 +1039,12 @@ const SidebarImpl: React.FC<SidebarProps> = ({
                   e.dataTransfer.effectAllowed = 'move';
                 }}
                 onDragOver={(e) => {
-                  if ((dragWsId && dragWsId !== ws.id) || (dragTabId && ws.id !== activeWorkspace.id)) {
+                  const canMoveTab =
+                    Boolean(dragTabId) &&
+                    ws.id !== activeWorkspace.id &&
+                    !activeWorkspace.ephemeral &&
+                    !ws.ephemeral;
+                  if ((dragWsId && dragWsId !== ws.id) || canMoveTab) {
                     e.preventDefault();
                     e.dataTransfer.dropEffect = 'move';
                     setDragOverWsId(ws.id);
@@ -1052,7 +1057,12 @@ const SidebarImpl: React.FC<SidebarProps> = ({
                   e.preventDefault();
                   if (dragWsId && dragWsId !== ws.id) {
                     void window.orbit.reorderWorkspace(dragWsId, ws.id);
-                  } else if (dragTabId && ws.id !== activeWorkspace.id) {
+                  } else if (
+                    dragTabId &&
+                    ws.id !== activeWorkspace.id &&
+                    !activeWorkspace.ephemeral &&
+                    !ws.ephemeral
+                  ) {
                     void window.orbit.moveTabToWorkspace(dragTabId, ws.id);
                   }
                   setDragWsId(null);

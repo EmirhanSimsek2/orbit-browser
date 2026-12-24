@@ -4,7 +4,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import type { BaseWindow as ElectronWindow } from 'electron';
-import { BaseWindow, clipboard, stub, type StubWebContents } from './electronStub';
+import { BaseWindow, clipboard, ipcRenderer, safeStorage, stub, type StubWebContents } from './electronStub';
 import { BrowserController } from '../src/main/browserController';
 import { PasswordStore, toLoginOrigin } from '../src/main/passwordStore';
 import { NO_HISTORY_FORMAT, SecretClipboard } from '../src/main/secretClipboard';
@@ -15,7 +15,7 @@ import {
 } from '../src/main/userVerification';
 import { createInitialState, sanitizeSettings, StorageEngine } from '../src/main/storage';
 import { PAGE_IPC } from '../src/shared/ipc';
-import { type FieldInfo, findFillTargets, readLogin, readUsernameStep } from '../src/shared/loginForm';
+import { type FieldInfo, findFillTargets, isPasswordToggleControl, readLogin, readUsernameStep } from '../src/shared/loginForm';
 
 const SECRET = 'çok-gizli-Parola1';
 const settle = () => new Promise((resolve) => setTimeout(resolve, 5));
@@ -77,7 +77,7 @@ function report(wc: StubWebContents, channel: string, ...args: unknown[]): void 
 }
 
 function field(type: string, value = '', extra: Partial<FieldInfo> = {}): FieldInfo {
-  return { type, value, autocomplete: '', name: '', visible: true, ...extra };
+  return { type, value, autocomplete: '', name: '', visible: true, fillable: true, ...extra };
 }
 
 test('login fields: the username before the password is read, card and one-time codes are not', () => {
@@ -395,4 +395,247 @@ test('a copied password stays out of the clipboard history and is cleared, a lat
   await secret.clear();
   assert.equal(clipboard.text, 'başka bir şey');
   clipboard.clear();
+});
+
+test('PasswordStore: flushBackup syncs stale backup, getNeverOrigins retries lock, and shouldReEncrypt updates ciphertext', async () => {
+  stub.reset();
+  const { dir, cleanup } = tempDir();
+  try {
+    const store = new PasswordStore(dir);
+    assert.equal(await store.save('https://a.example', 'ali', SECRET), true);
+    const id = store.list()[0].id;
+    assert.equal(store.setNever('https://never.example', true), true);
+
+    // Simulate a locked passwords.json during construction, then unlocked before getNeverOrigins()
+    const savedRaw = fs.readFileSync(store.filePath, 'utf-8');
+    const originalRead = fs.readFileSync;
+    let locked = true;
+    const mockRead = (target: unknown, ...rest: unknown[]) => {
+      if (locked && String(target) === store.filePath) {
+        throw Object.assign(new Error('EBUSY'), { code: 'EBUSY' });
+      }
+      return (originalRead as (...a: unknown[]) => unknown)(target, ...rest);
+    };
+    const origFn = fs.readFileSync;
+    (fs as { readFileSync: typeof fs.readFileSync }).readFileSync = mockRead as typeof fs.readFileSync;
+    let lateStore: PasswordStore;
+    try {
+      lateStore = new PasswordStore(dir);
+    } finally {
+      (fs as { readFileSync: typeof fs.readFileSync }).readFileSync = origFn;
+    }
+    locked = false;
+    assert.deepEqual(lateStore.getNeverOrigins(), ['https://never.example']);
+
+    // Stale backup on delete is flushed via flushBackup()
+    const origRename = fs.renameSync;
+    (fs as { renameSync: typeof fs.renameSync }).renameSync = ((from: fs.PathLike, to: fs.PathLike) => {
+      if (String(to) === lateStore.backupPath) throw Object.assign(new Error('EBUSY'), { code: 'EBUSY' });
+      return origRename(from, to);
+    }) as typeof fs.renameSync;
+    try {
+      assert.equal(lateStore.delete(id), true);
+    } finally {
+      (fs as { renameSync: typeof fs.renameSync }).renameSync = origRename;
+    }
+    assert.equal(JSON.parse(fs.readFileSync(lateStore.backupPath, 'utf-8')).entries.length, 1);
+    lateStore.flushBackup();
+    assert.equal(JSON.parse(fs.readFileSync(lateStore.backupPath, 'utf-8')).entries.length, 0);
+
+    // shouldReEncrypt refreshes stored ciphertext cleanly
+    fs.writeFileSync(store.filePath, savedRaw);
+    const reStore = new PasswordStore(dir);
+    const oldSecret = JSON.parse(fs.readFileSync(reStore.filePath, 'utf-8')).entries[0].secret;
+    stub.shouldReEncrypt = true;
+    const prevEncrypt = safeStorage.encryptStringAsync;
+    safeStorage.encryptStringAsync = async (t: string) => Buffer.from(t).map((b) => b ^ 0x33) as Buffer;
+    try {
+      assert.equal(await reStore.reveal(id), SECRET);
+    } finally {
+      safeStorage.encryptStringAsync = prevEncrypt;
+      stub.shouldReEncrypt = false;
+    }
+    const newSecret = JSON.parse(fs.readFileSync(reStore.filePath, 'utf-8')).entries[0].secret;
+    assert.notEqual(newSecret, oldSecret);
+  } finally {
+    cleanup();
+  }
+});
+
+test('password visibility toggles are ignored as login submissions, and save offers expire via timer', async (t) => {
+  assert.equal(isPasswordToggleControl({ type: 'button', ariaPressed: 'false' }), true);
+  assert.equal(isPasswordToggleControl({ type: 'button', label: 'Şifreyi göster' }), true);
+  assert.equal(isPasswordToggleControl({ type: 'submit', ariaPressed: 'false' }), false);
+  assert.equal(isPasswordToggleControl({ type: 'button', label: 'Giriş Yap' }), false);
+  assert.equal(isPasswordToggleControl({ type: 'button', text: ' Göster ' }), true);
+  assert.equal(isPasswordToggleControl({ text: 'Parolayı gizle' }), true);
+  assert.equal(isPasswordToggleControl({ text: 'Giriş Yap' }), false);
+
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const { c, open, offers, cleanup } = setup();
+  try {
+    const { wc } = open('https://site.example/login');
+    report(wc, PAGE_IPC.LOGIN_ATTEMPT, 'ali', SECRET);
+    wc.commit('https://site.example/home');
+    report(wc, PAGE_IPC.LOGIN_FORM, 'none', false);
+    await new Promise((resolve) => setImmediate(resolve));
+    assert.equal(offers().length, 1);
+    t.mock.timers.tick(5 * 60_000);
+    assert.deepEqual(offers(), [], 'unanswered save offer is cleared from memory after TTL');
+  } finally {
+    cleanup();
+  }
+});
+
+test('re-encrypting a password never undoes one that was saved meanwhile', async (t) => {
+  stub.reset();
+  const { dir, cleanup } = tempDir();
+  try {
+    const store = new PasswordStore(dir);
+    await store.save('https://a.example', 'ali', SECRET);
+    const id = store.list()[0].id;
+    stub.shouldReEncrypt = true;
+    const encrypt = safeStorage.encryptStringAsync;
+    const slow = t.mock.method(safeStorage, 'encryptStringAsync', async (text: string) => {
+      if (text === SECRET) await store.save('https://a.example', 'ali', 'yeni-parola');
+      return encrypt(text);
+    });
+    assert.equal(await store.reveal(id), SECRET);
+    slow.mock.restore();
+    stub.shouldReEncrypt = false;
+    assert.equal(await store.reveal(id), 'yeni-parola');
+  } finally {
+    stub.reset();
+    cleanup();
+  }
+});
+
+// --- Page preload, on a minimal DOM ---
+
+class FakeElement {
+  attributes: Record<string, string> = {};
+  textContent = '';
+  id = '';
+  form = null;
+  getAttribute = (name: string) => this.attributes[name] ?? null;
+  closest = (selector: string) => (selector.startsWith('button') ? this : null);
+}
+class FakeInput extends FakeElement {
+  autocomplete = '';
+  name = '';
+  disabled = false;
+  readOnly = false;
+  size = 20;
+  opacity = 1;
+  constructor(public type: string, public value = '') {
+    super();
+  }
+  getBoundingClientRect = () => ({ width: this.size, height: this.size });
+  checkVisibility = (options: { opacityProperty?: boolean }) => !(options.opacityProperty && this.opacity === 0);
+}
+
+test('page preload: fills only usable fields, waits for the real outcome and forgets a stale username', async (t) => {
+  t.mock.timers.enable({ apis: ['setTimeout', 'setInterval'] });
+  let inputs: FakeInput[] = [];
+  const listeners = new Map<string, (event: unknown) => void>();
+  const globals: Record<string, unknown> = {
+    window: { addEventListener: (type: string, fn: (event: unknown) => void) => void listeners.set(type, fn) },
+    document: { querySelectorAll: () => inputs },
+    location: { protocol: 'https:', origin: 'https://site.example' },
+    Element: FakeElement,
+    HTMLInputElement: FakeInput,
+    HTMLFormElement: class {},
+    ShadowRoot: class {},
+  };
+  const before = Object.keys(globals).map((k) => [k, Object.getOwnPropertyDescriptor(globalThis, k)] as const);
+  for (const [k, value] of Object.entries(globals)) {
+    Object.defineProperty(globalThis, k, { value, configurable: true, writable: true });
+  }
+  const taken = () => ipcRenderer.sent.splice(0).map(({ channel, args }) => [channel, ...args]);
+  const click = (button: FakeElement) =>
+    listeners.get('click')!({ isTrusted: true, composedPath: () => [button] });
+  const submit = new FakeElement();
+  submit.textContent = 'Giriş Yap';
+  const checkForm = () => {
+    ipcRenderer.emit(PAGE_IPC.CHECK_FORM);
+    t.mock.timers.tick(1000);
+    return taken();
+  };
+  try {
+    await import('../src/preload/page');
+
+    // A field the user cannot see or edit is not offered for filling, but the login form is still there
+    const password = new FakeInput('password');
+    inputs = [password];
+    assert.deepEqual(checkForm(), [[PAGE_IPC.LOGIN_FORM, 'password', true]]);
+    for (const [key, bad, good] of [
+      ['opacity', 0, 1], ['size', 3, 20], ['disabled', true, false], ['readOnly', true, false],
+    ] as const) {
+      Object.assign(password, { [key]: bad });
+      assert.deepEqual(checkForm(), [[PAGE_IPC.LOGIN_FORM, 'none', true]], key);
+      Object.assign(password, { [key]: good });
+    }
+
+    // "Show password" is not a login
+    password.value = SECRET;
+    const eye = new FakeElement();
+    eye.attributes = { 'aria-label': 'Şifreyi göster' };
+    click(eye);
+    assert.deepEqual(taken(), []);
+
+    // First step of a two-step login; the username survives a wrong password on the second one
+    inputs = [new FakeInput('email', 'ali@example.com')];
+    click(submit);
+    inputs = [password];
+    click(submit);
+    assert.deepEqual(taken(), [[PAGE_IPC.LOGIN_ATTEMPT, 'ali@example.com', SECRET]]);
+    // Many sites disable the form while they check the login: that is not a success
+    password.disabled = true;
+    t.mock.timers.tick(5000);
+    assert.deepEqual(taken(), []);
+    password.disabled = false;
+    click(submit);
+    assert.deepEqual(taken(), [[PAGE_IPC.LOGIN_ATTEMPT, 'ali@example.com', SECRET]]);
+    inputs = [];
+    t.mock.timers.tick(1000);
+    assert.deepEqual(taken(), [[PAGE_IPC.LOGIN_DONE]]);
+    inputs = [password];
+    click(submit);
+    assert.deepEqual(taken(), [[PAGE_IPC.LOGIN_ATTEMPT, '', SECRET]], 'forgotten after the login');
+
+    inputs = [];
+    t.mock.timers.tick(1000); // that login ends before the next one starts
+    taken();
+
+    // The password step comes late: the username is still known
+    inputs = [new FakeInput('email', 'veli@example.com')];
+    click(submit);
+    inputs = [];
+    checkForm();
+    t.mock.timers.tick(10_000);
+    inputs = [password];
+    click(submit);
+    assert.deepEqual(taken(), [[PAGE_IPC.LOGIN_ATTEMPT, 'veli@example.com', SECRET]]);
+    t.mock.timers.tick(20_000); // the wait ends while the login is still open
+    click(submit);
+    assert.deepEqual(taken().at(-1), [PAGE_IPC.LOGIN_ATTEMPT, 'veli@example.com', SECRET]);
+
+    // The user gave up after the first step and moved on inside the app, page after page
+    inputs = [new FakeInput('email', 'can@example.com')];
+    click(submit);
+    inputs = [];
+    for (let i = 0; i < 4; i++) {
+      checkForm();
+      t.mock.timers.tick(9000);
+    }
+    inputs = [password];
+    click(submit);
+    assert.deepEqual(taken().at(-1), [PAGE_IPC.LOGIN_ATTEMPT, '', SECRET]);
+  } finally {
+    ipcRenderer.removeAllListeners();
+    for (const [k, descriptor] of before) {
+      if (descriptor) Object.defineProperty(globalThis, k, descriptor);
+      else delete (globalThis as Record<string, unknown>)[k];
+    }
+  }
 });

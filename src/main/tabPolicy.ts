@@ -225,7 +225,8 @@ export class SlidingWindowLimiter {
 /** File types that run code, change the system or mount a disk when Windows opens them. */
 const RUNNABLE_EXTENSIONS = new Set([
   'exe', 'msi', 'msix', 'appx', 'bat', 'cmd', 'com', 'scr', 'pif', 'cpl',
-  'ps1', 'vbs', 'vbe', 'js', 'jse', 'wsf', 'hta', 'lnk', 'url', 'reg', 'jar',
+  'ps1', 'vbs', 'vbe', 'js', 'jse', 'wsf', 'wsh', 'hta', 'lnk', 'url', 'reg', 'jar',
+  'msc', 'chm', 'scf', 'application', 'appref-ms', 'msp',
   'iso', 'img', 'vhd', 'vhdx',
 ]);
 

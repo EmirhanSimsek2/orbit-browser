@@ -8,6 +8,7 @@ import {
   type FieldInfo,
   findFillTargets,
   isPasswordField,
+  isPasswordToggleControl,
   readLogin,
   readUsernameStep,
 } from '../shared/loginForm';
@@ -19,12 +20,15 @@ const SETTLE_MS = 1000;
 const SETTLE_FALLBACK_MS = 5000;
 const OUTCOME_POLL_MS = 500;
 const OUTCOME_MAX_POLLS = 40;
+/** The password step of a two-step login may be drawn late; after this the user has left the login. */
+const USERNAME_KEEP_MS = 30_000;
 
 /** Fields once seen as passwords: a "show password" button turns them into text fields. */
 const passwordInputs = new WeakSet<HTMLInputElement>();
 /** Shadow root of the last focused field; `document.querySelectorAll` does not look inside. */
 let shadowRoot: ShadowRoot | null = null;
 let rememberedUsername = '';
+let forgetTimer: ReturnType<typeof setTimeout> | undefined;
 let outcomeTimer: ReturnType<typeof setInterval> | undefined;
 
 function describe(input: HTMLInputElement): FieldInfo {
@@ -36,6 +40,12 @@ function describe(input: HTMLInputElement): FieldInfo {
     name: `${input.name} ${input.id}`,
     value: input.value,
     visible: box.width > 0 && box.height > 0 && input.checkVisibility({ visibilityProperty: true }),
+    fillable:
+      !input.disabled &&
+      !input.readOnly &&
+      box.width >= 4 &&
+      box.height >= 4 &&
+      input.checkVisibility({ visibilityProperty: true, opacityProperty: true }),
   };
 }
 
@@ -67,19 +77,44 @@ function watchOutcome(): void {
   let missing = 0;
   outcomeTimer = setInterval(() => {
     missing = hasPasswordField() ? 0 : missing + 1;
-    if (missing >= 2) ipcRenderer.send(PAGE_IPC.LOGIN_DONE);
+    if (missing >= 2) {
+      rememberUsername('');
+      ipcRenderer.send(PAGE_IPC.LOGIN_DONE);
+    }
     if (missing >= 2 || ++polls >= OUTCOME_MAX_POLLS) clearInterval(outcomeTimer);
   }, OUTCOME_POLL_MS);
+}
+
+function rememberUsername(username: string): void {
+  clearTimeout(forgetTimer);
+  forgetTimer = undefined;
+  rememberedUsername = username;
+}
+
+const hasLoginStep = () => {
+  const { fields } = collect(pageRoot());
+  return fields.some(isPasswordField) || readUsernameStep(fields) !== '';
+};
+
+/** Later navigations inside the app do not restart the wait, or a busy page would keep the name forever. */
+function forgetUsernameUnlessLoginReturns(): void {
+  if (!rememberedUsername || forgetTimer !== undefined || hasLoginStep()) return;
+  forgetTimer = setTimeout(() => {
+    forgetTimer = undefined;
+    if (!hasLoginStep()) rememberUsername('');
+  }, USERNAME_KEEP_MS);
 }
 
 function reportAttempt(form: HTMLFormElement | null): void {
   const { fields } = collect(form ?? pageRoot());
   const login = readLogin(fields, rememberedUsername);
   if (login) {
+    // The username is kept: after a wrong password the user tries again on the same step
     ipcRenderer.send(PAGE_IPC.LOGIN_ATTEMPT, login.username, login.password);
     watchOutcome();
   } else {
-    rememberedUsername = readUsernameStep(fields) || rememberedUsername;
+    const username = readUsernameStep(fields);
+    if (username) rememberUsername(username);
   }
 }
 
@@ -109,7 +144,26 @@ function start(): void {
       const target = targetOf(event);
       if (!event.isTrusted || !(target instanceof Element)) return;
       const button = target.closest('button, input[type="submit"], input[type="button"], [role="button"]');
-      if (button) reportAttempt(button.closest('form'));
+      if (!button) return;
+      const label = [
+        button.getAttribute('aria-label'),
+        button.getAttribute('title'),
+        button.getAttribute('name'),
+        button.id,
+      ]
+        .filter(Boolean)
+        .join(' ');
+      if (
+        isPasswordToggleControl({
+          type: button.getAttribute('type') ?? undefined,
+          ariaPressed: button.getAttribute('aria-pressed'),
+          label,
+          text: button instanceof HTMLInputElement ? button.value : (button.textContent ?? ''),
+        })
+      ) {
+        return;
+      }
+      reportAttempt(button.closest('form'));
     },
     true
   );
@@ -145,7 +199,12 @@ function start(): void {
   });
   window.addEventListener('load', () => setTimeout(settle, SETTLE_MS));
 
-  ipcRenderer.on(PAGE_IPC.CHECK_FORM, () => setTimeout(() => reportForm(true), SETTLE_MS));
+  ipcRenderer.on(PAGE_IPC.CHECK_FORM, () =>
+    setTimeout(() => {
+      forgetUsernameUnlessLoginReturns();
+      reportForm(true);
+    }, SETTLE_MS)
+  );
 
   ipcRenderer.on(
     PAGE_IPC.FILL,

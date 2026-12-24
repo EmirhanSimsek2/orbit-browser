@@ -7,7 +7,10 @@ export interface FieldInfo {
   /** `name` and `id` of the input, joined. */
   name: string;
   value: string;
+  /** On the page. A field that is disabled while the login is being sent still counts. */
   visible: boolean;
+  /** Also clearly shown and editable: only such a field may be filled. */
+  fillable: boolean;
 }
 
 const TEXT_TYPES = new Set(['text', 'email', 'tel', '']);
@@ -73,17 +76,40 @@ export function readUsernameStep(fields: FieldInfo[]): string {
   return at < 0 ? '' : fields[at].value.trim();
 }
 
+/**
+ * True for a button inside a form that only toggles password visibility rather than submitting.
+ */
+export function isPasswordToggleControl(control: {
+  type?: string;
+  ariaPressed?: string | null;
+  /** Accessible name, title, name and id, joined. */
+  label?: string;
+  /** What the button shows. */
+  text?: string;
+}): boolean {
+  if (control.type?.toLowerCase() === 'submit') return false;
+  if (control.ariaPressed === 'true' || control.ariaPressed === 'false') return true;
+  const text = control.text?.trim() ?? '';
+  if (/^(show|hide|göster|gizle)$/i.test(text)) return true;
+  return /\b(show|hide|reveal|toggle)[-_ ]?(pass|password|pwd)|(şifre(yi)?|parola(yı)?)\s*(göster|gizle)/i.test(
+    `${control.label ?? ''} ${text}`
+  );
+}
+
 /** Indexes of the fields to fill, -1 for none. */
 export function findFillTargets(fields: FieldInfo[]): { username: number; password: number } {
-  let password = fields.findIndex((f) => isPasswordField(f) && tokens(f).includes('current-password'));
+  const canFill = (f: FieldInfo) => f.visible && f.fillable;
+  let password = fields.findIndex(
+    (f) => canFill(f) && isPasswordField(f) && tokens(f).includes('current-password')
+  );
   if (password < 0) {
-    password = fields.findIndex((f) => isPasswordField(f) && !tokens(f).includes('new-password'));
+    password = fields.findIndex((f) => canFill(f) && isPasswordField(f) && !tokens(f).includes('new-password'));
   }
   if (password < 0) {
-    return { username: fields.findIndex((f) => f.visible && isUsernameField(f)), password };
+    return { username: fields.findIndex((f) => canFill(f) && isUsernameField(f)), password };
   }
   const before = fields.slice(0, password);
-  let username = findLastIndex(before, (f) => f.visible && isUsernameField(f));
-  if (username < 0) username = findLastIndex(before, (f) => f.visible && isTextField(f));
+  let username = findLastIndex(before, (f) => canFill(f) && isUsernameField(f));
+  if (username < 0) username = findLastIndex(before, (f) => canFill(f) && isTextField(f));
   return { username, password };
 }
