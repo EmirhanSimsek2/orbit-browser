@@ -1,28 +1,30 @@
 # Orbit Browser
 
-Ritim tasarım dilinden ilham alan, **Workspace başına izole konteyner oturumu**, **Ritim Tema Stüdyosu + kaydedilebilir tema şablonları**, **akıllı sekme uyutma (RAM tasarrufu)** ve **katmanlı/atomik snapshot yedekleme** odaklı özelleştirilebilir masaüstü tarayıcısı.
+A customizable desktop browser for Windows, built with Electron, React and TypeScript. It is organized around workspaces: each one can have its own isolated session, theme and tabs. The visual style comes from [Ritim](https://github.com/EmirhanSimsek2/ritim), my study and habit tracker.
 
-*A customizable workspace browser for Windows, built with Electron, React and TypeScript. The interface is in Turkish.*
+> **Early version (v0.1.0):** This is a personal project. It has had no independent security audit, and it has no installer or automatic updates. Read [SECURITY.md](SECURITY.md) before using it for important accounts or passwords.
+>
+> The interface is in Turkish.
 
-> **Erken sürüm (v0.1.0):** Kişisel bir projedir. Bağımsız bir güvenlik denetiminden geçmedi, kurulum paketi ve otomatik güncellemesi yok. Önemli hesapların ve şifrelerin için kullanmadan önce [SECURITY.md](SECURITY.md) dosyasını oku.
+![Orbit main window: workspaces, folders and tabs in the sidebar, the open page on the right](docs/images/main.png)
 
-![Orbit ana ekranı: kenar çubuğunda workspace, klasör ve sekmeler, sağda açık sayfa](docs/images/main.png)
-
-| Bölünmüş görünüm | Komut paleti | Tema Stüdyosu |
+| Split view | Command palette | Theme Studio |
 | :---: | :---: | :---: |
-| ![İki sayfa yan yana](docs/images/split-view.png) | ![Komut paleti](docs/images/command-palette.png) | ![Workspace tema ayarları](docs/images/theme-studio.png) |
+| ![Two pages side by side](docs/images/split-view.png) | ![Command palette](docs/images/command-palette.png) | ![Workspace theme settings](docs/images/theme-studio.png) |
 
-## Özellikler
+## Features
 
-- **İzole Workspace Container'ları & Site İzinleri:** Her workspace kendi Electron oturumunda (`persist:ws-<id>`) çalışabilir; kamera, mikrofon, konum ve bildirim izinleri varsayılan reddedilir ve site/workspace bazlı onaylanır.
-- **Ritim Paletleri & Tema Stüdyosu:** 7 dengeli Ritim paleti (Açık/Koyu/Sistem), opsiyonel 2B noktalı ortam ışığı pedi, buzlu cam/gren ayarları, WCAG AA kontrast garantisi ve adla kaydedilebilen Tema Şablonları.
-- **Kayıp Korumalı Depolama:** Atomik kayıt (`maxWait` + Windows `EPERM/EBUSY` yeniden denemeleri), bozuk dosya karantinası (`.corrupt-<zaman>`), saatlik otomatik yedekler, katmanlı saklama (24 son + 14 günlük + korumalı silme öncesi yedekleri) ve JSON dışa/içe aktarma.
-- **Günlük Tarayıcı Araçları & RAM Optimizasyonu:** Sayfa içi arama (`Ctrl+F`), site bazlı yakınlaştırma, İndirmeler paneli, tam ekran HTML5 video, hata/çökme/uyku ekranları, yazım denetimli tam düzenleme sağ tık menüsü, sürükle-bırak sekme sıralama, geçmiş korumalı sekme uyutma ve Chromium URL filtreli site bazlı reklam engelleyici.
-- **Kayıtlı Şifreler:** Giriş bilgileri Windows hesabına bağlı olarak şifrelenir (`safeStorage` / DPAPI), yalnızca kaydedildikleri sitede ve sen tıklayınca doldurulur; kopyalamadan önce Windows doğrulaması istenir.
+- **Isolated workspaces and site permissions:** Each workspace can run in its own Electron session (`persist:ws-<id>`). Camera, microphone, location and notification access is denied by default and approved per site and workspace.
+- **Theme Studio:** 7 balanced palettes (light, dark, system), an optional 2D ambient light pad, frosted glass and grain settings, guaranteed WCAG AA contrast, and theme templates you can save by name.
+- **Storage that protects against data loss:** Atomic saves (`maxWait` plus retries on Windows `EPERM`/`EBUSY` errors), quarantine for corrupt files (`.corrupt-<timestamp>`), hourly automatic backups, tiered retention (24 most recent + 14 daily + protected pre-delete backups), and JSON export and import.
+- **Everyday browsing tools:** Find in page (`Ctrl+F`), per-site zoom, a downloads panel, full-screen HTML5 video, error, crash and sleep screens, a full editing context menu with spell check, and drag-and-drop tab ordering.
+- **Lower memory use:** Inactive tabs can be put to sleep without losing their history.
+- **Ad blocker:** Uses Chromium URL filters and can be controlled per site.
+- **Saved passwords:** Logins are encrypted with your Windows account (`safeStorage` / DPAPI). They are filled only on the site they were saved for, and only when you click. Copying a password requires Windows verification first.
 
-## Kurulum
+## Getting started
 
-Gerekenler: Windows (Windows 11'de geliştiriliyor), [Node.js](https://nodejs.org) 22.12 veya üzeri ve Git.
+You need Windows (developed on Windows 11), [Node.js](https://nodejs.org) 22.12 or newer, and Git.
 
 ```bash
 git clone https://github.com/EmirhanSimsek2/orbit-browser.git
@@ -31,9 +33,9 @@ npm ci
 npm start
 ```
 
-`npm start` uygulamayı derler ve açar; ilk açılışta Electron da indirilir.
+`npm start` builds and opens the app. Electron is also downloaded the first time.
 
-## Geliştirme & Test
+## Development and tests
 
 ```bash
 npm run typecheck
@@ -41,29 +43,31 @@ npm test
 npm run build
 ```
 
-Mimari ve kurallar: [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md)
+Architecture and rules: [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md)
 
-## Gizlilik
+## Privacy
 
-- Sekmeler, geçmiş, ayarlar ve şifreler bilgisayarında, `%APPDATA%\orbit-browser` altında tutulur.
-- Adres çubuğuna yazılan aramalar, öneri almak için seçili arama motoruna (Google, DuckDuckGo veya Bing) gönderilir. Adresler ve yerel dosya yolları gönderilmez; gizli workspace'te öneri istenmez ve özellik ayarlardan kapatılabilir.
-- Reklam engelleyici açıkken filtre listeleri internetten indirilir.
+- Tabs, history, settings and passwords stay on your computer, under `%APPDATA%\orbit-browser`.
+- Searches typed in the address bar are sent to the selected search engine (Google, DuckDuckGo or Bing) to get suggestions. Web addresses and local file paths are not sent. Private workspaces never request suggestions, and you can turn the feature off in settings.
+- When the ad blocker is on, filter lists are downloaded from the internet.
 
-## Klavye Kısayolları
+## Keyboard shortcuts
 
-- `Ctrl+T` — Yeni sekme
-- `Ctrl+W` — Aktif sekmeyi kapat
-- `Ctrl+Shift+T` — Son kapatılan sekmeyi geri aç
-- `Ctrl+L` — Yüzen Omnibar (adres, geçmiş, canlı öneriler)
-- `Ctrl+K` — Komut Paleti (veya Omnibar'da `>`)
-- `Ctrl+F` — Sayfada ara
-- `Alt+S` veya `Ctrl+Shift+B` — Kenar çubuğunu daralt / genişlet
-- `Alt+1`..`Alt+9` — Workspace'ler arası geçiş (UI odaktayken `Ctrl+1`..`Ctrl+9`)
-- `Ctrl+Tab` / `Ctrl+Shift+Tab` — Sekmeler arası görsel sırayla geçiş
-- `Ctrl+=` / `Ctrl+-` / `Ctrl+0` — Sayfa yakınlaştırma / sıfırlama
-- `Alt+Sol` / `Alt+Sağ` — Geri / İleri
-- `F12` — Geliştirici Araçları (DevTools)
+| Shortcut | Action |
+| --- | --- |
+| `Ctrl+T` | New tab |
+| `Ctrl+W` | Close the active tab |
+| `Ctrl+Shift+T` | Reopen the last closed tab |
+| `Ctrl+L` | Floating omnibar (address, history, live suggestions) |
+| `Ctrl+K` | Command palette (or type `>` in the omnibar) |
+| `Ctrl+F` | Find in page |
+| `Alt+S` or `Ctrl+Shift+B` | Collapse or expand the sidebar |
+| `Alt+1`..`Alt+9` | Switch workspace (`Ctrl+1`..`Ctrl+9` when the browser UI has focus) |
+| `Ctrl+Tab` / `Ctrl+Shift+Tab` | Next / previous tab in visual order |
+| `Ctrl+=` / `Ctrl+-` / `Ctrl+0` | Zoom in / zoom out / reset |
+| `Alt+Left` / `Alt+Right` | Back / forward |
+| `F12` | Developer tools |
 
-## Lisans
+## License
 
 [MIT](LICENSE)
