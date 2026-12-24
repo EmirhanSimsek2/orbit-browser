@@ -1,4 +1,6 @@
 import test from 'node:test';
+import { ErrorLog, MAX_LOG_BYTES } from '../src/main/errorLog';
+import { planRelaunch } from '../src/main/relaunch';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
@@ -97,7 +99,7 @@ test('buildOrbitRegistryEntries: builds unpackaged and packaged Windows Default 
   );
   assert.equal(
     urlCmd?.value,
-    '"C:\\Projects\\orbit-browser\\node_modules\\electron\\dist\\electron.exe" "C:\\Projects\\orbit-browser" "%1"'
+    '"C:\\Projects\\orbit-browser\\node_modules\\electron\\dist\\electron.exe" "C:\\Projects\\orbit-browser" -- "%1"'
   );
 
   const htmlCmd = unpackaged.find(
@@ -116,8 +118,34 @@ test('buildOrbitRegistryEntries: builds unpackaged and packaged Windows Default 
   );
   assert.equal(
     packagedUrlCmd?.value,
-    '"C:\\Program Files\\Orbit Browser\\Orbit Browser.exe" "%1"'
+    '"C:\\Program Files\\Orbit Browser\\Orbit Browser.exe" -- "%1"'
   );
+});
+
+test('a start as plain Node is repeated without ELECTRON_RUN_AS_NODE, with the same arguments', () => {
+  const argv = ['electron.exe', 'C:\\orbit', '--', 'https://a.example/?x=1&y=%22'];
+  const env = { ELECTRON_RUN_AS_NODE: '1', PATH: 'p' };
+  assert.deepEqual(planRelaunch(env, argv, false), { args: argv.slice(1), env: { PATH: 'p' } });
+  assert.equal(planRelaunch(env, argv, true), null);
+  assert.equal(planRelaunch({ PATH: 'p' }, argv, false), null);
+});
+
+test('the error log keeps no addresses and stays small', () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'orbit-log-'));
+  try {
+    const log = new ErrorLog(path.join(dir, 'logs'));
+    log.write('load failed', new Error("ERR_FAILED loading 'https://user:pw@secret.example/a?b=c'"));
+    const text = fs.readFileSync(log.filePath, 'utf8');
+    assert.match(text, /load failed.*ERR_FAILED/);
+    assert.doesNotMatch(text, /secret|pw@/);
+
+    for (let i = 0; i < 200; i++) log.write('x'.repeat(5000));
+    const total = fs.readdirSync(path.dirname(log.filePath))
+      .reduce((sum, f) => sum + fs.statSync(path.join(dir, 'logs', f)).size, 0);
+    assert.ok(total < 2 * MAX_LOG_BYTES + 10_000, `${total} bytes`);
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
 });
 
 test('BrowserController.openExternalLaunchUrls: opens valid URLs in persistent workspace and ignores ephemeral/unsafe', () => {

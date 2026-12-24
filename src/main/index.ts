@@ -1,3 +1,4 @@
+import './relaunch';
 import {
   app,
   BrowserWindow,
@@ -30,6 +31,7 @@ import {
   normalizeFilePathForCompare,
   requireString,
 } from './ipcSecurity';
+import { ErrorLog } from './errorLog';
 import { extractLaunchUrls } from './launchArgs';
 import {
   getDefaultBrowserStatus,
@@ -46,6 +48,35 @@ if (!gotLock) {
 // opposite case and gets the native User-Agent in sessionPolicy.ts.
 app.userAgentFallback = CHROME_USER_AGENT;
 
+const errorLog = new ErrorLog(path.join(app.getPath('userData'), 'logs'));
+errorLog.captureConsoleErrors();
+
+/** Without this a failed start leaves a process with no window and no message. */
+function failStartup(err: unknown): void {
+  console.error('[Startup] Orbit could not start:', err);
+  dialog.showErrorBox(
+    'Orbit açılamadı',
+    `Beklenmeyen bir hata oluştu. Sekmeleriniz ve ayarlarınız değiştirilmedi.\n\n${
+      err instanceof Error ? err.message : String(err)
+    }\n\nAyrıntılar: ${errorLog.filePath}`
+  );
+  app.exit(1);
+}
+
+process.on('uncaughtException', (err) => {
+  if (!startupFinished) {
+    failStartup(err);
+    return;
+  }
+  // The state is saved after every change, so keep the user's pages open instead of quitting
+  console.error('[Main] Uncaught exception:', err);
+  if (mainWindow && !mainWindow.isDestroyed()) {
+    mainWindow.webContents.send(IPC.TOAST_EVENT, 'Beklenmeyen bir hata oluştu. Ayrıntılar hata günlüğünde.');
+  }
+});
+process.on('unhandledRejection', (reason) => console.error('[Main] Unhandled rejection:', reason));
+
+let startupFinished = false;
 let mainWindow: BrowserWindow | null = null;
 let storage: StorageEngine | null = null;
 let controller: BrowserController | null = null;
@@ -749,7 +780,8 @@ if (gotLock) {
         createWindow();
       }
     });
-  });
+    startupFinished = true;
+  }).catch(failStartup);
 
   app.on('before-quit', () => {
     controller?.dispose();

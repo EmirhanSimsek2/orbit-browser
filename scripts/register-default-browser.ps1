@@ -25,7 +25,7 @@ $urlProgRoot = "HKCU:\Software\Classes\$urlProgId"
 $htmlProgRoot = "HKCU:\Software\Classes\$htmlProgId"
 
 $launchBase = "`"$electronExe`" `"$projectDir`""
-$launchWithTarget = "$launchBase `"%1`""
+$launchWithTarget = "$launchBase -- `"%1`""
 $iconValue = "$iconPath,0"
 
 function Set-RegValue {

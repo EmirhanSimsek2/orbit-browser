@@ -35,7 +35,8 @@ export function buildOrbitRegistryEntries(target: LaunchCommandTarget): Registry
   const launchBase = target.isPackaged
     ? `"${target.execPath}"`
     : `"${target.execPath}" "${target.appPath}"`;
-  const launchWithTarget = `${launchBase} "%1"`;
+  // Nothing after `--` is read as a switch, whatever the clicked link looks like
+  const launchWithTarget = `${launchBase} -- "%1"`;
   const iconValue = `${target.iconPath},0`;
 
   const clientRoot = `HKCU\\Software\\Clients\\StartMenuInternet\\${ORBIT_APP_KEY}`;

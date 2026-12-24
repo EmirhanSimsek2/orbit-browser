@@ -2,6 +2,7 @@
  * Runs before the app code. It moves the profile to a temporary folder, so a smoke run can never touch the
  * user's real one, and replaces the native dialogs, which nobody could answer.
  */
+import '../../src/main/relaunch';
 import { app, dialog } from 'electron';
 import os from 'node:os';
 import path from 'node:path';
