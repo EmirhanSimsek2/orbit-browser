@@ -1,6 +1,6 @@
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import type { IpcMain, IpcMainInvokeEvent, WebContents } from 'electron';
+import type { IpcMain, IpcMainEvent, IpcMainInvokeEvent, WebContents } from 'electron';
 
 export function normalizeFilePathForCompare(p: string): string {
   const resolved = path.resolve(p);
@@ -32,6 +32,17 @@ export function isTrustedSender(
   const frame = event.senderFrame;
   if (!frame || frame.parent) return false;
   return isAllowedRendererUrl(frame.url, allowedPath);
+}
+
+/**
+ * Web pages are never trusted, but their preload reports login forms. Only the top frame may do so,
+ * and `senderFrame.origin` (never the message) says which site is speaking.
+ */
+export function isTopFrameOf(
+  event: Pick<IpcMainEvent, 'sender' | 'senderFrame'>,
+  page: WebContents
+): boolean {
+  return event.sender === page && Boolean(event.senderFrame) && !event.senderFrame?.parent;
 }
 
 /** Returns `handleSecure`, the only way to register an IPC handler. */

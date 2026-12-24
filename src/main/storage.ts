@@ -81,6 +81,7 @@ export const DEFAULT_SETTINGS: BrowserSettings = {
   searchEngine: 'google',
   searchSuggestionsEnabled: true,
   adBlockerEnabled: true,
+  savePasswords: true,
   adBlockAllowlist: [],
   siteZoomFactors: {},
 };
@@ -313,6 +314,7 @@ export function sanitizeSettings(raw: unknown): BrowserSettings {
         : DEFAULT_SETTINGS.searchSuggestionsEnabled,
     adBlockerEnabled:
       typeof s.adBlockerEnabled === 'boolean' ? s.adBlockerEnabled : DEFAULT_SETTINGS.adBlockerEnabled,
+    savePasswords: typeof s.savePasswords === 'boolean' ? s.savePasswords : DEFAULT_SETTINGS.savePasswords,
     adBlockAllowlist,
     siteZoomFactors,
   };

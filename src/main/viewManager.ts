@@ -8,6 +8,7 @@ import {
   type NavigationEntry,
   type WebContents,
 } from 'electron';
+import path from 'node:path';
 import type {
   AuthPromptRequest,
   FindResultState,
@@ -70,6 +71,11 @@ export interface ViewManagerCallbacks {
   onPageClosed: (tabId: string) => void;
   /** Known favicon for this URL inside the tab's own container, if any. */
   getStoredFavicon: (tabId: string, url: string) => string | undefined;
+  /** A page was created and has not loaded anything yet. */
+  onPageCreated: (tabId: string, wc: WebContents) => void;
+  /** Saved logins for the site now open in the tab. */
+  getSavedAccounts: (tabId: string) => Array<{ id: string; username: string }>;
+  onFillAccount: (tabId: string, entryId: string) => void;
 }
 
 const MAX_PAGE_OPENED_TABS = 6;
@@ -629,6 +635,7 @@ export class ViewManager {
     const view = new WebContentsView({
       webPreferences: {
         partition,
+        preload: path.join(__dirname, '../preload/page.js'),
         sandbox: true,
         contextIsolation: true,
         nodeIntegration: false,
@@ -641,6 +648,7 @@ export class ViewManager {
     view.setBackgroundColor('#0f0f0f');
     const wc = view.webContents;
     wc.setAudioMuted(tab.muted);
+    this.callbacks.onPageCreated(tab.id, wc);
 
     wc.on('before-input-event', (event, input) => {
       if (this.callbacks.onKeyboardInput(input)) {
@@ -1008,7 +1016,10 @@ export class ViewManager {
         (extUrl) => {
           const origin = (!wc.isDestroyed() ? extractHostname(wc.getURL()) : null) || 'Bu sayfa';
           void this.sessionPolicy.openExternalWithPrompt(origin, extUrl, true);
-        }
+        },
+        // Logins are filled into the top frame only, so a field of an iframe gets no such items
+        params.isEditable && !params.frame?.parent ? this.callbacks.getSavedAccounts(tab.id) : [],
+        (entryId) => this.callbacks.onFillAccount(tab.id, entryId)
       );
     });
 

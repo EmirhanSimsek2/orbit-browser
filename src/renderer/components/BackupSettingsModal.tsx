@@ -6,6 +6,7 @@ import {
   Download,
   FolderOpen,
   History,
+  KeyRound,
   RotateCcw,
   ShieldCheck,
   Trash2,
@@ -16,6 +17,7 @@ import type { BrowserSettings, SearchEngineId, SnapshotMeta } from '../../shared
 import { useActionRunner } from '../hooks';
 import { ipcErrorText } from '../ipcError';
 import { Dialog } from './Dialog';
+import { PasswordSettings } from './PasswordSettings';
 import { Switch } from './Switch';
 
 interface BackupSettingsModalProps {
@@ -46,7 +48,7 @@ export const BackupSettingsModal: React.FC<BackupSettingsModalProps> = ({
   onClose,
   onToast,
 }) => {
-  const [tab, setTab] = useState<'backup' | 'performance'>('backup');
+  const [tab, setTab] = useState<'backup' | 'performance' | 'passwords'>('backup');
   const [snapshots, setSnapshots] = useState<SnapshotMeta[] | null>(null); // null until the list is read
   const [detectedBrowsers, setDetectedBrowsers] = useState<
     Array<{ id: 'chrome' | 'edge' | 'brave'; label: string }>
@@ -167,6 +169,15 @@ export const BackupSettingsModal: React.FC<BackupSettingsModalProps> = ({
         >
           <Cpu size={14} /> RAM & Gizlilik
         </button>
+        <button
+          type="button"
+          role="tab"
+          aria-selected={tab === 'passwords'}
+          className={`modal-tab ${tab === 'passwords' ? 'active' : ''}`}
+          onClick={() => setTab('passwords')}
+        >
+          <KeyRound size={14} /> Şifreler
+        </button>
       </div>
 
       {error && (
@@ -176,7 +187,14 @@ export const BackupSettingsModal: React.FC<BackupSettingsModalProps> = ({
       )}
 
       <div className="modal-body">
-        {tab === 'backup' ? (
+        {tab === 'passwords' ? (
+          <PasswordSettings
+            savePasswords={settings.savePasswords}
+            onSavePasswordsChange={(savePasswords) => updateSettings({ savePasswords })}
+            run={run}
+            onToast={onToast}
+          />
+        ) : tab === 'backup' ? (
           <>
             <div className="setting-row" style={{ flexDirection: 'column', alignItems: 'stretch', gap: 12 }}>
               <div>

@@ -74,6 +74,14 @@ export const IPC = {
   IMPORT_BOOKMARKS: 'orbit:import-bookmarks',
   GET_DETECTED_BOOKMARK_SOURCES: 'orbit:get-detected-bookmark-sources',
 
+  // Saved passwords
+  GET_PASSWORDS: 'orbit:get-passwords',
+  DELETE_PASSWORD: 'orbit:delete-password',
+  COPY_PASSWORD: 'orbit:copy-password',
+  ALLOW_PASSWORD_SITE: 'orbit:allow-password-site',
+  ANSWER_PASSWORD_OFFER: 'orbit:answer-password-offer',
+  FILL_PASSWORD: 'orbit:fill-password',
+
   // Navigation, Zoom, Find & Suggestions
   NAVIGATE: 'orbit:navigate',
   GO_BACK: 'orbit:go-back',
@@ -109,4 +117,15 @@ export const IPC = {
   OPEN_BACKUP_FOLDER: 'orbit:open-backup-folder',
   RETRY_SAVE: 'orbit:retry-save',
   DISMISS_STARTUP_NOTICE: 'orbit:dismiss-startup-notice',
+} as const;
+
+/** Between main and the preload of web pages (`src/preload/page.ts`), on each page's own `webContents.ipc`. */
+export const PAGE_IPC = {
+  // Page to main: untrusted reports
+  LOGIN_FORM: 'orbit-page:login-form',
+  LOGIN_ATTEMPT: 'orbit-page:login-attempt',
+  LOGIN_DONE: 'orbit-page:login-done',
+  // Main to page
+  CHECK_FORM: 'orbit-page:check-form',
+  FILL: 'orbit-page:fill',
 } as const;

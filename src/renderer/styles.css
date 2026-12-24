@@ -509,6 +509,16 @@ select:focus-visible,
   overflow-wrap: anywhere;
 }
 
+.top-notice .btn {
+  flex-shrink: 0;
+}
+
+.account-btn > span {
+  max-width: 180px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
 .no-drag {
   -webkit-app-region: no-drag;
 }

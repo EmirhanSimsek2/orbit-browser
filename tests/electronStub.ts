@@ -47,6 +47,8 @@ export const stub = {
   clearedAuthCaches: [] as string[],
   /** Makes clearing a session's cache fail. */
   failClearCache: false,
+  /** Makes safeStorage unusable. */
+  failEncryption: false,
   /** Holds clearStorageData() back until it resolves. */
   clearGate: null as Promise<void> | null,
   /** Order of page closings and session clears. */
@@ -68,6 +70,7 @@ export const stub = {
     this.openedPaths = [];
     this.clearedAuthCaches = [];
     this.failClearCache = false;
+    this.failEncryption = false;
     this.clearGate = null;
     this.timeline = [];
     this.dialogAnswers = [];
@@ -98,6 +101,10 @@ export class StubWebContents extends EventEmitter {
   loadedUrls: string[] = [];
   reloads = 0;
   findCalls: Array<{ text: string; options: { forward?: boolean; findNext?: boolean } }> = [];
+  /** Messages from the page's preload arrive here; `sent` holds those to it. */
+  ipc = new EventEmitter();
+  sent: Array<{ channel: string; args: unknown[] }> = [];
+  send = (channel: string, ...args: unknown[]) => void this.sent.push({ channel, args });
   windowOpenHandler: ((details: { url: string; disposition: string }) => unknown) | null = null;
   private zoom = 1;
   navigationHistory = {
@@ -111,8 +118,8 @@ export class StubWebContents extends EventEmitter {
 
   /** Set by WebContentsView. */
   session: unknown = undefined;
-  get mainFrame(): { url: string } {
-    return { url: this.url };
+  get mainFrame(): { url: string; origin: string } {
+    return { url: this.url, origin: this.url ? new URL(this.url).origin : 'null' };
   }
 
   isDestroyed = () => this.destroyed;
@@ -300,7 +307,21 @@ export const net = {
     new StubClientRequest(options),
 };
 export const shell = { openExternal: async () => undefined, openPath: async (p: string) => (stub.openedPaths.push(p), '') };
-export const clipboard = { writeText: () => undefined };
+export const clipboard = {
+  text: '',
+  writeText: (text: string) => void (clipboard.text = text),
+  readText: async () => clipboard.text,
+  clear: () => void (clipboard.text = ''),
+};
+/** Reversible, but like the real one its output does not contain the text. */
+export const safeStorage = {
+  isAsyncEncryptionAvailable: async () => !stub.failEncryption,
+  encryptStringAsync: async (text: string) => Buffer.from(text).map((b) => b ^ 0x5a) as Buffer,
+  decryptStringAsync: async (data: Buffer) => {
+    if (stub.failEncryption) throw new Error('simulated');
+    return { result: Buffer.from(data.map((b) => b ^ 0x5a)).toString(), shouldReEncrypt: false };
+  },
+};
 export const Menu = {
   buildFromTemplate: (items: typeof stub.menu) => {
     stub.menu = items;

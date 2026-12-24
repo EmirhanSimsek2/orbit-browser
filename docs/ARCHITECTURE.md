@@ -21,6 +21,7 @@ State has **one owner**: the Electron main process. The React renderer is a pure
 - `types.ts` — Persisted (`PersistedTab`, `Workspace`, `TabFolder`, `PersistedState`) vs. runtime/ephemeral (`Tab`, `BrowserState`, `SuggestionItem`, `HistoryItem`, `DownloadItemState`) types and the `OrbitAPI` preload contract.
 - `themeModel.ts` — Pure Ritim palette metadata, 40 Lucide icon definitions, 40 emojis, icon color swatches, Theme Studio presets, sanitization, and WCAG AA contrast math.
 - `urlKey.ts` — `bookmarkUrlKey`, the identity of a bookmark URL for both processes.
+- `loginForm.ts` — Which inputs of a page are its username and password (pure, no DOM).
 - `splitView.ts` — `resolveActiveSplitPair` and the split ratio limits for both processes.
 
 ### `src/main/`
@@ -33,6 +34,8 @@ State has **one owner**: the Electron main process. The React renderer is a pure
 - `shortcutRouter.ts` — Keyboard shortcut routing with `isAutoRepeat` guard, Turkish Q layout support, and web-editor safety.
 - `urlUtils.ts` — URL normalization (Turkish IDN, `host:port`, query strings, `mailto:`/`tel:`) and strict separation between user-typed URLs vs. page-originated URLs (`http:`/`https:` only).
 - `historyStore.ts` — Workspace-container-scoped `history.json` with frecency ranking.
+- `passwordStore.ts` — `passwords.json`: saved logins, each password encrypted with `safeStorage` (DPAPI).
+- `passwordManager.ts` — Follows the logins of every page, builds the save/fill questions (`BrowserState.passwordOffers`) and fills a login on request.
 - `suggestions.ts` — Main-process `net.fetch` live search suggestions (Google/DuckDuckGo/Bing) merged with open tabs, workspace shortcuts, and history.
 - `adblockEngine.ts` — `AdblockEngine` on `@ghostery/adblocker` filter lists, with a built-in fallback domain list.
 - `bookmarksImport.ts` — Parses Chromium JSON and Netscape HTML bookmarks, detects the bookmark files of every profile of installed browsers, merges with a limit.
@@ -42,6 +45,7 @@ State has **one owner**: the Electron main process. The React renderer is a pure
 
 ### `src/preload/`
 - `index.ts` — Narrow `contextBridge.exposeInMainWorld('orbit', ...)` API. Never expose raw `ipcRenderer`.
+- `page.ts` — Preload of web pages (top frame only). Reports login forms and submitted logins, fills one when main says so; exposes nothing to the page.
 
 ### `src/renderer/`
 - `App.tsx` — Shell layout, Windows top strip, animated `.sidebar-host` Auto-Hide focus mode, Split View divider, `rAF`-throttled `ResizeObserver` viewport bounds sync, live webpage JPEG backdrop for overlays.
@@ -51,13 +55,14 @@ State has **one owner**: the Electron main process. The React renderer is a pure
 - `hooks.ts` — Shared hooks, including `useActionRunner` (error text of failed dialog actions).
 - `shortcutInput.ts` — Checks the address of a new shortcut card.
 - `styles.css` — Ritim 7-palette light/dark tokens, glass/studio rules, type scale, reduced-motion overrides.
-- `components/` — `Sidebar.tsx`, `CommandOmnibar.tsx`, `NewTabPage.tsx`, `WorkspaceModal.tsx`, `BackupSettingsModal.tsx`, `WorkspaceIcon.tsx`, `TabRow.tsx`, `TopNotices.tsx` (save errors), `ErrorBoundary.tsx`, and `Dialog.tsx`, the shared modal shell (focus trap, Escape): every new overlay must use it.
+- `components/` — `Sidebar.tsx`, `CommandOmnibar.tsx`, `NewTabPage.tsx`, `WorkspaceModal.tsx`, `BackupSettingsModal.tsx`, `WorkspaceIcon.tsx`, `TabRow.tsx`, `TopNotices.tsx` (save errors, `PasswordNotice.tsx`), `PasswordSettings.tsx`, `ErrorBoundary.tsx`, and `Dialog.tsx`, the shared modal shell (focus trap, Escape): every new overlay must use it.
 
 ### `tests/` & `scripts/`
 - `tests/orbit.test.ts` — Test entry (`npm test` bundles this file, so it must import the others). Unit tests for URL security, storage recovery/quotas, sanitization, shortcuts, theme contrast math, history isolation, and suggestions.
 - `tests/dataLayer.test.ts` — Storage failure paths, URL privacy, Turkish search folding, bookmark parsing.
 - `tests/theme.test.ts` — WCAG contrast of the `styles.css` tokens in all 7 palettes (light and dark) and Theme Studio surfaces.
 - `tests/controller.test.ts` — `BrowserController` + `ViewManager` behaviour against `tests/electronStub.ts`, which `npm test` substitutes for `electron`.
+- `tests/passwords.test.ts` — Login field detection, the encrypted password file, save/fill questions and origin checks.
 - `tests/ipcSecurity.test.ts` — IPC sender check and argument guards.
 - `scripts/launch.js` — Deletes inherited `ELECTRON_RUN_AS_NODE` before spawning Electron (required when launching from Electron-based IDEs).
 - `scripts/make-icon.js` — Generates `assets/orbit.ico` and `assets/orbit.png`.
@@ -81,6 +86,9 @@ State has **one owner**: the Electron main process. The React renderer is a pure
 - Pages may open a limited number of tabs and sign-in popups in a short time (`SlidingWindowLimiter`), and only an attached (visible) page may bring its new tab to the front.
 - `user:pass@` in an address is used for that one load only. Everything that is kept or shown (`tab.url`, `tab.error.url`, history, closed tabs) goes through `stripUrlCredentials`; load the full address with `loadUrlInTab(tab, url)`. Saved bookmarks keep theirs.
 - An HTTP password prompt names the page and the server, and is shown only while its tab is visible (`visibleAuthRequests`). Always answer by `requestId`. `realm` is server-chosen text: keep it short and labelled.
+- **Saved passwords:** the page preload is the one sender outside `handleSecure`. Listen to it only on that page's own `webContents.ipc`, check `isTopFrameOf`, and take the origin from `senderFrame.origin`, never from the message. It only reports; it cannot ask for a password.
+- A password is filled only after a click in Orbit's own UI and only into the exact origin it was saved for; main checks the origin before and after decrypting, the preload once more. It never goes to the shell renderer (offers and lists hold usernames only; copying happens in main).
+- Passwords are kept for `https:` and, on this computer or the local network, `http:` (`toLoginOrigin`). Known limits: login forms in iframes and in OAuth popup windows are neither saved nor filled. DPAPI does not protect against other programs of the same Windows user.
 - Opening a downloaded file that Windows can run (`isRunnableFile`) always asks first, with "İptal" as the default.
 - Camera/microphone grants are recorded per page (`Tab.mediaGrants`). Electron does not report live capture, so the UI says "erişim verildi", never "kullanılıyor".
 
@@ -95,8 +103,9 @@ State has **one owner**: the Electron main process. The React renderer is a pure
 - Clear a web session only through `clearSessionData()`: it puts the session's pages to sleep, waits until they are gone (unload handlers can still write), blocks new loads, then clears storage, cache and HTTP logins. Say "temizlendi" only when it resolves true, and call `syncActiveView()` afterwards.
 - When the user clears history or purges a workspace, `.bak` must get the new content as well: `persist(true, true)` (`backupSyncPending` retries a failed write). Ordinary saves keep the previous state in `.bak`.
 - An unusable `permissions.json` or `history.json` is moved aside (`asidePath`) before anything is saved in its place.
+- `passwords.json` never enters snapshots or exports. Its `.bak` always gets the same content, so a deleted password is gone from both. While the file is locked nothing is written, and an entry that cannot be decrypted is kept.
 - Snapshots are deleted one by one, after a native confirm, and only by a name that matches `SNAPSHOT_NAME_RE`.
-- Private (ephemeral) workspaces must leave nothing on disk: zoom and adblock overrides stay in memory, and the spelling dictionary cannot be extended. Their downloads are listed and cleared only while the workspace is active; closing it cancels the unfinished ones and forgets all (finished files stay). Essentials run in normal sessions, so they are hidden and refused (`activateTab`, `openSplitView`) while a private workspace is active.
+- Private (ephemeral) workspaces must leave nothing on disk: zoom and adblock overrides stay in memory, logins are never saved (saved ones can be filled), and the spelling dictionary cannot be extended. Their downloads are listed and cleared only while the workspace is active; closing it cancels the unfinished ones and forgets all (finished files stay). Essentials run in normal sessions, so they are hidden and refused (`activateTab`, `openSplitView`) while a private workspace is active.
 
 ### 3. `WebContentsView` & Windows Quirks
 - Native `WebContentsView` surfaces always render **above** HTML. Any overlay (modals, floating `CommandOmnibar`) must call `setOverlayOpen(true)` (detaching views while showing a `captureActivePage()` JPEG backdrop in `.viewport-frame`). Persistent UI such as toasts, Find-in-Page, Downloads, and History drawers must live inside the sidebar or top strip—never over the viewport.

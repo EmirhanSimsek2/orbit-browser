@@ -1,11 +1,14 @@
 import React, { useLayoutEffect, useRef, useState } from 'react';
 import { AlertTriangle, Info, X } from 'lucide-react';
+import type { PasswordOffer } from '../../shared/types';
+import { PasswordNotice } from './PasswordNotice';
 
 const STRIP_HEIGHT = 32;
 
 interface TopNoticesProps {
   saveError: string | null;
   startupNotice: string | null;
+  passwordOffers: PasswordOffer[];
   onToast: (msg: string) => void;
 }
 
@@ -13,7 +16,7 @@ interface TopNoticesProps {
  * Persistent notices under the window strip. They take layout space, so the page moves down instead of being
  * covered, and they stay visible whatever the sidebar does. `--chrome-top` keeps overlays below them.
  */
-export const TopNotices: React.FC<TopNoticesProps> = ({ saveError, startupNotice, onToast }) => {
+export const TopNotices: React.FC<TopNoticesProps> = ({ saveError, startupNotice, passwordOffers, onToast }) => {
   const ref = useRef<HTMLDivElement | null>(null);
   const [retrying, setRetrying] = useState(false);
 
@@ -66,6 +69,9 @@ export const TopNotices: React.FC<TopNoticesProps> = ({ saveError, startupNotice
           </button>
         </div>
       )}
+      {passwordOffers.map((offer) => (
+        <PasswordNotice key={offer.id} offer={offer} onToast={onToast} />
+      ))}
     </div>
   );
 };

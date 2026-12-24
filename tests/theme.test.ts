@@ -242,6 +242,7 @@ test('shareState: unchanged tabs keep their identity, changed ones are replaced'
       folders: [],
       themeTemplates: [],
       downloads: [],
+      passwordOffers: [],
       settings: { siteZoomFactors: { a: 1 } },
     }) as unknown as BrowserState;
   const prev = make([tab('1', 'A'), tab('2', 'B')]);

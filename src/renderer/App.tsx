@@ -960,10 +960,11 @@ export const App: React.FC = () => {
         </div>
       )}
 
-      {showChrome && (state.lastSaveError || state.startupNotice) && (
+      {showChrome && (state.lastSaveError || state.startupNotice || state.passwordOffers.length > 0) && (
         <TopNotices
           saveError={state.lastSaveError ?? null}
           startupNotice={state.startupNotice ?? null}
+          passwordOffers={state.passwordOffers}
           onToast={showToast}
         />
       )}

@@ -34,6 +34,7 @@ export function shareState(prev: BrowserState | null, next: BrowserState): Brows
     tabs: shareList(prev.tabs, next.tabs),
     themeTemplates: shareList(prev.themeTemplates, next.themeTemplates),
     downloads: shareList(prev.downloads, next.downloads),
+    passwordOffers: shareList(prev.passwordOffers, next.passwordOffers),
     settings: sameValue(prev.settings, next.settings) ? prev.settings : next.settings,
   };
 }

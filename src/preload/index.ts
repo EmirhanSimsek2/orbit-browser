@@ -133,6 +133,14 @@ const api: OrbitAPI = {
   importBookmarks: (source) => ipcRenderer.invoke(IPC.IMPORT_BOOKMARKS, source),
   getDetectedBookmarkSources: () => ipcRenderer.invoke(IPC.GET_DETECTED_BOOKMARK_SOURCES),
 
+  getPasswords: () => ipcRenderer.invoke(IPC.GET_PASSWORDS),
+  deletePassword: (id) => ipcRenderer.invoke(IPC.DELETE_PASSWORD, id),
+  copyPassword: (id) => ipcRenderer.invoke(IPC.COPY_PASSWORD, id),
+  allowPasswordSite: (origin) => ipcRenderer.invoke(IPC.ALLOW_PASSWORD_SITE, origin),
+  answerPasswordOffer: (offerId, answer) =>
+    ipcRenderer.invoke(IPC.ANSWER_PASSWORD_OFFER, offerId, answer),
+  fillPassword: (tabId, entryId) => ipcRenderer.invoke(IPC.FILL_PASSWORD, tabId, entryId),
+
   navigate: (input, tabId) => ipcRenderer.invoke(IPC.NAVIGATE, input, tabId),
   goBack: (tabId) => ipcRenderer.invoke(IPC.GO_BACK, tabId),
   goForward: (tabId) => ipcRenderer.invoke(IPC.GO_FORWARD, tabId),

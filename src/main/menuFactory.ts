@@ -12,7 +12,9 @@ export function showWebPageContextMenu(
   wc: WebContents,
   params: ContextMenuParams,
   openUrlInTab: (url: string, activate: boolean) => void,
-  openExternalUrl: (url: string) => void
+  openExternalUrl: (url: string) => void,
+  savedAccounts: Array<{ id: string; username: string }> = [],
+  fillAccount: (entryId: string) => void = () => undefined
 ): void {
   const items: MenuItemConstructorOptions[] = [];
 
@@ -80,7 +82,21 @@ export function showWebPageContextMenu(
     }
   }
 
-  // 4. Editing actions (Cut / Copy / Paste / Select All)
+  // 4. Saved logins of this site
+  if (savedAccounts.length > 0) {
+    items.push(
+      {
+        label: 'Kayıtlı Şifreyi Doldur',
+        submenu: savedAccounts.map(({ id, username }) => ({
+          label: (username || 'Kullanıcı adı yok').replace(/&/g, '&&'),
+          click: () => fillAccount(id),
+        })),
+      },
+      { type: 'separator' }
+    );
+  }
+
+  // 5. Editing actions (Cut / Copy / Paste / Select All)
   if (params.isEditable) {
     items.push(
       { label: 'Kes', enabled: params.editFlags.canCut, click: () => wc.cut() },
@@ -96,7 +112,7 @@ export function showWebPageContextMenu(
     );
   }
 
-  // 5. Navigation & DevTools
+  // 6. Navigation & DevTools
   items.push(
     {
       label: 'Geri',

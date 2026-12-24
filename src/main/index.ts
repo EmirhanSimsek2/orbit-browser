@@ -12,6 +12,7 @@ import path from 'node:path';
 import type {
   BrowserSettings,
   CreateWorkspaceInput,
+  PasswordAnswer,
   UpdateWorkspaceInput,
   ViewportBounds,
   WorkspaceAppearance,
@@ -479,6 +480,19 @@ function registerIpc(): void {
     (requestId: string, credentials: { username: string; password: string } | null) => {
       controller?.resolveAuthRequest(requestId, credentials);
     }
+  );
+
+  // Saved passwords
+  handleSecure(IPC.GET_PASSWORDS, () => controller?.getPasswords() ?? { entries: [], neverOrigins: [] });
+  handleSecure(IPC.DELETE_PASSWORD, (id: string) => controller?.confirmAndDeletePassword(id) ?? false);
+  handleSecure(IPC.COPY_PASSWORD, (id: string) => controller?.copyPassword(id) ?? false);
+  handleSecure(IPC.ALLOW_PASSWORD_SITE, (origin: string) => controller?.allowPasswordSite(origin) ?? false);
+  handleSecure(IPC.ANSWER_PASSWORD_OFFER, (offerId: string, answer: PasswordAnswer) =>
+    controller?.answerPasswordOffer(offerId, answer)
+  );
+  handleSecure(
+    IPC.FILL_PASSWORD,
+    (tabId: string, entryId: string) => controller?.fillPassword(tabId, entryId) ?? false
   );
 
   // Navigation, Zoom & Find

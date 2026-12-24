@@ -200,9 +200,30 @@ export interface BrowserSettings {
   searchEngine: SearchEngineId;
   searchSuggestionsEnabled: boolean;
   adBlockerEnabled: boolean;
+  savePasswords: boolean; // offer to save the logins typed into pages
   adBlockAllowlist: string[]; // hostnames where adblock is paused
   siteZoomFactors: Record<string, number>; // hostname -> zoomFactor
 }
+
+/** A saved login as the UI sees it: the password itself never leaves the main process this way. */
+export interface PasswordSummary {
+  id: string;
+  origin: string;
+  username: string;
+  updatedAt: number;
+}
+
+/** A question about the login of a page on screen, shown above it. */
+export interface PasswordOffer {
+  id: string;
+  tabId: string;
+  kind: 'save' | 'update' | 'fill';
+  site: string;
+  /** The logins to choose from for `fill`, else the one login being saved. */
+  accounts: Array<{ id: string; username: string }>;
+}
+
+export type PasswordAnswer = 'save' | 'later' | 'never';
 
 export interface PersistedBrowserState {
   version: 2;
@@ -227,6 +248,7 @@ export interface BrowserState {
   themeTemplates: SavedThemeTemplate[];
   settings: BrowserSettings;
   downloads: DownloadItemState[];
+  passwordOffers: PasswordOffer[];
   isHtmlFullscreen: boolean;
   fullscreenHintHost?: string | null; // set for the first seconds of fullscreen
   lastSaveError?: string | null; // set while the newest state is NOT safely on disk
@@ -375,6 +397,16 @@ export interface OrbitAPI {
   getDetectedBookmarkSources: () => Promise<
     Array<{ id: 'chrome' | 'edge' | 'brave'; label: string }>
   >;
+
+  // Saved passwords
+  getPasswords: () => Promise<{ entries: PasswordSummary[]; neverOrigins: string[] }>;
+  /** Asks first; resolves true only when the password was deleted. */
+  deletePassword: (id: string) => Promise<boolean>;
+  copyPassword: (id: string) => Promise<boolean>;
+  /** Takes a site off the "never save" list. */
+  allowPasswordSite: (origin: string) => Promise<boolean>;
+  answerPasswordOffer: (offerId: string, answer: PasswordAnswer) => Promise<void>;
+  fillPassword: (tabId: string, entryId: string) => Promise<boolean>;
 
   // Navigation, Zoom & Find
   navigate: (input: string, tabId?: string) => Promise<void>;

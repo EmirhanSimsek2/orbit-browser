@@ -1,4 +1,4 @@
-import { app, BaseWindow, dialog, net, session, type Input } from 'electron';
+import { app, BaseWindow, clipboard, dialog, net, session, type Input } from 'electron';
 import fs from 'node:fs';
 import path from 'node:path';
 import type {
@@ -11,6 +11,8 @@ import type {
   FindResultState,
   HistoryItem,
   MemoryStats,
+  PasswordAnswer,
+  PasswordSummary,
   PersistedBrowserState,
   PersistedTab,
   SavedThemeTemplate,
@@ -52,6 +54,8 @@ import {
   stripUrlCredentials,
 } from './urlUtils';
 import { HistoryStore } from './historyStore';
+import { PasswordManager } from './passwordManager';
+import { PasswordStore } from './passwordStore';
 import {
   BookmarkHydrationCache,
   FaviconStore,
@@ -69,6 +73,8 @@ import {
 } from './tabPolicy';
 import { mergeBookmarksWithLimit } from './bookmarksImport';
 
+/** A copied password leaves the clipboard after this time. */
+const CLIPBOARD_PASSWORD_MS = 60_000;
 const ZOOM_STEPS = [0.5, 0.67, 0.75, 0.8, 0.9, 1.0, 1.1, 1.25, 1.5, 1.75, 2.0, 2.5, 3.0];
 
 function hydrateRuntimeTab(t: PersistedTab, wake: boolean, settings: BrowserSettings): Tab {
@@ -92,6 +98,8 @@ export class BrowserController {
   private storage: StorageEngine;
   private history: HistoryStore;
   private faviconStore: FaviconStore;
+  private passwordStore: PasswordStore;
+  private passwords: PasswordManager;
   private sessionPolicy: SessionPolicy;
   private viewManager: ViewManager;
 
@@ -190,6 +198,15 @@ export class BrowserController {
       this.hydrateTabFavicon(tab);
     }
 
+    this.passwordStore = new PasswordStore(this.storage.dataDir);
+    this.passwords = new PasswordManager(this.passwordStore, {
+      isSavingEnabled: () => this.settings.savePasswords,
+      onOffersChanged: () => {
+        if (!this.shuttingDown) this.scheduleBroadcast();
+      },
+      onToast: (msg) => this.onToast(msg),
+    });
+
     this.sessionPolicy = new SessionPolicy(
       this.window,
       this.storage.dataDir,
@@ -287,6 +304,9 @@ export class BrowserController {
         const scope = this.getTabHistoryScope(tabId);
         return scope ? this.faviconStore.get(scope, extractHostname(url)) : undefined;
       },
+      onPageCreated: (tabId, wc) => this.passwords.attach(tabId, wc),
+      getSavedAccounts: (tabId) => this.passwords.getAccounts(tabId),
+      onFillAccount: (tabId, entryId) => void this.fillPassword(tabId, entryId),
     });
 
     this.startHibernationWatcher();
@@ -305,6 +325,7 @@ export class BrowserController {
       themeTemplates: this.themeTemplates,
       settings: this.getVisibleSettings(),
       downloads: this.sessionPolicy.getDownloads(this.getWorkspacePartition(this.getActiveWorkspace())),
+      passwordOffers: this.passwords.getOffers(this.getProtectedVisibleTabIds()),
       isHtmlFullscreen: this.viewManager.isHtmlFullscreen(),
       fullscreenHintHost: this.viewManager.getFullscreenHintHost(),
       lastSaveError: this.storage.getLastSaveError(),
@@ -2116,6 +2137,64 @@ export class BrowserController {
       : { ok: false, error: 'Dosya silinemedi. Başka bir program kullanıyor olabilir.' };
   }
 
+  // --- Saved passwords ---
+
+  getPasswords(): { entries: PasswordSummary[]; neverOrigins: string[] } {
+    return { entries: this.passwordStore.list(), neverOrigins: this.passwordStore.getNeverOrigins() };
+  }
+
+  async confirmAndDeletePassword(id: string): Promise<boolean> {
+    const entry = this.passwordStore.list().find((e) => e.id === id);
+    if (!entry) return false;
+    const res = await dialog.showMessageBox(this.window, {
+      type: 'warning',
+      title: 'Şifreyi Sil',
+      message: `${formatSiteForPrompt(entry.origin)} için kayıtlı şifre silinsin mi?`,
+      detail: `Kullanıcı adı: ${entry.username || 'yok'}\nSilinen şifre geri getirilemez; yedeklerde de bulunmaz.`,
+      buttons: ['Sil', 'İptal'],
+      defaultId: 1,
+      cancelId: 1,
+      noLink: true,
+    });
+    if (res.response !== 0) return false;
+    if (!this.passwordStore.delete(id)) throw new Error('Dosya yazılamadı. Disk alanını ve izinleri kontrol edin.');
+    this.scheduleBroadcast();
+    return true;
+  }
+
+  /** The password goes straight to the clipboard, so the shell never sees it. */
+  async copyPassword(id: string): Promise<boolean> {
+    const password = await this.passwordStore.reveal(id);
+    if (password === null) return false;
+    await clipboard.writeText(password);
+    setTimeout(() => {
+      void (async () => {
+        if ((await clipboard.readText()) === password) await clipboard.clear();
+      })().catch(() => {});
+    }, CLIPBOARD_PASSWORD_MS).unref();
+    return true;
+  }
+
+  allowPasswordSite(origin: string): boolean {
+    return this.passwordStore.setNever(origin, false);
+  }
+
+  async answerPasswordOffer(offerId: string, answer: PasswordAnswer): Promise<void> {
+    await this.passwords.answer(offerId, answer);
+    this.returnFocusToPage();
+  }
+
+  async fillPassword(tabId: string, entryId: string): Promise<boolean> {
+    const filled = await this.passwords.fill(tabId, entryId);
+    if (filled && !this.viewManager.isOverlayOpen()) this.viewManager.focusView(tabId);
+    return filled;
+  }
+
+  /** After a click on a notice above the page, so that the user can go on typing there. */
+  private returnFocusToPage(): void {
+    if (!this.viewManager.isOverlayOpen()) this.focusActivePage();
+  }
+
   // --- Settings, Adblock Allowlist & Metrics ---
 
   updateSettings(patch: Partial<BrowserSettings>): BrowserSettings {
@@ -2432,6 +2511,7 @@ export class BrowserController {
     this.storage.dispose();
     this.history.dispose();
     this.faviconStore.dispose();
+    this.passwordStore.dispose();
     this.sessionPolicy.dispose();
     this.viewManager.destroyAll();
     this.ephemeralZoomFactors.clear();
