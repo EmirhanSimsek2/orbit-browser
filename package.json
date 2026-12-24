@@ -2,6 +2,7 @@
   "name": "orbit-browser",
   "version": "0.1.0",
   "description": "Zen-inspired customizable workspace browser with container isolation, smart tab hibernation, and crash-proof snapshots",
+  "license": "MIT",
   "main": "dist/main/index.js",
   "scripts": {
     "build:main": "esbuild src/main/index.ts --bundle --platform=node --target=node20 --external:electron --outfile=dist/main/index.js",

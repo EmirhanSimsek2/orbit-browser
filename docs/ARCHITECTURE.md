@@ -8,7 +8,7 @@ matching section here before changing that area, and update it when the design c
 Orbit Browser is a customizable desktop browser built with **Electron 45 + React 19 + TypeScript + Vite + esbuild**. It combines:
 
 - **Zen Browser–inspired workspace workflow:** Isolated workspaces (`persist:ws-<id>` containers), Essentials (global top icon tiles), collapsible Tab Folders, Split View (dual panes), smooth Auto-Hide sidebar focus mode, and a centered floating Command Omnibar (`Ctrl+L`, `Ctrl+T` over active pages, `Ctrl+K` / `>` command palette).
-- **Ritim design system (`C:\Projects\ritim`):** Calm, eye-friendly matte surfaces by default with 7 light/dark palettes (`youtube`, `forest`, `ocean`, `lavender`, `amber`, `vscode`, `night`), crisp `1px` borders, type-scale tokens (`--fs-xs`..`--fs-xl`), `prefers-reduced-motion`, and an optional per-workspace **Theme Studio** with WCAG AA automatic contrast (`deriveReadableText`) and reusable saved Theme Templates.
+- **Ritim design system:** Calm, eye-friendly matte surfaces by default with 7 light/dark palettes (`youtube`, `forest`, `ocean`, `lavender`, `amber`, `vscode`, `night`), crisp `1px` borders, type-scale tokens (`--fs-xs`..`--fs-xl`), `prefers-reduced-motion`, and an optional per-workspace **Theme Studio** with WCAG AA automatic contrast (`deriveReadableText`) and reusable saved Theme Templates.
 - **Zero-data-loss durability:** Workspaces, tabs, folders, themes, and templates must never be silently lost across crashes, power loss, antivirus file locks, or accidental deletion.
 - **UI language:** All user-facing UI strings, menus, and toasts are in **Turkish** (`tr`). Code, comments, tests, and documentation may be in English.
 
