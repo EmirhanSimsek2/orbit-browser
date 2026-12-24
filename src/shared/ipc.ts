@@ -12,6 +12,9 @@ export const IPC = {
   AUTH_REQUIRED: 'orbit:auth-required',
   AUTH_CANCELLED: 'orbit:auth-cancelled',
   AUTH_RESPONSE: 'orbit:auth-response',
+  SCREEN_SHARE_REQUESTED: 'orbit:screen-share-requested',
+  SCREEN_SHARE_CANCELLED: 'orbit:screen-share-cancelled',
+  SCREEN_SHARE_RESPONSE: 'orbit:screen-share-response',
 
   // Layout & Window
   SET_VIEWPORT_BOUNDS: 'orbit:set-viewport-bounds',

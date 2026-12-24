@@ -5,12 +5,16 @@ import {
   net,
   session,
   shell,
+  webContents,
+  type DisplayMediaRequestHandlerHandlerRequest,
   type DownloadItem,
+  type Streams,
 } from 'electron';
 import fs from 'node:fs';
 import path from 'node:path';
 import type { BrowserSettings, DownloadItemState, MediaGrant } from '../shared/types';
 import { AdblockEngine } from './adblockEngine';
+import { ScreenSharePrompt } from './screenShare';
 import { asidePath, readFileWithRetrySync, writeFileAtomicSync } from './storage';
 import {
   buildChromeUserAgent,
@@ -83,7 +87,7 @@ export class SessionPolicy {
   /** Label for permissions.json when startup could not use it and it must be set aside before a save. */
   private setAsideBeforeSave: 'corrupt' | 'recovered' | null = null;
   private onMediaGrantsChanged: (webContentsId: number) => void;
-  /** Camera/microphone access given to the current page of each WebContents. */
+  /** Camera, microphone and screen access given to the current page of each WebContents. */
   private mediaGrants = new Map<number, MediaGrant[]>();
   private downloads = new Map<
     string,
@@ -104,7 +108,10 @@ export class SessionPolicy {
     getSettings: () => BrowserSettings,
     isAdblockPaused: (partition: string, host: string) => boolean,
     onDownloadsChanged: () => void,
-    onMediaGrantsChanged: (webContentsId: number) => void
+    onMediaGrantsChanged: (webContentsId: number) => void,
+    private screenShare: ScreenSharePrompt,
+    /** The user can see this page, and nothing covers it. */
+    private isPageInView: (webContentsId: number) => boolean
   ) {
     this.window = window;
     this.permissionsPath = path.join(dataDir, 'permissions.json');
@@ -205,11 +212,11 @@ export class SessionPolicy {
   private recordMediaGrants(
     webContentsId: number,
     origin: string,
-    keys: ReadonlyArray<keyof typeof MEDIA_GRANT_KINDS>
+    kinds: ReadonlyArray<MediaGrant['kind']>
   ): void {
     const known = this.getMediaGrants(webContentsId);
-    const added = keys
-      .map((key) => ({ kind: MEDIA_GRANT_KINDS[key], origin }))
+    const added = kinds
+      .map((kind) => ({ kind, origin }))
       .filter((g) => !known.some((k) => k.kind === g.kind && k.origin === g.origin));
     if (added.length === 0) return;
     this.mediaGrants.set(webContentsId, [...known, ...added]);
@@ -220,6 +227,7 @@ export class SessionPolicy {
   forgetMediaGrants(partition: string, grants: readonly MediaGrant[], pageUrl?: string): void {
     const topOrigin = pageUrl ? this.normalizeOrigin(pageUrl) : null;
     for (const { kind, origin } of grants) {
+      if (kind === 'screen') continue; // asked every time, so nothing is remembered
       const key = kind === 'camera' ? 'media:video' : 'media:audio';
       this.permissionMemory.delete(this.permissionKey(partition, origin, key, topOrigin ?? origin));
       if (!topOrigin) {
@@ -460,7 +468,7 @@ export class SessionPolicy {
             this.permissionMemory.get(this.permissionKey(partition, origin, subkey, topOrigin)) !== 'allow'
         );
         if (undecided.length === 0) {
-          if (!wc.isDestroyed()) this.recordMediaGrants(wc.id, origin, subkeys);
+          if (!wc.isDestroyed()) this.recordMediaGrants(wc.id, origin, subkeys.map((k) => MEDIA_GRANT_KINDS[k]));
           callback(true);
           return;
         }
@@ -473,9 +481,16 @@ export class SessionPolicy {
           mediaLabel,
           embedderHost
         ).then((allowed) => {
-          if (allowed && !wc.isDestroyed()) this.recordMediaGrants(wc.id, origin, subkeys);
+          if (allowed && !wc.isDestroyed()) {
+            this.recordMediaGrants(wc.id, origin, subkeys.map((k) => MEDIA_GRANT_KINDS[k]));
+          }
           callback(allowed);
         });
+        return;
+      }
+
+      if (permission === 'display-capture') {
+        callback(true); // the screen picker below asks
         return;
       }
 
@@ -504,7 +519,12 @@ export class SessionPolicy {
       });
     });
 
-    // 4. Download Manager (`will-download`)
+    // 4. Screen sharing: the picker is the question, and its answer is never remembered
+    ses.setDisplayMediaRequestHandler((request, callback) => {
+      void this.chooseScreen(request).then((streams) => callback(streams));
+    });
+
+    // 5. Download Manager (`will-download`)
     ses.on('will-download', (event, item) => {
       if (this.closedPartitions.has(partition)) {
         event.preventDefault();
@@ -555,6 +575,20 @@ export class SessionPolicy {
         this.onDownloadsChanged();
       });
     });
+  }
+
+  private async chooseScreen(request: DisplayMediaRequestHandlerHandlerRequest): Promise<Streams | null> {
+    const wc = request.frame && webContents.fromFrame(request.frame);
+    const origin = this.normalizeOrigin(request.securityOrigin);
+    if (!wc || !origin || !request.videoRequested || !request.userGesture || !this.isPageInView(wc.id)) return null;
+    const choice = await this.screenShare.ask(wc, {
+      host: extractHostname(origin) ?? origin,
+      embedderHost: request.frame?.parent ? extractHostname(wc.mainFrame.url) || 'Bilinmeyen sayfa' : null,
+      wantsAudio: request.audioRequested,
+    });
+    if (!choice) return null;
+    this.recordMediaGrants(wc.id, origin, ['screen']);
+    return { video: choice.source, ...(choice.systemAudio ? { audio: 'loopback' as const } : {}) };
   }
 
   private permissionKey(

@@ -18,6 +18,7 @@ import {
 } from 'lucide-react';
 import type {
   AuthPromptRequest,
+  ScreenShareRequest,
   BookmarkItem,
   BrowserState,
   FindResultState,
@@ -32,6 +33,7 @@ import { ipcErrorText } from './ipcError';
 import { describeTabError } from './netErrors';
 import { shareState } from './stateSharing';
 import { applyWorkspaceAppearanceToRoot } from './themeDom';
+import { ScreenShareDialog } from './components/ScreenShareDialog';
 import { AuthDialog, visibleAuthRequests } from './components/AuthDialog';
 import { ErrorScreen } from './components/ErrorScreen';
 import { Sidebar, SIDEBAR_MAX_WIDTH, SIDEBAR_MIN_WIDTH } from './components/Sidebar';
@@ -92,6 +94,8 @@ export const App: React.FC = () => {
   // Typing in the omnibar must never leak into a sign-in form, so the prompt waits until it closes
   const authRequest = omnibar.open ? null : (visibleAuth[0] ?? null);
 
+  const [shareRequest, setShareRequest] = useState<ScreenShareRequest | null>(null);
+
   const viewportRef = useRef<HTMLDivElement | null>(null);
   const sidebarHostRef = useRef<HTMLDivElement | null>(null);
   const toastTimerRef = useRef<number | null>(null);
@@ -129,7 +133,7 @@ export const App: React.FC = () => {
   // Overlays open at once so their field has focus before the next key arrives; the backdrop follows (see below)
   const openOmnibarWith = useStableCallback(
     (initial: string, mode: 'navigate' | 'new-tab' = 'navigate') => {
-      if (wsModal || settingsOpen || authRequest) return;
+      if (wsModal || settingsOpen || authRequest || shareRequest) return;
       setOmnibar((prev) =>
         prev.open && prev.mode === mode && prev.initial === initial
           ? prev
@@ -235,6 +239,10 @@ export const App: React.FC = () => {
     const unsubToast = window.orbit.onToast((msg) => showToast(msg));
     const unsubFind = window.orbit.onFindResult((res) => setFindResult(res));
     const unsubAuth = window.orbit.onAuthRequired((req) => setAuthQueue((prev) => [...prev, req]));
+    const unsubShare = window.orbit.onScreenShareRequested(setShareRequest);
+    const unsubShareCancelled = window.orbit.onScreenShareCancelled((requestId) => {
+      setShareRequest((prev) => (prev?.requestId === requestId ? null : prev));
+    });
     const unsubAuthCancelled = window.orbit.onAuthCancelled((requestId) => {
       setAuthQueue((prev) => prev.filter((r) => r.requestId !== requestId));
     });
@@ -246,6 +254,8 @@ export const App: React.FC = () => {
       unsubMax();
       unsubToast();
       unsubFind();
+      unsubShare();
+      unsubShareCancelled();
       unsubAuth();
       unsubAuthCancelled();
       unsubShortcut();
@@ -276,7 +286,7 @@ export const App: React.FC = () => {
 
   const showLoadError = Boolean(loadError && !state);
   const anyOverlayOpen = Boolean(
-    wsModal || settingsOpen || omnibar.open || authRequest || showLoadError
+    wsModal || settingsOpen || omnibar.open || authRequest || shareRequest || showLoadError
   );
   anyOverlayOpenRef.current = anyOverlayOpen;
   // Before paint, so no shortcut or page can slip in between the overlay and main hearing of it
@@ -1160,6 +1170,17 @@ export const App: React.FC = () => {
           request={authRequest}
           waiting={visibleAuth.length - 1}
           onResolve={(credentials) => resolveAuth(authRequest.requestId, credentials)}
+        />
+      )}
+
+      {shareRequest && (
+        <ScreenShareDialog
+          key={shareRequest.requestId}
+          request={shareRequest}
+          onResolve={(answer) => {
+            setShareRequest(null);
+            void window.orbit.respondScreenShare(shareRequest.requestId, answer);
+          }}
         />
       )}
     </div>

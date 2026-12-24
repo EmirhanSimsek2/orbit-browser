@@ -102,9 +102,9 @@ export interface TabErrorState {
   url: string;
 }
 
-/** Camera or microphone access given to the page that is open now (not proof that it is in use). */
+/** Camera, microphone or screen access given to the page that is open now (not proof that it is in use). */
 export interface MediaGrant {
-  kind: 'camera' | 'microphone';
+  kind: 'camera' | 'microphone' | 'screen';
   origin: string;
 }
 
@@ -179,6 +179,19 @@ export interface AuthPromptRequest {
   scheme: string;
   isProxy: boolean;
   url: string;
+}
+
+export interface ScreenShareRequest {
+  requestId: string;
+  host: string; // site that asks
+  embedderHost: string | null; // page around it when an iframe asks
+  wantsAudio: boolean;
+  sources: Array<{ id: string; kind: 'screen' | 'window'; name: string; thumbnail: string }>;
+}
+
+export interface ScreenShareAnswer {
+  sourceId: string;
+  systemAudio: boolean;
 }
 
 export interface ClosedTabItem {
@@ -327,6 +340,10 @@ export interface OrbitAPI {
     requestId: string,
     credentials: { username: string; password: string } | null
   ) => Promise<void>;
+
+  onScreenShareRequested: (cb: (req: ScreenShareRequest) => void) => () => void;
+  onScreenShareCancelled: (cb: (requestId: string) => void) => () => void;
+  respondScreenShare: (requestId: string, answer: ScreenShareAnswer | null) => Promise<void>;
 
   // Layout & Window
   setViewportBounds: (bounds: ViewportBounds) => Promise<void>;

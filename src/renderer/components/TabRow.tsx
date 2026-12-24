@@ -1,17 +1,17 @@
 import React, { memo } from 'react';
-import { Columns2, Globe, Loader2, Mic, Moon, Video, Volume2, VolumeX, X } from 'lucide-react';
+import { Columns2, Globe, Loader2, Mic, MonitorUp, Moon, Video, Volume2, VolumeX, X } from 'lucide-react';
+import { describeMediaGrants } from '../../shared/mediaGrants';
 import type { Tab } from '../../shared/types';
 
-/** Shows that the open page was given the camera or microphone; a click asks to take it back. */
+/** Shows that the open page was given the camera, microphone or screen; a click asks to take it back. */
 export const MediaAccessButton: React.FC<{ tab: Tab; className: string }> = ({ tab, className }) => {
   const grants = tab.mediaGrants ?? [];
   if (grants.length === 0) return null;
   const camera = grants.some((g) => g.kind === 'camera');
-  const microphone = grants.some((g) => g.kind === 'microphone');
-  const kinds = [camera && 'Kamera', microphone && 'Mikrofon'].filter(Boolean).join(' ve ');
+  const screen = grants.some((g) => g.kind === 'screen');
   const sites = Array.from(new Set(grants.map((g) => g.origin))).join(', ');
   // Electron does not report live capture, so this must not claim that the device is in use
-  const label = `${kinds} erişimi verildi: ${sites}`;
+  const label = `${describeMediaGrants(grants)} erişimi verildi: ${sites}`;
   return (
     <button
       type="button"
@@ -23,7 +23,7 @@ export const MediaAccessButton: React.FC<{ tab: Tab; className: string }> = ({ t
         void window.orbit.revokeMediaAccess(tab.id);
       }}
     >
-      {camera ? <Video size={12} /> : <Mic size={12} />}
+      {screen ? <MonitorUp size={12} /> : camera ? <Video size={12} /> : <Mic size={12} />}
     </button>
   );
 };

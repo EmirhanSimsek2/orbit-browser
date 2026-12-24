@@ -5,8 +5,12 @@ import {
   session,
   WebContentsView,
   type Input,
+  type LoadURLOptions,
   type NavigationEntry,
+  type PostBody,
+  type Referrer,
   type WebContents,
+  type WindowOpenHandlerResponse,
 } from 'electron';
 import path from 'node:path';
 import type {
@@ -44,6 +48,9 @@ export interface SavedTabHistory {
   index: number;
 }
 
+/** What a page sends along when it opens an address in a new tab. */
+export type PageRequest = Pick<LoadURLOptions, 'httpReferrer' | 'postData' | 'extraHeaders'>;
+
 export type TabPersistMode = 'none' | 'normal' | 'lazy' | 'flush-lazy';
 
 export interface ViewManagerCallbacks {
@@ -52,7 +59,7 @@ export interface ViewManagerCallbacks {
   getSiteZoom: (hostname: string, tabId: string) => number;
   onKeyboardInput: (input: Input) => boolean;
   onTabFocused: (tabId: string) => void;
-  onOpenPageUrlInTab: (sourceTabId: string, url: string, activate: boolean) => void;
+  onOpenPageUrlInTab: (sourceTabId: string, url: string, activate: boolean, request?: PageRequest) => void;
   onTabRuntimeChanged: (tabId: string, persist: TabPersistMode) => void;
   onPageVisited: (tabId: string, url: string, title?: string, favicon?: string) => void;
   onPageMetaUpdated: (tabId: string, url: string, patch: { title?: string; favicon?: string }) => void;
@@ -109,6 +116,35 @@ function isWebBlobUrl(url: string): boolean {
   }
 }
 
+const TOO_MANY_TABS_MESSAGE = 'Bu sayfa çok fazla sekme açmaya çalıştı, fazlası engellendi.';
+
+function allowPopup(partition: string, width: number, height: number): WindowOpenHandlerResponse {
+  return {
+    action: 'allow',
+    overrideBrowserWindowOptions: {
+      width,
+      height,
+      autoHideMenuBar: true,
+      webPreferences: { partition, sandbox: true, contextIsolation: true, nodeIntegration: false },
+    },
+  };
+}
+
+/** Null when the form sends files: a page must not make main read a file from its path. */
+function toPageRequest(referrer?: Referrer, body?: PostBody): PageRequest | undefined | null {
+  if (body && !body.data.every((part) => part.type === 'rawData')) return null;
+  if (!body && !referrer?.url) return undefined;
+  return {
+    ...(referrer?.url ? { httpReferrer: referrer } : {}),
+    ...(body
+      ? {
+          postData: body.data,
+          extraHeaders: `content-type: ${body.contentType}${body.boundary ? `; boundary=${body.boundary}` : ''}`,
+        }
+      : {}),
+  };
+}
+
 /** AltGr characters (@, €, …) arrive with Ctrl and Alt set. */
 function isTypedCharacter(input: Input): boolean {
   return input.type === 'keyDown' && input.key.length === 1 && !input.meta && input.control === input.alt;
@@ -129,6 +165,8 @@ export class ViewManager {
   /** Pages told to close whose unload handlers may still run, by partition. */
   private closingPages = new Map<string, Set<WebContents>>();
   private savedHistories = new Map<string, SavedTabHistory>();
+  /** Open popup windows by the tab that opened them; they close with its page. */
+  private popupCounts = new Map<string, number>();
   /** Tabs whose open page holds text the user typed; going to sleep would lose it. */
   private editedTabs = new Set<string>();
   private faviconCache = new FaviconCache();
@@ -249,7 +287,12 @@ export class ViewManager {
     if (!isLive(view)) return false;
     if (view.webContents.isCurrentlyAudible()) return true;
     if (this.sessionPolicy.hasActiveMediaPermission(view.webContents.id)) return true;
-    return this.hasUnsavedInput(tabId);
+    return this.popupCounts.has(tabId) || this.hasUnsavedInput(tabId);
+  }
+
+  isPageInView(webContentsId: number): boolean {
+    if (this.overlayOpen) return false;
+    return Array.from(this.attachedViewIds).some((id) => this.getView(id)?.webContents.id === webContentsId);
   }
 
   hasUnsavedInput(tabId: string): boolean {
@@ -606,7 +649,7 @@ export class ViewManager {
     });
   }
 
-  /** Copy the camera/microphone grants of a page to its tab (runtime state only). */
+  /** Copy the camera, microphone and screen grants of a page to its tab (runtime state only). */
   syncMediaGrants(webContentsId: number): void {
     for (const [tabId, view] of this.views) {
       if (!isLive(view) || view.webContents.id !== webContentsId) continue;
@@ -704,9 +747,16 @@ export class ViewManager {
     });
 
     // Strict popup & protocol policy
-    wc.setWindowOpenHandler(({ url, disposition }) => {
+    wc.setWindowOpenHandler(({ url, disposition, referrer, postBody }) => {
+      // Payment and print pages open an empty window first and fill it or send it on afterwards. The page needs
+      // that window itself, so it cannot become a tab; its navigations go through the same guards.
       if (!url || url === 'about:blank') {
-        return { action: 'deny' };
+        if (!this.attachedViewIds.has(tab.id)) return { action: 'deny' };
+        if (!this.pageOpenLimiter.tryAcquire(tab.id)) {
+          this.callbacks.onToast(TOO_MANY_TABS_MESSAGE);
+          return { action: 'deny' };
+        }
+        return allowPopup(partition, 900, 700);
       }
 
       // Safe OS external protocol handoff (always prompts user with target URL, never remembered)
@@ -724,42 +774,44 @@ export class ViewManager {
 
       // Sign-in popups count too: their URL is chosen by the page, so any site can ask for them
       if (!this.pageOpenLimiter.tryAcquire(tab.id)) {
-        this.callbacks.onToast('Bu sayfa çok fazla sekme açmaya çalıştı, fazlası engellendi.');
+        this.callbacks.onToast(TOO_MANY_TABS_MESSAGE);
         return { action: 'deny' };
       }
 
       // Allow genuine OAuth/Sign-in popups in isolated partition
       if (isTrustedAuthPopupUrl(safeUrl, disposition)) {
-        return {
-          action: 'allow',
-          overrideBrowserWindowOptions: {
-            width: 560,
-            height: 700,
-            autoHideMenuBar: true,
-            webPreferences: {
-              partition,
-              sandbox: true,
-              contextIsolation: true,
-              nodeIntegration: false,
-            },
-          },
-        };
+        return allowPopup(partition, 560, 700);
+      }
+
+      const request = toPageRequest(referrer, postBody);
+      if (request === null) {
+        this.callbacks.onToast('Dosya gönderen form yeni sekmede açılamadı. Formu aynı sekmede göndermeyi deneyin.');
+        return { action: 'deny' };
       }
 
       // Only a page the user is looking at may bring its new tab to the front
       const activate = disposition !== 'background-tab' && this.attachedViewIds.has(tab.id);
-      this.callbacks.onOpenPageUrlInTab(tab.id, safeUrl, activate);
+      this.callbacks.onOpenPageUrlInTab(tab.id, safeUrl, activate, request);
       return { action: 'deny' };
     });
 
     // Harden spawned OAuth popup windows too (always display real origin in title bar)
     wc.on('did-create-window', (childWin) => {
       childWin.setMenuBarVisibility(false);
+      const openerUrl = wc.getURL();
+      this.popupCounts.set(tab.id, (this.popupCounts.get(tab.id) ?? 0) + 1);
+      childWin.once('closed', () => {
+        const left = (this.popupCounts.get(tab.id) ?? 1) - 1;
+        if (left > 0) this.popupCounts.set(tab.id, left);
+        else this.popupCounts.delete(tab.id);
+      });
       // Always read the committed main-frame URL: navigation events also fire for iframes, and an
       // iframe's URL in this title would let a phishing popup claim a trusted origin.
       const syncPopupTitle = (explicitTitle?: string) => {
         if (childWin.isDestroyed()) return;
-        const navUrl = childWin.webContents.getURL();
+        // An empty window shows what its opener writes into it, so it carries the opener's name
+        const committed = childWin.webContents.getURL();
+        const navUrl = !committed || committed === 'about:blank' ? openerUrl : committed;
         const title = explicitTitle ?? childWin.webContents.getTitle();
         childWin.setTitle(formatAuthPopupWindowTitle(navUrl, title));
       };
@@ -1107,13 +1159,13 @@ export class ViewManager {
   }
 
   /** Loads `url`, which may carry credentials that `tab.url` must not keep. */
-  loadUrlInTab(tab: Tab, url: string): void {
+  loadUrlInTab(tab: Tab, url: string, request?: PageRequest): void {
     tab.error = null;
     tab.explicitlySlept = false;
     // Clear any saved sleeping history so explicit navigation loads the NEW URL instead of restoring the old page!
     this.savedHistories.delete(tab.id);
     this.ensureViewForTab(tab, false)
-      ?.webContents.loadURL(url)
+      ?.webContents.loadURL(url, request)
       .catch((err) => {
         if ((err as { code?: string })?.code !== 'ERR_ABORTED') {
           console.warn('[ViewManager] navigate failed:', err?.message || err);

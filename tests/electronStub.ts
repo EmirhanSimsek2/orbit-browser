@@ -26,6 +26,8 @@ type PermissionCheckHandler = (
   details?: { isMainFrame?: boolean; embeddingOrigin?: string; mediaType?: string; requestingUrl?: string }
 ) => boolean;
 
+type DisplayMediaHandler = (request: unknown, callback: (streams: unknown) => void) => void;
+
 /** What a fake server answers to `net.request`. */
 interface StubResponse {
   status?: number;
@@ -52,6 +54,7 @@ export const stub = {
   permissionChecks: new Map<string, PermissionCheckHandler>(),
   permissionRequests: new Map<string, PermissionRequestHandler>(),
   downloadListeners: new Map<string, (event: unknown, item: unknown) => void>(),
+  displayMediaHandlers: new Map<string, DisplayMediaHandler>(),
   openedPaths: [] as string[],
   clearedAuthCaches: [] as string[],
   /** Makes clearing a session's cache fail. */
@@ -80,6 +83,7 @@ export const stub = {
     this.permissionChecks.clear();
     this.permissionRequests.clear();
     this.downloadListeners.clear();
+    this.displayMediaHandlers.clear();
     this.openedPaths = [];
     this.clearedAuthCaches = [];
     this.failClearCache = false;
@@ -113,13 +117,16 @@ export class StubWebContents extends EventEmitter {
   /** Simulates unload handlers that still run after close() returned. */
   closesSlowly = false;
   loadedUrls: string[] = [];
+  loadOptions: unknown[] = [];
   reloads = 0;
   findCalls: Array<{ text: string; options: { forward?: boolean; findNext?: boolean } }> = [];
   /** Messages from the page's preload arrive here; `sent` holds those to it. */
   ipc = new EventEmitter();
   sent: Array<{ channel: string; args: unknown[] }> = [];
   send = (channel: string, ...args: unknown[]) => void this.sent.push({ channel, args });
-  windowOpenHandler: ((details: { url: string; disposition: string }) => unknown) | null = null;
+  windowOpenHandler:
+    | ((details: { url: string; disposition: string; referrer?: unknown; postBody?: unknown }) => unknown)
+    | null = null;
   private zoom = 1;
   navigationHistory = {
     canGoBack: () => false,
@@ -161,8 +168,9 @@ export class StubWebContents extends EventEmitter {
   findInPage = (text: string, options: { forward?: boolean; findNext?: boolean }) =>
     void this.findCalls.push({ text, options });
 
-  async loadURL(url: string): Promise<void> {
+  async loadURL(url: string, options?: unknown): Promise<void> {
     this.loadedUrls.push(url);
+    this.loadOptions.push(options);
     this.commit(url);
   }
 
@@ -228,6 +236,8 @@ export const session = {
           void stub.permissionChecks.set(partition, handler),
         setPermissionRequestHandler: (handler: PermissionRequestHandler) =>
           void stub.permissionRequests.set(partition, handler),
+        setDisplayMediaRequestHandler: (handler: DisplayMediaHandler) =>
+          void stub.displayMediaHandlers.set(partition, handler),
         on: (event: string, listener: (event: unknown, item: unknown) => void) => {
           if (event === 'will-download') stub.downloadListeners.set(partition, listener);
         },
@@ -318,6 +328,13 @@ class StubClientRequest extends EventEmitter {
     }));
   }
 }
+
+/** The frame of a screen-share request is the fake page itself. */
+export const webContents = { fromFrame: (frame: { wc?: StubWebContents }) => frame.wc };
+export const desktopCapturer = {
+  getSources: async () =>
+    ['screen:0:0', 'window:7:0'].map((id) => ({ id, name: id, thumbnail: { isEmpty: () => true } })),
+};
 
 export const net = {
   fetch: async () => Promise.reject(new Error('offline')),

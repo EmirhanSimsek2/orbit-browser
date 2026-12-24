@@ -1,6 +1,7 @@
 import { contextBridge, ipcRenderer } from 'electron';
 import type {
   AuthPromptRequest,
+  ScreenShareRequest,
   BookmarkItem,
   BrowserSettings,
   BrowserState,
@@ -58,6 +59,17 @@ const api: OrbitAPI = {
   },
   respondAuth: (requestId, credentials) =>
     ipcRenderer.invoke(IPC.AUTH_RESPONSE, requestId, credentials),
+  onScreenShareRequested: (cb) => {
+    const listener = (_e: Electron.IpcRendererEvent, req: ScreenShareRequest) => cb(req);
+    ipcRenderer.on(IPC.SCREEN_SHARE_REQUESTED, listener);
+    return () => ipcRenderer.removeListener(IPC.SCREEN_SHARE_REQUESTED, listener);
+  },
+  onScreenShareCancelled: (cb) => {
+    const listener = (_e: Electron.IpcRendererEvent, requestId: string) => cb(requestId);
+    ipcRenderer.on(IPC.SCREEN_SHARE_CANCELLED, listener);
+    return () => ipcRenderer.removeListener(IPC.SCREEN_SHARE_CANCELLED, listener);
+  },
+  respondScreenShare: (requestId, answer) => ipcRenderer.invoke(IPC.SCREEN_SHARE_RESPONSE, requestId, answer),
 
   setViewportBounds: (bounds: ViewportBounds) =>
     ipcRenderer.invoke(IPC.SET_VIEWPORT_BOUNDS, bounds),

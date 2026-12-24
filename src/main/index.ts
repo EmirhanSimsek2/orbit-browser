@@ -13,6 +13,7 @@ import type {
   BrowserSettings,
   CreateWorkspaceInput,
   PasswordAnswer,
+  ScreenShareAnswer,
   UpdateWorkspaceInput,
   ViewportBounds,
   WorkspaceAppearance,
@@ -208,6 +209,16 @@ function createWindow(): void {
     onAuthCancelled: (requestId) => {
       if (mainWindow && !mainWindow.isDestroyed()) {
         mainWindow.webContents.send(IPC.AUTH_CANCELLED, requestId);
+      }
+    },
+    onScreenShareRequested: (req) => {
+      if (mainWindow && !mainWindow.isDestroyed()) {
+        mainWindow.webContents.send(IPC.SCREEN_SHARE_REQUESTED, req);
+      }
+    },
+    onScreenShareCancelled: (requestId) => {
+      if (mainWindow && !mainWindow.isDestroyed()) {
+        mainWindow.webContents.send(IPC.SCREEN_SHARE_CANCELLED, requestId);
       }
     },
   });
@@ -506,6 +517,16 @@ function registerIpc(): void {
       controller?.resolveAuthRequest(requestId, credentials);
     }
   );
+
+  handleSecure(IPC.SCREEN_SHARE_RESPONSE, (requestId: string, answer: ScreenShareAnswer | null) => {
+    controller?.answerScreenShare(
+      requireString(requestId, 'requestId'),
+      answer && {
+        sourceId: requireString(answer.sourceId, 'sourceId'),
+        systemAudio: answer.systemAudio === true,
+      }
+    );
+  });
 
   // Saved passwords
   handleSecure(IPC.GET_PASSWORDS, () => controller?.getPasswords() ?? { entries: [], neverOrigins: [] });

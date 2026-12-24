@@ -45,6 +45,8 @@ function setup() {
       onFullscreenChanged: () => undefined,
       onAuthRequired: () => undefined,
       onAuthCancelled: () => undefined,
+      onScreenShareRequested: () => undefined,
+      onScreenShareCancelled: () => undefined,
     },
     async () => {
       verification.asked++;

@@ -17,6 +17,8 @@ import type {
   PersistedBrowserState,
   PersistedTab,
   SavedThemeTemplate,
+  ScreenShareAnswer,
+  ScreenShareRequest,
   SuggestionItem,
   Tab,
   TabFolder,
@@ -39,10 +41,12 @@ import {
   resolveActiveSplitPair,
   type SplitPair,
 } from '../shared/splitView';
+import { describeMediaGrants } from '../shared/mediaGrants';
 import { isFiniteNumber } from './ipcSecurity';
 import { createId, MAX_BOOKMARKS, sanitizeSettings, StorageEngine } from './storage';
 import { SessionPolicy } from './sessionPolicy';
-import { ViewManager } from './viewManager';
+import { ScreenSharePrompt } from './screenShare';
+import { type PageRequest, ViewManager } from './viewManager';
 import { routeKeyboardInput } from './shortcutRouter';
 import { showTabContextMenuPopup, showWorkspaceContextMenuPopup } from './menuFactory';
 import {
@@ -70,7 +74,6 @@ import {
   shouldFetchRemoteSuggestions,
 } from './suggestions';
 import {
-  getMediaPermissionLabel,
   isTabEligibleForAutoSleep,
   shouldClearWorkspaceDataOnDelete,
 } from './tabPolicy';
@@ -104,6 +107,7 @@ export class BrowserController {
   private passwords: PasswordManager;
   private secretClipboard = new SecretClipboard();
   private verifyingUser = false;
+  private screenShare: ScreenSharePrompt;
   private sessionPolicy: SessionPolicy;
   private viewManager: ViewManager;
 
@@ -158,6 +162,8 @@ export class BrowserController {
       onFullscreenChanged: (fullscreen: boolean) => void;
       onAuthRequired: (req: AuthPromptRequest) => void;
       onAuthCancelled: (requestId: string) => void;
+      onScreenShareRequested: (req: ScreenShareRequest) => void;
+      onScreenShareCancelled: (requestId: string) => void;
     },
     private verifyUser: typeof verifyWindowsUser = verifyWindowsUser
   ) {
@@ -212,13 +218,20 @@ export class BrowserController {
       onToast: (msg) => this.onToast(msg),
     });
 
+    this.screenShare = new ScreenSharePrompt({
+      onRequest: hooks.onScreenShareRequested,
+      onCancelled: hooks.onScreenShareCancelled,
+    });
+
     this.sessionPolicy = new SessionPolicy(
       this.window,
       this.storage.dataDir,
       () => this.settings,
       (partition, host) => this.isAdblockPaused(partition, host),
       () => this.scheduleBroadcast(),
-      (webContentsId) => this.viewManager.syncMediaGrants(webContentsId)
+      (webContentsId) => this.viewManager.syncMediaGrants(webContentsId),
+      this.screenShare,
+      (webContentsId) => this.viewManager.isPageInView(webContentsId)
     );
 
     this.viewManager = new ViewManager(this.window, this.sessionPolicy, {
@@ -245,10 +258,14 @@ export class BrowserController {
           this.scheduleBroadcast();
         }
       },
-      onOpenPageUrlInTab: (sourceTabId, url, activate) => {
+      onOpenPageUrlInTab: (sourceTabId, url, activate, request) => {
         const src = this.tabs.find((t) => t.id === sourceTabId);
-        const wsId = src?.workspaceId || this.activeWorkspaceId;
-        this.createTabFromSafeUrl(wsId, url, activate);
+        const ws = src ? this.workspaceForNewTabFrom(src) : this.getActiveWorkspace();
+        const leavesWorkspace = Boolean(src?.essential) && ws.id !== this.activeWorkspaceId;
+        this.createTabFromSafeUrl(ws.id, url, activate, request);
+        if (leavesWorkspace) {
+          this.onToast(`Bağlantı "${ws.name}" alanında açıldı: Essentials sekmesinin oturumu orada.`);
+        }
       },
       onTabRuntimeChanged: (_tabId, persist) => {
         if (persist === 'normal') {
@@ -780,6 +797,7 @@ export class BrowserController {
   /** The shell renderer was (re)loaded, so any overlay or login prompt it was showing is gone. */
   handleShellReloaded(): void {
     this.viewManager.cancelAllPendingAuth();
+    this.screenShare.cancel();
     if (this.viewManager.isOverlayOpen()) this.setOverlayOpen(false);
   }
 
@@ -1255,7 +1273,23 @@ export class BrowserController {
     }
   }
 
-  private createTabFromSafeUrl(workspaceId: string, safeUrl: string, activate: boolean): Tab {
+  /**
+   * An Essential is used from every workspace, so what it opens stays in the active one. Only when that one has
+   * another session does the new tab go to the Essential's own workspace, or the site would be signed out.
+   */
+  private workspaceForNewTabFrom(tab: Tab): Workspace {
+    const active = this.getActiveWorkspace();
+    const owner = this.workspaces.find((w) => w.id === tab.workspaceId) ?? active;
+    if (!tab.essential) return owner;
+    return this.getWorkspacePartition(active) === this.getWorkspacePartition(owner) ? active : owner;
+  }
+
+  private createTabFromSafeUrl(
+    workspaceId: string,
+    safeUrl: string,
+    activate: boolean,
+    request?: PageRequest
+  ): Tab {
     const ws = this.workspaces.find((w) => w.id === workspaceId) || this.getActiveWorkspace();
     if (activate) {
       this.stampTabDeactivated(this.getActiveTab());
@@ -1267,7 +1301,7 @@ export class BrowserController {
     this.tabs.push(tab);
 
     // The tab keeps no credentials, so load the full address before anything loads `tab.url`
-    if (storedUrl !== safeUrl) this.viewManager.loadUrlInTab(tab, safeUrl);
+    if (request || storedUrl !== safeUrl) this.viewManager.loadUrlInTab(tab, safeUrl, request);
     if (activate) {
       this.activeWorkspaceId = ws.id;
       ws.activeTabId = tab.id;
@@ -1758,10 +1792,14 @@ export class BrowserController {
     this.viewManager.resolveAuthRequest(requestId, credentials);
   }
 
+  answerScreenShare(requestId: string, answer: ScreenShareAnswer | null): void {
+    this.screenShare.answer(requestId, answer);
+  }
+
   duplicateTab(tabId: string): Tab | null {
     const tab = this.tabs.find((t) => t.id === tabId);
     if (!tab) return null;
-    return this.createTabFromSafeUrl(tab.workspaceId, tab.url, true);
+    return this.createTabFromSafeUrl(this.workspaceForNewTabFrom(tab).id, tab.url, true);
   }
 
   moveTabToWorkspace(tabId: string, targetWorkspaceId: string): void {
@@ -1906,19 +1944,17 @@ export class BrowserController {
     this.broadcastImmediate();
   }
 
-  /** Forget the camera/microphone access of the open page and reload it, which also ends a capture. */
+  /** Forget the camera, microphone and screen access of the open page and reload it, which also ends a capture. */
   async confirmAndRevokeMediaAccess(tabId: string): Promise<boolean> {
     const tab = this.tabs.find((t) => t.id === tabId);
     const grants = tab?.mediaGrants;
     if (!tab || !grants?.length) return false;
     const partition = this.getTabPartition(tabId);
     const sites = Array.from(new Set(grants.map((g) => formatSiteForPrompt(g.origin)))).join(', ');
-    const label = getMediaPermissionLabel(
-      grants.map((g) => (g.kind === 'camera' ? 'media:video' : 'media:audio'))
-    );
+    const label = describeMediaGrants(grants);
     const res = await dialog.showMessageBox(this.window, {
       type: 'question',
-      title: 'Kamera / Mikrofon Erişimi',
+      title: grants.some((g) => g.kind === 'screen') ? 'Ekran Erişimi' : 'Kamera / Mikrofon Erişimi',
       message: `${label} erişimi kaldırılsın mı?`,
       detail: `Erişim verilen site: ${sites}\n\nİzin unutulur ve sekme yeniden yüklenir. Site bir sonraki kullanımda yeniden sorar.`,
       buttons: ['Kaldır ve Yenile', 'İptal'],

@@ -140,6 +140,8 @@ test('BrowserController.openExternalLaunchUrls: opens valid URLs in persistent w
       onFullscreenChanged: () => undefined,
       onAuthRequired: () => undefined,
       onAuthCancelled: () => undefined,
+      onScreenShareRequested: () => undefined,
+      onScreenShareCancelled: () => undefined,
     }
   );
   try {

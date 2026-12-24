@@ -10,6 +10,7 @@ import type { BrowserState, Tab } from '../../src/shared/types';
 const PAGES: Record<string, string> = {
   '/form': '<title>form</title><textarea id="t" name="message"></textarea><input id="s" name="q">',
   '/framed': '<title>framed</title><iframe src="/form" id="f"></iframe>',
+  '/opener': `<title>opener</title><form id="f" action="/echo" method="post" target="_blank"><input name="a" value="1"></form>`,
   '/plain': '<title>plain</title><p>Text without any CSS</p>',
 };
 
@@ -102,6 +103,48 @@ test('text typed into an iframe keeps the page awake', async () => {
   assert.equal(await survivesSleep(tab), true);
 });
 
+test('an empty window can be sent on by its opener, and a form can post to a new tab', async () => {
+  const { wc } = await open('/opener');
+  await wc.executeJavaScript('window.w = window.open("about:blank"); w.document.title = "x"; w.location = "/plain?popup"; 1', true);
+  const popup = await until('popup', () => page(origin + '/plain?popup'));
+  const win = BrowserWindow.fromWebContents(popup)!;
+  assert.notEqual(win.webContents, shell);
+  assert.match(win.getTitle(), /127\.0\.0\.1/);
+  win.close();
+
+  await wc.executeJavaScript('f.submit()', true);
+  const echo = await until('echo page', () => page(origin + '/echo'));
+  await until('echo loaded', () => !echo.isLoading());
+  assert.match(await echo.executeJavaScript('document.body.innerText'), /^POST a=1 http:\/\/127/);
+});
+
+test('sharing the screen shows the picker, and the choice reaches the page', async () => {
+  const { wc, tab } = await open('/plain?share');
+  const share = (then: string) =>
+    wc.executeJavaScript(`navigator.mediaDevices.getDisplayMedia({ video: true }).then(${then}, (e) => e.name)`, true);
+  const button = (label: string) =>
+    until(label, () =>
+      shell.executeJavaScript(`(() => {
+        const card = document.querySelector('[aria-label="Ekran Paylaşımı"]');
+        if (!card) return false;
+        card.querySelector('input[type=radio]')?.click();
+        const b = [...card.querySelectorAll('button')].find((x) => x.textContent.trim() === '${label}' && !x.disabled);
+        b?.click();
+        return Boolean(b);
+      })()`)
+    );
+
+  const refused = share('() => "shared"');
+  await button('İptal');
+  assert.notEqual(await refused, 'shared');
+
+  const accepted = share('(s) => s.getVideoTracks()[0].readyState');
+  await button('Paylaş');
+  assert.equal(await accepted, 'live');
+  assert.equal((await state()).tabs.find((t) => t.id === tab.id)?.mediaGrants?.[0].kind, 'screen');
+  await wc.executeJavaScript('location.reload()');
+});
+
 test('closing the window asks while a page holds typed text', async () => {
   const win = BrowserWindow.fromWebContents(shell)!;
   win.close();
@@ -112,7 +155,17 @@ test('closing the window asks while a page holds typed text', async () => {
 
 async function run(): Promise<number> {
   const server = http.createServer((req, res) => {
-    const body = PAGES[new URL(req.url ?? '/', 'http://x').pathname];
+    const { pathname } = new URL(req.url ?? '/', 'http://x');
+    if (pathname === '/echo') {
+      let sent = '';
+      req.on('data', (chunk) => (sent += chunk));
+      req.on('end', () => {
+        res.writeHead(200, { 'content-type': 'text/html' });
+        res.end(`<title>echo</title>${req.method} ${sent} ${req.headers.referer ?? ''}`);
+      });
+      return;
+    }
+    const body = PAGES[pathname];
     res.writeHead(body ? 200 : 404, { 'content-type': 'text/html; charset=utf-8' });
     res.end(body ?? '');
   });

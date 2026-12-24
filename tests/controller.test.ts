@@ -14,7 +14,7 @@ import { formatAuthPopupWindowTitle, isRunnableFile, SlidingWindowLimiter } from
 import { formatExternalUrlForPrompt, formatSiteForPrompt, isPrivateHost } from '../src/main/urlUtils';
 import { visibleAuthRequests } from '../src/renderer/components/AuthDialog';
 import { PAGE_IPC } from '../src/shared/ipc';
-import type { AuthPromptRequest, BookmarkItem, Tab } from '../src/shared/types';
+import type { AuthPromptRequest, BookmarkItem, ScreenShareRequest, Tab } from '../src/shared/types';
 
 const tick = () => new Promise((resolve) => setImmediate(resolve));
 
@@ -29,6 +29,8 @@ function setup() {
     bookmarks: [] as BookmarkItem[][],
     shellFocus: 0,
     auth: [] as AuthPromptRequest[],
+    shares: [] as ScreenShareRequest[],
+    cancelledShares: [] as string[],
   };
   const win = new BaseWindow();
   const c = new BrowserController(
@@ -45,6 +47,8 @@ function setup() {
       onFullscreenChanged: () => undefined,
       onAuthRequired: (req) => void log.auth.push(req),
       onAuthCancelled: () => undefined,
+      onScreenShareRequested: (req) => void log.shares.push(req),
+      onScreenShareCancelled: (id) => void log.cancelledShares.push(id),
     }
   );
   const open = (url: string, wsId?: string): { tab: Tab; wc: StubWebContents } => {
@@ -471,6 +475,134 @@ const isolated = (c: BrowserController) =>
     name: 'İzole', iconType: 'emoji', icon: '🔒', isolated: true,
     appearance: c.getState().workspaces[0].appearance,
   });
+
+test('a visible page may open an empty window to fill; a background page may not', () => {
+  const { open, cleanup } = setup();
+  try {
+    const { wc } = open('https://shop.example/');
+    const ask = () =>
+      wc.windowOpenHandler?.({ url: 'about:blank', disposition: 'foreground-tab' }) as {
+        action: string;
+        overrideBrowserWindowOptions?: { webPreferences?: Record<string, unknown> };
+      };
+    const answer = ask();
+    assert.equal(answer.action, 'allow');
+    assert.deepEqual(answer.overrideBrowserWindowOptions?.webPreferences, {
+      partition: stub.views[stub.views.length - 1].options?.webPreferences?.partition,
+      sandbox: true, contextIsolation: true, nodeIntegration: false,
+    });
+    open('https://other.example/');
+    assert.equal(ask().action, 'deny');
+  } finally {
+    cleanup();
+  }
+});
+
+test('a form posted to a new tab keeps its data and referrer; one with files is refused', () => {
+  const { c, open, log, cleanup } = setup();
+  try {
+    const { wc } = open('https://shop.example/');
+    const post = (data: unknown[]) =>
+      wc.windowOpenHandler?.({
+        url: 'https://pay.example/start', disposition: 'foreground-tab',
+        referrer: { url: 'https://shop.example/', policy: 'origin' },
+        postBody: { contentType: 'application/x-www-form-urlencoded', data },
+      });
+    const data = [{ type: 'rawData', bytes: Buffer.from('a=1') }];
+    post(data);
+    const paid = stub.views[stub.views.length - 1].webContents;
+    assert.deepEqual(paid.loadOptions, [{
+      httpReferrer: { url: 'https://shop.example/', policy: 'origin' },
+      postData: data, extraHeaders: 'content-type: application/x-www-form-urlencoded',
+    }]);
+
+    const before = c.getState().tabs.length;
+    open('https://shop.example/');
+    post([{ type: 'file', filePath: 'C:\\secret.txt' }]);
+    assert.equal(c.getState().tabs.length, before + 1);
+    assert.match(log.toasts.at(-1) ?? '', /Dosya gönderen form/);
+  } finally {
+    cleanup();
+  }
+});
+
+test('a link of an Essential opens in the active workspace unless that has another session', () => {
+  const { c, open, log, cleanup } = setup();
+  try {
+    const sharedWorkspace = () =>
+      c.createWorkspace({
+        name: 'Ortak', iconType: 'emoji', icon: '🌍', isolated: false,
+        appearance: c.getState().workspaces[0].appearance,
+      });
+    const home = sharedWorkspace();
+    const shared = sharedWorkspace();
+    const { tab, wc } = open('https://mail.example/', home.id);
+    c.toggleEssentialTab(tab.id);
+    const follow = () => wc.windowOpenHandler?.({ url: 'https://news.example/', disposition: 'foreground-tab' });
+    const newest = () => c.getState().tabs.at(-1)!;
+
+    c.switchWorkspace(shared.id);
+    c.activateTab(tab.id);
+    follow();
+    assert.equal(newest().workspaceId, shared.id);
+    assert.equal(c.getState().activeWorkspaceId, shared.id);
+    assert.equal(c.duplicateTab(tab.id)?.workspaceId, shared.id);
+    assert.equal(log.toasts.length, 0);
+
+    const other = isolated(c);
+    c.switchWorkspace(other.id);
+    c.activateTab(tab.id);
+    follow();
+    assert.equal(newest().workspaceId, home.id);
+    assert.match(log.toasts.at(-1) ?? '', /Essentials/);
+  } finally {
+    cleanup();
+  }
+});
+
+test('sharing the screen asks every time, accepts only an offered source and shows on the tab', async () => {
+  const { c, open, log, cleanup } = setup();
+  try {
+    const { tab, wc } = open('https://meet.example/');
+    const [handler] = stub.displayMediaHandlers.values();
+    const ask = (over: object = {}) =>
+      new Promise((resolve) =>
+        handler({
+          frame: { wc, parent: null }, securityOrigin: 'https://meet.example/',
+          videoRequested: true, audioRequested: true, userGesture: true, ...over,
+        }, resolve)
+      );
+    const sources = () => log.shares.at(-1)!;
+
+    let answer = ask();
+    await tick();
+    assert.equal(sources().host, 'meet.example');
+    assert.deepEqual(sources().sources.map((s) => s.kind), ['screen', 'window']);
+    assert.equal(await ask(), null); // one question at a time
+    c.answerScreenShare('wrong-id', { sourceId: 'screen:0:0', systemAudio: true });
+    c.answerScreenShare(sources().requestId, { sourceId: 'window:7:0', systemAudio: false });
+    assert.equal(((await answer) as { video: { id: string } }).video.id, 'window:7:0');
+    assert.deepEqual(liveTab(c, tab.id).mediaGrants, [{ kind: 'screen', origin: 'https://meet.example' }]);
+
+    answer = ask();
+    await tick();
+    c.answerScreenShare(sources().requestId, { sourceId: 'window:999:0', systemAudio: true });
+    assert.equal(await answer, null);
+
+    answer = ask();
+    await tick();
+    wc.commit('https://meet.example/left');
+    assert.equal(await answer, null);
+    assert.deepEqual(log.cancelledShares, [sources().requestId]);
+
+    assert.equal(await ask({ userGesture: false }), null);
+    c.setOverlayOpen(true);
+    assert.equal(await ask(), null);
+    assert.equal(log.shares.length, 3);
+  } finally {
+    cleanup();
+  }
+});
 
 test('sign-in popups count against the limit of pages a site may open', () => {
   const { open, log, cleanup } = setup();
@@ -1369,7 +1501,8 @@ test('an unusable permissions.json is set aside, never overwritten', (t) => {
     const settings = c.getState().settings;
     const start = () => {
       const policy = new SessionPolicy(
-        new BaseWindow() as never, dir, () => settings, () => false, () => undefined, () => undefined
+        new BaseWindow() as never, dir, () => settings, () => false, () => undefined, () => undefined,
+        undefined as never, () => false
       );
       policy.dispose(); // only its timer, which would keep the test process alive
       return policy;
@@ -1620,7 +1753,8 @@ test('remembered permissions keep their embedding site on disk, and older entrie
     );
     const settings = c.getState().settings;
     const policy = new SessionPolicy(
-      new BaseWindow() as never, dir, () => settings, () => false, () => undefined, () => undefined
+      new BaseWindow() as never, dir, () => settings, () => false, () => undefined, () => undefined,
+        undefined as never, () => false
     );
     policy.dispose();
     policy.ensurePartitionConfigured(partition);
