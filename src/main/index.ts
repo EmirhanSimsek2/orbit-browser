@@ -50,10 +50,13 @@ let storage: StorageEngine | null = null;
 let controller: BrowserController | null = null;
 let allowedRendererPath = '';
 let pendingLaunchUrls: string[] = [];
+let closeWithoutAsking = false;
 
 /** A shell that keeps crashing must not reload forever. */
 const MAX_SHELL_RELOADS = 3;
 const SHELL_RELOAD_WINDOW_MS = 60_000;
+/** After this time a Windows shutdown that did not happen was cancelled by the user or another app. */
+const CANCELLED_SHUTDOWN_MS = 60_000;
 
 const handleSecure = createHandleSecure(ipcMain, (event) =>
   isTrustedSender(
@@ -153,6 +156,7 @@ function createWindow(): void {
       'Orbit arayüzü çalışmıyor',
       'Arayüz art arda çöktü. Düzeniniz kaydedildi; Orbit kapatılacak, lütfen yeniden açın.'
     );
+    closeWithoutAsking = true;
     mainWindow.close();
   });
 
@@ -231,8 +235,18 @@ function createWindow(): void {
     }
   });
 
-  mainWindow.on('close', () => {
+  mainWindow.on('close', (event) => {
+    if (!closeWithoutAsking && controller && !controller.confirmQuit()) {
+      event.preventDefault();
+      return;
+    }
     controller?.flushAndSave();
+  });
+
+  // Windows is shutting down: a question would only hold it up, and nobody may be there to answer
+  mainWindow.on('query-session-end', () => {
+    closeWithoutAsking = true;
+    setTimeout(() => (closeWithoutAsking = false), CANCELLED_SHUTDOWN_MS).unref();
   });
 
   // Windows-specific OS shutdown / logoff persistence hook

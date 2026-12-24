@@ -305,6 +305,10 @@ export class SessionPolicy {
   }
 
   /** Clears what getDownloads() lists: another private workspace's downloads are not touched. */
+  countActiveDownloads(): number {
+    return Array.from(this.downloads.values()).filter((entry) => entry.state.state === 'progressing').length;
+  }
+
   clearFinishedDownloads(activePartition: string): void {
     for (const [id, entry] of this.downloads) {
       if (isPrivatePartition(entry.partition) && entry.partition !== activePartition) continue;

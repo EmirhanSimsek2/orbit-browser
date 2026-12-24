@@ -1,0 +1,152 @@
+/** `npm run test:smoke`: the built app in a real Electron, on a temporary profile and a local web server. */
+import { dialogAnswers, dialogs } from './setup';
+import '../../src/main/index';
+import assert from 'node:assert/strict';
+import http from 'node:http';
+import type { AddressInfo } from 'node:net';
+import { app, BrowserWindow, webContents, type WebContents } from 'electron';
+import type { BrowserState, Tab } from '../../src/shared/types';
+
+const PAGES: Record<string, string> = {
+  '/form': '<title>form</title><textarea id="t" name="message"></textarea><input id="s" name="q">',
+  '/framed': '<title>framed</title><iframe src="/form" id="f"></iframe>',
+  '/plain': '<title>plain</title><p>Text without any CSS</p>',
+};
+
+const wait = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
+
+async function until<T>(what: string, probe: () => T | Promise<T>, timeoutMs = 10_000): Promise<NonNullable<T>> {
+  const end = Date.now() + timeoutMs;
+  for (;;) {
+    const value = await probe();
+    if (value) return value as NonNullable<T>;
+    if (Date.now() > end) throw new Error(`Timed out: ${what}`);
+    await wait(50);
+  }
+}
+
+const tests: Array<[string, () => Promise<void>]> = [];
+const test = (name: string, run: () => Promise<void>) => void tests.push([name, run]);
+
+let shell: WebContents;
+let origin = '';
+
+/** Runs in the shell, so every call goes through the real preload and IPC checks. */
+const orbit = <T>(call: string): Promise<T> => shell.executeJavaScript(`window.orbit.${call}`, true) as Promise<T>;
+const state = () => orbit<BrowserState>('getState()');
+const page = (url: string) => webContents.getAllWebContents().find((wc) => wc !== shell && wc.getURL() === url);
+const tabOf = async (url: string): Promise<Tab | undefined> => (await state()).tabs.find((t) => t.url === url);
+
+async function open(path: string): Promise<{ wc: WebContents; tab: Tab; url: string }> {
+  const url = origin + path;
+  const ws = (await state()).activeWorkspaceId;
+  await orbit(`createTab(${JSON.stringify(ws)}, ${JSON.stringify(url)}, true)`);
+  const wc = await until(`page ${path}`, () => {
+    const found = page(url);
+    return found && !found.isLoading() ? found : undefined;
+  });
+  return { wc, tab: await until(`tab ${path}`, () => tabOf(url)), url };
+}
+
+test('a page without its own background is readable', async () => {
+  const { wc } = await open('/plain');
+  await wait(500);
+  const image = await wc.capturePage({ x: 200, y: 200, width: 4, height: 4 });
+  const [blue, green, red] = image.toBitmap();
+  assert.ok(Math.min(red, green, blue) > 240, `background is rgb(${red}, ${green}, ${blue})`);
+});
+
+/** Real key presses, so the page sees trusted events. */
+async function type(wc: WebContents, text: string): Promise<void> {
+  wc.focus();
+  for (const keyCode of text) {
+    wc.sendInputEvent({ type: 'keyDown', keyCode });
+    wc.sendInputEvent({ type: 'char', keyCode });
+    wc.sendInputEvent({ type: 'keyUp', keyCode });
+  }
+  await wait(200);
+}
+
+/** True while the tab still has its page after "put inactive tabs to sleep". */
+async function survivesSleep(tab: Tab): Promise<boolean> {
+  await open('/plain');
+  await orbit('sleepInactiveTabs()');
+  return !(await state()).tabs.find((t) => t.id === tab.id)?.sleeping;
+}
+
+test('typed text keeps a page awake, a search box does not', async () => {
+  const { wc, tab } = await open('/form');
+  await wc.executeJavaScript('s.focus()');
+  await type(wc, 'abc');
+  assert.equal(await wc.executeJavaScript('s.value'), 'abc');
+  assert.equal(await survivesSleep(tab), false);
+
+  await orbit(`wakeTab(${JSON.stringify(tab.id)})`);
+  const awake = await until('woken page', () => page(origin + '/form'));
+  await until('textarea', () => awake.executeJavaScript('Boolean(document.querySelector("#t"))'));
+  await awake.executeJavaScript('t.focus()');
+  await type(awake, 'abc');
+  assert.equal(await survivesSleep(tab), true);
+
+  await awake.executeJavaScript('t.value = ""');
+  await wait(3500);
+  assert.equal(await survivesSleep(tab), false);
+});
+
+test('text typed into an iframe keeps the page awake', async () => {
+  const { wc, tab } = await open('/framed');
+  const frame = await until('iframe', () => wc.mainFrame.frames[0]);
+  wc.focus();
+  await frame.executeJavaScript('window.focus(); t.focus()', true);
+  await type(wc, 'abc');
+  assert.equal(await survivesSleep(tab), true);
+});
+
+test('closing the window asks while a page holds typed text', async () => {
+  const win = BrowserWindow.fromWebContents(shell)!;
+  win.close();
+  await wait(300);
+  assert.equal(win.isDestroyed(), false);
+  assert.match(dialogs[0]?.title ?? '', /kapatılsın/);
+});
+
+async function run(): Promise<number> {
+  const server = http.createServer((req, res) => {
+    const body = PAGES[new URL(req.url ?? '/', 'http://x').pathname];
+    res.writeHead(body ? 200 : 404, { 'content-type': 'text/html; charset=utf-8' });
+    res.end(body ?? '');
+  });
+  await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
+  origin = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
+
+  const win = await until('main window', () => BrowserWindow.getAllWindows()[0]);
+  shell = win.webContents;
+  await until('shell UI', () => shell.executeJavaScript('Boolean(window.orbit && document.querySelector(".sidebar"))'));
+
+  let failed = 0;
+  for (const [name, body] of tests) {
+    dialogs.length = 0;
+    dialogAnswers.length = 0;
+    try {
+      await body();
+      console.log(`ok - ${name}`);
+    } catch (err) {
+      failed++;
+      console.log(`not ok - ${name}\n    ${err instanceof Error ? err.message : String(err)}`);
+    }
+  }
+  server.closeAllConnections();
+  server.close();
+  console.log(`# smoke: ${tests.length - failed} passed, ${failed} failed`);
+  return failed ? 1 : 0;
+}
+
+setTimeout(() => {
+  console.log('not ok - the smoke run took longer than two minutes');
+  app.exit(1);
+}, 120_000).unref();
+app
+  .whenReady()
+  .then(run)
+  .catch((err) => (console.log(`not ok - ${String(err)}`), 1))
+  .then((code) => app.exit(code));

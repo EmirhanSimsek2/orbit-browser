@@ -1,6 +1,7 @@
 /**
  * Preload of web pages (top frame only). It runs in the isolated world and exposes nothing to the page.
- * It tells main about login forms and submitted logins, and fills one when main says so.
+ * It tells main about login forms and submitted logins, and fills one when main says so. It also reports
+ * whether the page holds typed text, never the text itself.
  */
 import { ipcRenderer } from 'electron';
 import { PAGE_IPC } from '../shared/ipc';
@@ -17,6 +18,8 @@ type Root = Document | ShadowRoot | HTMLFormElement;
 
 /** Single-page apps draw their form late, so "no login form here" is said only after this wait. */
 const SETTLE_MS = 1000;
+/** How often a page with typed text is checked for whether that text is still there. */
+const EDIT_CHECK_MS = 3000;
 const SETTLE_FALLBACK_MS = 5000;
 const OUTCOME_POLL_MS = 500;
 const OUTCOME_MAX_POLLS = 40;
@@ -218,4 +221,52 @@ function start(): void {
   );
 }
 
+type TextField = HTMLInputElement | HTMLTextAreaElement | HTMLElement;
+
+const TEXT_INPUT_TYPES = new Set(['text', 'email', 'tel', 'url', 'number', 'password', 'date', 'datetime-local']);
+const SEARCH_NAME_RE = /^(q|query|search|search_?query|arama?)$/i;
+
+/** The text field the user is typing in, or null. A search box holds nothing worth keeping a tab awake for. */
+function editedField(target: EventTarget | undefined): TextField | null {
+  if (!(target instanceof HTMLElement)) return null;
+  if (target.closest('[role="search"], [role="searchbox"], [role="combobox"]')) return null;
+  if (target instanceof HTMLInputElement || target instanceof HTMLTextAreaElement) {
+    if (SEARCH_NAME_RE.test(target.name)) return null;
+    return target instanceof HTMLTextAreaElement || TEXT_INPUT_TYPES.has(target.type) ? target : null;
+  }
+  return target.isContentEditable ? target : null;
+}
+
+const holdsText = (field: TextField): boolean => {
+  const text =
+    field instanceof HTMLInputElement || field instanceof HTMLTextAreaElement ? field.value : field.textContent;
+  return field.isConnected && Boolean(text?.trim());
+};
+
+/** Main keeps a page awake while it holds text that the user typed and has not sent. */
+function trackEdits(): void {
+  const fields = new Set<TextField>();
+  let timer: ReturnType<typeof setInterval> | undefined;
+  const check = () => {
+    for (const field of fields) if (!holdsText(field)) fields.delete(field);
+    if (fields.size > 0) return;
+    clearInterval(timer);
+    timer = undefined;
+    ipcRenderer.send(PAGE_IPC.EDITED, false);
+  };
+  window.addEventListener(
+    'input',
+    (event) => {
+      const field = event.isTrusted ? editedField(targetOf(event)) : null;
+      if (!field) return;
+      fields.add(field);
+      if (timer !== undefined) return;
+      timer = setInterval(check, EDIT_CHECK_MS);
+      ipcRenderer.send(PAGE_IPC.EDITED, true);
+    },
+    true
+  );
+}
+
+trackEdits();
 if (location.protocol === 'https:' || location.protocol === 'http:') start();

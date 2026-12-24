@@ -524,35 +524,35 @@ test('Tab hibernation & OAuth popup policy: exempts Essentials and enforces stri
   assert.equal(
     isTabEligibleForAutoSleep(
       { id: 'tab-ess', url: 'https://mail.google.com', pinned: false, essential: true },
-      { protectedTabIds, hasLiveView: true, isMediaProtected: false }
+      { protectedTabIds, hasLiveView: true, isProtected: false }
     ),
     false
   );
   assert.equal(
     isTabEligibleForAutoSleep(
       { id: 'tab-pin', url: 'https://github.com', pinned: true, essential: false },
-      { protectedTabIds, hasLiveView: true, isMediaProtected: false }
+      { protectedTabIds, hasLiveView: true, isProtected: false }
     ),
     false
   );
   assert.equal(
     isTabEligibleForAutoSleep(
       { id: 'tab-split-right', url: 'https://docs.rs', pinned: false, essential: false },
-      { protectedTabIds, hasLiveView: true, isMediaProtected: false }
+      { protectedTabIds, hasLiveView: true, isProtected: false }
     ),
     false
   );
   assert.equal(
     isTabEligibleForAutoSleep(
       { id: 'tab-media', url: 'https://meet.google.com', pinned: false, essential: false },
-      { protectedTabIds, hasLiveView: true, isMediaProtected: true }
+      { protectedTabIds, hasLiveView: true, isProtected: true }
     ),
     false
   );
   assert.equal(
     isTabEligibleForAutoSleep(
       { id: 'tab-normal', url: 'https://example.com', pinned: false, essential: false },
-      { protectedTabIds, hasLiveView: true, isMediaProtected: false }
+      { protectedTabIds, hasLiveView: true, isProtected: false }
     ),
     true
   );

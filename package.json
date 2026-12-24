@@ -11,6 +11,7 @@
     "build": "npm run build:main && npm run build:preload && npm run build:renderer",
     "typecheck": "tsc --noEmit",
     "test": "esbuild tests/orbit.test.ts --bundle --platform=node --target=node20 --alias:electron=./tests/electronStub.ts --outfile=dist/tests/orbit.test.cjs && node --test dist/tests/orbit.test.cjs",
+    "test:smoke": "npm run build && esbuild tests/smoke/main.ts --bundle --platform=node --target=node20 --external:electron --outfile=dist/smoke/main.js && node scripts/smoke.js",
     "start": "npm run build && node scripts/launch.js"
   },
   "dependencies": {

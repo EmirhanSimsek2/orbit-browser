@@ -17,7 +17,8 @@ import type {
   ViewportBounds,
 } from '../shared/types';
 import { MAX_SPLIT_RATIO, MIN_SPLIT_RATIO } from '../shared/splitView';
-import { isFiniteNumber } from './ipcSecurity';
+import { PAGE_IPC } from '../shared/ipc';
+import { isFiniteNumber, isTopFrameOf } from './ipcSecurity';
 import { SessionPolicy } from './sessionPolicy';
 import { showWebPageContextMenu } from './menuFactory';
 import {
@@ -91,6 +92,10 @@ const CAPTURE_WAIT_MS = 250;
 const MAX_AUTH_REALM_LENGTH = 80;
 /** Stop a hostile page from flooding the shell with 401 subresource prompts. */
 const MAX_PENDING_AUTH_PER_TAB = 5;
+/** Matches the shell until the first page arrives, so that a new tab does not flash. */
+const EMPTY_VIEW_COLOR = '#0f0f0f';
+/** Shows through pages that set no background; they expect the white canvas every browser gives them. */
+const PAGE_BASE_COLOR = '#ffffff';
 const SAFE_INTERNAL_NAV_RE = /^(about:blank|chrome-error:)/i;
 const DANGEROUS_SUBFRAME_NAV_RE = /^(file|javascript|vbscript|view-source):/i;
 
@@ -102,6 +107,11 @@ function isWebBlobUrl(url: string): boolean {
   } catch {
     return false;
   }
+}
+
+/** AltGr characters (@, €, …) arrive with Ctrl and Alt set. */
+function isTypedCharacter(input: Input): boolean {
+  return input.type === 'keyDown' && input.key.length === 1 && !input.meta && input.control === input.alt;
 }
 
 /** `webContents` is undefined once a view's contents are destroyed (e.g. window.close()). */
@@ -119,6 +129,8 @@ export class ViewManager {
   /** Pages told to close whose unload handlers may still run, by partition. */
   private closingPages = new Map<string, Set<WebContents>>();
   private savedHistories = new Map<string, SavedTabHistory>();
+  /** Tabs whose open page holds text the user typed; going to sleep would lose it. */
+  private editedTabs = new Set<string>();
   private faviconCache = new FaviconCache();
   private attachedViewIds = new Set<string>();
   private viewportBounds: ViewportBounds = { x: 266, y: 32, width: 1000, height: 780 };
@@ -237,7 +249,11 @@ export class ViewManager {
     if (!isLive(view)) return false;
     if (view.webContents.isCurrentlyAudible()) return true;
     if (this.sessionPolicy.hasActiveMediaPermission(view.webContents.id)) return true;
-    return false;
+    return this.hasUnsavedInput(tabId);
+  }
+
+  hasUnsavedInput(tabId: string): boolean {
+    return this.editedTabs.has(tabId) && this.getView(tabId) !== undefined;
   }
 
   getView(tabId: string): WebContentsView | undefined {
@@ -528,6 +544,7 @@ export class ViewManager {
 
   destroyView(tabId: string, clearSavedHistory = true): void {
     this.cancelPendingClose(tabId);
+    this.editedTabs.delete(tabId);
     this.pageOpenLimiter.clear(tabId);
     this.cancelPendingAuthForTab(tabId);
     this.exitFullscreenIfNeeded(tabId);
@@ -659,7 +676,7 @@ export class ViewManager {
     });
 
     this.viewPartitions.set(view, partition);
-    view.setBackgroundColor('#0f0f0f');
+    view.setBackgroundColor(EMPTY_VIEW_COLOR);
     const wc = view.webContents;
     wc.setAudioMuted(tab.muted);
     this.callbacks.onPageCreated(tab.id, wc);
@@ -667,7 +684,17 @@ export class ViewManager {
     wc.on('before-input-event', (event, input) => {
       if (this.callbacks.onKeyboardInput(input)) {
         event.preventDefault();
+        return;
       }
+      // The page preload watches the top frame only; text typed into an iframe is noticed here
+      const frame = wc.focusedFrame;
+      if (isTypedCharacter(input) && frame && frame !== wc.mainFrame) this.editedTabs.add(tab.id);
+    });
+
+    wc.ipc.on(PAGE_IPC.EDITED, (event, edited: unknown) => {
+      if (!isTopFrameOf(event, wc)) return;
+      if (edited === true) this.editedTabs.add(tab.id);
+      else this.editedTabs.delete(tab.id);
     });
 
     // Clicking inside a Split View pane automatically focuses that tab in the browser chrome
@@ -887,6 +914,8 @@ export class ViewManager {
 
     wc.on('did-navigate', (_e, rawUrl) => {
       committedUrl = rawUrl;
+      this.editedTabs.delete(tab.id);
+      view.setBackgroundColor(PAGE_BASE_COLOR);
       const current = this.callbacks.getTab(tab.id);
       if (!current) return;
       const url = stripUrlCredentials(rawUrl);

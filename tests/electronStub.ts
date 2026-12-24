@@ -136,6 +136,8 @@ export class StubWebContents extends EventEmitter {
     return { url: this.url, origin: this.url ? new URL(this.url).origin : 'null' };
   }
 
+  focusedFrame: { url: string } | null = null;
+
   isDestroyed = () => this.destroyed;
   getURL = () => this.url;
   getTitle = () => this.title;

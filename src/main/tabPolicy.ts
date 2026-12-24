@@ -69,20 +69,21 @@ export function rewriteUserAgentHeader(
 /**
  * Determine whether a tab is eligible for automatic hibernation (workspace switch,
  * sleep-inactive-tabs, workspace context sleep, or inactivity timer).
- * Active, Split View, pinned, Essential, empty, sleeping, and media-protected tabs are exempt.
+ * Active, Split View, pinned, Essential, empty and sleeping tabs are exempt, and so are protected ones:
+ * those that play sound, use the camera or microphone, or hold text the user typed.
  */
 export function isTabEligibleForAutoSleep(
   tab: { id: string; url: string; pinned: boolean; essential?: boolean },
   opts: {
     protectedTabIds: Set<string>;
     hasLiveView: boolean;
-    isMediaProtected: boolean;
+    isProtected: boolean;
   }
 ): boolean {
   if (!tab.url) return false;
   if (tab.pinned || Boolean(tab.essential)) return false;
   if (opts.protectedTabIds.has(tab.id)) return false;
-  if (opts.isMediaProtected) return false;
+  if (opts.isProtected) return false;
   if (!opts.hasLiveView) return false;
   return true;
 }

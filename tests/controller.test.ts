@@ -13,6 +13,7 @@ import { createInitialState, StorageEngine } from '../src/main/storage';
 import { formatAuthPopupWindowTitle, isRunnableFile, SlidingWindowLimiter } from '../src/main/tabPolicy';
 import { formatExternalUrlForPrompt, formatSiteForPrompt, isPrivateHost } from '../src/main/urlUtils';
 import { visibleAuthRequests } from '../src/renderer/components/AuthDialog';
+import { PAGE_IPC } from '../src/shared/ipc';
 import type { AuthPromptRequest, BookmarkItem, Tab } from '../src/shared/types';
 
 const tick = () => new Promise((resolve) => setImmediate(resolve));
@@ -118,6 +119,75 @@ test('a page that closes itself removes its tab, and one without unsaved changes
     await tick();
     assert.equal(hasTab(b.tab.id), false);
     assert.equal(stub.dialogs.length, 0);
+  } finally {
+    cleanup();
+  }
+});
+
+test('a page with typed text is not put to sleep unasked, until the text is gone', async () => {
+  const { c, open, cleanup } = setup();
+  try {
+    const { tab, wc } = open('https://form.example/');
+    const live = () => c.getState().tabs.find((t) => t.id === tab.id)!;
+    const typed = (edited: boolean) =>
+      wc.ipc.emit(PAGE_IPC.EDITED, { sender: wc, senderFrame: { ...wc.mainFrame, parent: null } }, edited);
+    typed(true);
+    open('https://other.example/');
+
+    assert.equal(c.sleepInactiveTabs(), 0);
+    assert.equal(wc.destroyed, false);
+
+    c.sleepTab(tab.id); // the user is asked, and a dismissed question keeps the page
+    assert.equal(stub.dialogs.length, 1);
+    assert.equal(live().sleeping, false);
+
+    assert.equal(c.confirmQuit(), false);
+    assert.match(stub.dialogs[1].detail ?? '', /form\.example/);
+    stub.dialogAnswers = [0];
+    assert.equal(c.confirmQuit(), true);
+
+    typed(false); // sent or deleted
+    assert.equal(c.confirmQuit(), true);
+    assert.equal(stub.dialogs.length, 3);
+    assert.equal(c.sleepInactiveTabs(), 1);
+    assert.equal(live().sleeping, true);
+  } finally {
+    cleanup();
+  }
+});
+
+test('text typed into an iframe protects the page until it is left; shortcuts do not count', () => {
+  const { c, open, cleanup } = setup();
+  try {
+    const { wc } = open('https://form.example/');
+    const press = (input: Input) => wc.emit('before-input-event', { preventDefault: () => undefined }, input);
+    wc.focusedFrame = { url: 'https://editor.example/' };
+    open('https://other.example/');
+    press(key('c'));
+    press(key('Enter', { control: false }));
+    assert.equal(c.confirmQuit(), true);
+    press(key('a', { control: false }));
+    assert.equal(c.confirmQuit(), false);
+    wc.commit('https://form.example/sent');
+    assert.equal(c.confirmQuit(), true);
+  } finally {
+    cleanup();
+  }
+});
+
+test('running downloads are named before quitting', () => {
+  const { c, open, cleanup } = setup();
+  try {
+    open('https://files.example/');
+    const item = Object.assign(new EventEmitter(), {
+      getFilename: () => 'a.zip', getSavePath: () => '', getURL: () => 'https://files.example/a.zip',
+      getTotalBytes: () => 10, getReceivedBytes: () => 1, cancel: () => undefined,
+    });
+    [...stub.downloadListeners.values()][0]({}, item);
+    assert.equal(c.confirmQuit(), false);
+    assert.match(stub.dialogs[0].detail ?? '', /1 indirme/);
+    item.emit('done', {}, 'completed');
+    assert.equal(c.confirmQuit(), true);
   } finally {
     cleanup();
   }

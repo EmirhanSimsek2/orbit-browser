@@ -127,6 +127,7 @@ export const PAGE_IPC = {
   LOGIN_FORM: 'orbit-page:login-form',
   LOGIN_ATTEMPT: 'orbit-page:login-attempt',
   LOGIN_DONE: 'orbit-page:login-done',
+  EDITED: 'orbit-page:edited',
   // Main to page
   CHECK_FORM: 'orbit-page:check-form',
   FILL: 'orbit-page:fill',

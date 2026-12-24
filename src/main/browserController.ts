@@ -420,6 +420,49 @@ export class BrowserController {
     return choice === 0;
   }
 
+  private confirmSleepWithInput(tab: Tab): boolean {
+    const choice = dialog.showMessageBoxSync(this.window, {
+      type: 'question',
+      title: 'Sekme uyutulsun mu?',
+      message: `"${tab.title || 'Bu sayfa'}" sayfasına yazdıklarınız gönderilmemiş olabilir.`,
+      detail: 'Uyutulan sayfa yeniden yüklenir ve yazdıklarınız kaybolur.',
+      buttons: ['Uyut', 'Açık Bırak'],
+      defaultId: 1,
+      cancelId: 1,
+      noLink: true,
+    });
+    return choice === 0;
+  }
+
+  /** Asked when the user closes the window. True = quit; nothing is asked when nothing would be lost. */
+  confirmQuit(): boolean {
+    const edited = this.tabs.filter((t) => this.viewManager.hasUnsavedInput(t.id));
+    const downloads = this.sessionPolicy.countActiveDownloads();
+    if (edited.length === 0 && downloads === 0) return true;
+    const MAX_NAMES = 5;
+    const lines: string[] = [];
+    if (edited.length > 0) {
+      lines.push('Yazdıklarınız gönderilmemiş olabilir:');
+      for (const tab of edited.slice(0, MAX_NAMES)) lines.push(`• ${(tab.title || tab.url).slice(0, 80)}`);
+      if (edited.length > MAX_NAMES) lines.push(`• ve ${edited.length - MAX_NAMES} sekme daha`);
+    }
+    if (downloads > 0) {
+      if (lines.length > 0) lines.push('');
+      lines.push(`Süren ${downloads} indirme iptal edilir.`);
+    }
+    const choice = dialog.showMessageBoxSync(this.window, {
+      type: 'question',
+      title: 'Orbit kapatılsın mı?',
+      message: 'Orbit kapatılırsa bunlar kaybolur.',
+      detail: lines.join('\n'),
+      buttons: ['Kapat', 'İptal'],
+      defaultId: 1,
+      cancelId: 1,
+      noLink: true,
+    });
+    return choice === 0;
+  }
+
   toPersistedState(): PersistedBrowserState {
     const persistentWorkspaces = this.workspaces.filter((w) => !w.ephemeral);
     const persistentWsIds = new Set(persistentWorkspaces.map((w) => w.id));
@@ -1056,21 +1099,7 @@ export class BrowserController {
     this.activeWorkspaceId = target.id;
 
     if (this.settings.sleepOnWorkspaceSwitch) {
-      const protectedTabIds = this.getProtectedVisibleTabIds();
-      for (const tab of this.tabs) {
-        if (
-          tab.workspaceId === prevWsId &&
-          isTabEligibleForAutoSleep(tab, {
-            protectedTabIds,
-            hasLiveView: this.viewManager.hasView(tab.id),
-            isMediaProtected: this.viewManager.isTabProtectedFromSleep(tab.id),
-          })
-        ) {
-          this.viewManager.sleepView(tab.id);
-          tab.sleeping = true;
-          tab.loading = false;
-        }
-      }
+      this.sleepEligibleTabs((tab) => tab.workspaceId === prevWsId);
     }
 
     this.syncActiveView();
@@ -1802,6 +1831,7 @@ export class BrowserController {
   sleepTab(tabId: string): void {
     const tab = this.tabs.find((t) => t.id === tabId);
     if (!tab || !tab.url) return;
+    if (this.viewManager.hasUnsavedInput(tab.id) && !this.confirmSleepWithInput(tab)) return;
 
     this.viewManager.sleepView(tab.id);
     tab.sleeping = true;
@@ -1838,24 +1868,28 @@ export class BrowserController {
   }
 
   sleepInactiveTabs(): number {
+    const count = this.sleepEligibleTabs(() => true);
+    if (count > 0) this.broadcastImmediate();
+    return count;
+  }
+
+  /** The one place that puts tabs to sleep without asking. Returns how many went to sleep. */
+  private sleepEligibleTabs(matches: (tab: Tab) => boolean): number {
     const protectedTabIds = this.getProtectedVisibleTabIds();
     let count = 0;
     for (const tab of this.tabs) {
-      if (
+      const eligible =
+        matches(tab) &&
         isTabEligibleForAutoSleep(tab, {
           protectedTabIds,
           hasLiveView: this.viewManager.hasView(tab.id),
-          isMediaProtected: this.viewManager.isTabProtectedFromSleep(tab.id),
-        })
-      ) {
-        this.viewManager.sleepView(tab.id);
-        tab.sleeping = true;
-        tab.loading = false;
-        count++;
-      }
-    }
-    if (count > 0) {
-      this.broadcastImmediate();
+          isProtected: this.viewManager.isTabProtectedFromSleep(tab.id),
+        });
+      if (!eligible) continue;
+      this.viewManager.sleepView(tab.id);
+      tab.sleeping = true;
+      tab.loading = false;
+      count++;
     }
     return count;
   }
@@ -2398,23 +2432,7 @@ export class BrowserController {
     showWorkspaceContextMenuPopup(ws, canDelete, {
       edit: () => this.onShortcut(`edit-workspace:${ws.id}`),
       sleepWorkspaceTabs: () => {
-        const protectedTabIds = this.getProtectedVisibleTabIds();
-        let count = 0;
-        for (const t of this.tabs) {
-          if (
-            t.workspaceId === ws.id &&
-            isTabEligibleForAutoSleep(t, {
-              protectedTabIds,
-              hasLiveView: this.viewManager.hasView(t.id),
-              isMediaProtected: this.viewManager.isTabProtectedFromSleep(t.id),
-            })
-          ) {
-            this.viewManager.sleepView(t.id);
-            t.sleeping = true;
-            t.loading = false;
-            count++;
-          }
-        }
+        const count = this.sleepEligibleTabs((t) => t.workspaceId === ws.id);
         if (count > 0) {
           this.broadcastImmediate();
           this.onToast(`${count} sekme uyutuldu.`);
@@ -2498,28 +2516,7 @@ export class BrowserController {
       if (!mins || mins <= 0) return;
 
       const cutoff = Date.now() - mins * 60_000;
-      const protectedTabIds = this.getProtectedVisibleTabIds();
-      let changed = false;
-
-      for (const tab of this.tabs) {
-        if (
-          tab.lastActiveAt < cutoff &&
-          isTabEligibleForAutoSleep(tab, {
-            protectedTabIds,
-            hasLiveView: this.viewManager.hasView(tab.id),
-            isMediaProtected: this.viewManager.isTabProtectedFromSleep(tab.id),
-          })
-        ) {
-          this.viewManager.sleepView(tab.id);
-          tab.sleeping = true;
-          tab.loading = false;
-          changed = true;
-        }
-      }
-
-      if (changed) {
-        this.scheduleBroadcast();
-      }
+      if (this.sleepEligibleTabs((tab) => tab.lastActiveAt < cutoff) > 0) this.scheduleBroadcast();
     }, 30_000);
   }
 
