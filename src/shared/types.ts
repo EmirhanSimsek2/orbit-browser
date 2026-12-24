@@ -276,6 +276,12 @@ export interface MemoryStats {
   approxMemoryMB: number;
 }
 
+export interface DefaultBrowserStatus {
+  supported: boolean;
+  registered: boolean;
+  isDefault: boolean;
+}
+
 export interface ViewportBounds {
   x: number;
   y: number;
@@ -442,6 +448,12 @@ export interface OrbitAPI {
   updateSettings: (patch: Partial<BrowserSettings>) => Promise<BrowserSettings>;
   toggleAdblockSite: (hostname: string) => Promise<boolean>;
   getMemoryStats: () => Promise<MemoryStats>;
+  getDefaultBrowserStatus: () => Promise<DefaultBrowserStatus>;
+  openDefaultBrowserSettings: () => Promise<{
+    ok: boolean;
+    status: DefaultBrowserStatus;
+    error?: string;
+  }>;
 
   // Crash-proof Snapshots & Export/Import
   listSnapshots: () => Promise<SnapshotMeta[]>;

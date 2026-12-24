@@ -106,6 +106,8 @@ export const IPC = {
   UPDATE_SETTINGS: 'orbit:update-settings',
   TOGGLE_ADBLOCK_SITE: 'orbit:toggle-adblock-site',
   GET_MEMORY_STATS: 'orbit:get-memory-stats',
+  GET_DEFAULT_BROWSER_STATUS: 'orbit:get-default-browser-status',
+  OPEN_DEFAULT_BROWSER_SETTINGS: 'orbit:open-default-browser-settings',
 
   // Snapshots & Backup
   LIST_SNAPSHOTS: 'orbit:list-snapshots',

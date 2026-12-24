@@ -65,6 +65,7 @@ import './controller.test';
 import './theme.test';
 import './ipcSecurity.test';
 import './passwords.test';
+import './launchArgs.test';
 
 function makeTempDir(): string {
   return fs.mkdtempSync(path.join(os.tmpdir(), 'orbit-test-'));

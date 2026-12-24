@@ -13,7 +13,12 @@ import {
   Upload,
   X,
 } from 'lucide-react';
-import type { BrowserSettings, SearchEngineId, SnapshotMeta } from '../../shared/types';
+import type {
+  BrowserSettings,
+  DefaultBrowserStatus,
+  SearchEngineId,
+  SnapshotMeta,
+} from '../../shared/types';
 import { useActionRunner } from '../hooks';
 import { ipcErrorText } from '../ipcError';
 import { Dialog } from './Dialog';
@@ -53,6 +58,7 @@ export const BackupSettingsModal: React.FC<BackupSettingsModalProps> = ({
   const [detectedBrowsers, setDetectedBrowsers] = useState<
     Array<{ id: 'chrome' | 'edge' | 'brave'; label: string }>
   >([]);
+  const [defaultBrowser, setDefaultBrowser] = useState<DefaultBrowserStatus | null>(null);
 
   const { error, setError, run } = useActionRunner();
   const [busy, setBusy] = useState(false);
@@ -66,18 +72,38 @@ export const BackupSettingsModal: React.FC<BackupSettingsModalProps> = ({
   };
 
   const refreshSnapshots = async () => setSnapshots(await window.orbit.listSnapshots());
+  const refreshDefaultBrowser = () =>
+    window.orbit
+      .getDefaultBrowserStatus()
+      .then((status) => setDefaultBrowser(status))
+      .catch(() => undefined);
 
   useEffect(() => {
     void run('Yedek listesi okunamadı.', refreshSnapshots);
+    void refreshDefaultBrowser();
     // Only hides the per-browser import buttons; importing from a file still works
     window.orbit
       .getDetectedBookmarkSources()
       .then((list) => setDetectedBrowsers(list))
       .catch((err) => setError(ipcErrorText('Yüklü tarayıcılar algılanamadı.', err)));
+    const onFocus = () => void refreshDefaultBrowser();
+    window.addEventListener('focus', onFocus);
+    return () => window.removeEventListener('focus', onFocus);
   }, []);
 
   const updateSettings = (patch: Partial<BrowserSettings>) =>
     void run('Ayar kaydedilemedi.', () => window.orbit.updateSettings(patch));
+
+  const handleSetDefaultBrowser = () =>
+    runExclusive('Varsayılan tarayıcı ayarları açılamadı.', async () => {
+      const res = await window.orbit.openDefaultBrowserSettings();
+      setDefaultBrowser(res.status);
+      if (res.ok) {
+        onToast('Windows Varsayılan Uygulamalar penceresinden Orbit Browser’ı seçin.');
+      } else if (res.error) {
+        setError(`Varsayılan tarayıcı kaydı yapılamadı: ${res.error}`);
+      }
+    });
 
   const handleManualSnapshot = () =>
     runExclusive('Yedek oluşturulamadı.', async () => {
@@ -408,6 +434,27 @@ export const BackupSettingsModal: React.FC<BackupSettingsModalProps> = ({
                 <option value="perplexity">Perplexity</option>
               </select>
             </div>
+
+            {defaultBrowser?.supported && (
+              <div className="setting-row">
+                <div>
+                  <div className="setting-title">Varsayılan tarayıcı</div>
+                  <div className="setting-desc">
+                    {defaultBrowser.isDefault
+                      ? 'Orbit Browser şu anda Windows varsayılan tarayıcınız.'
+                      : 'Dış bağlantıları Orbit’te açmak için Windows Varsayılan Uygulamalar’dan Orbit Browser’ı seçin.'}
+                  </div>
+                </div>
+                <button
+                  type="button"
+                  className={defaultBrowser.isDefault ? 'btn' : 'btn primary'}
+                  disabled={busy}
+                  onClick={handleSetDefaultBrowser}
+                >
+                  {defaultBrowser.isDefault ? 'Varsayılan (Ayarları Aç)' : 'Varsayılan Tarayıcı Yap'}
+                </button>
+              </div>
+            )}
           </>
         )}
       </div>

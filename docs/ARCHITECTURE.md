@@ -44,6 +44,8 @@ State has **one owner**: the Electron main process. The React renderer is a pure
 - `faviconService.ts` — Favicon fetch, decode and validation (size limits, raster only), `FaviconCache`, persistent `FaviconStore`, `BookmarkHydrationCache`.
 - `tabPolicy.ts` — Pure policies: Chrome user agent, auto-sleep eligibility, trusted OAuth popups, workspace data clearing, runnable file types, media permission keys.
 - `menuFactory.ts` — Native Electron context menus (page editing + spellcheck suggestions + images/links, tab actions, workspace actions).
+- `launchArgs.ts` — Extracts and validates external launch URLs / browser-safe files from `process.argv` and `second-instance`.
+- `defaultBrowser.ts` — Windows `HKCU` Default Apps registration (`StartMenuInternet`, `RegisteredApplications`, `OrbitBrowserURL` / `OrbitBrowserHTML`) and status check.
 
 ### `src/preload/`
 - `index.ts` — Narrow `contextBridge.exposeInMainWorld('orbit', ...)` API. Never expose raw `ipcRenderer`.
@@ -66,9 +68,11 @@ State has **one owner**: the Electron main process. The React renderer is a pure
 - `tests/controller.test.ts` — `BrowserController` + `ViewManager` behaviour against `tests/electronStub.ts`, which `npm test` substitutes for `electron`.
 - `tests/passwords.test.ts` — Login field detection, the encrypted password file, save/fill questions and origin checks.
 - `tests/ipcSecurity.test.ts` — IPC sender check and argument guards.
+- `tests/launchArgs.test.ts` — CLI launch URL extraction, Windows default-browser registry entries, and `openExternalLaunchUrls`.
 - `scripts/launch.js` — Deletes inherited `ELECTRON_RUN_AS_NODE` before spawning Electron (required when launching from Electron-based IDEs).
 - `scripts/make-icon.js` — Generates `assets/orbit.ico` and `assets/orbit.png`.
 - `scripts/create-desktop-shortcut.ps1` — Creates/updates `Desktop\Orbit Browser.lnk` relative to the project folder.
+- `scripts/register-default-browser.ps1` — Registers Orbit Browser in `HKCU` for Windows Default Apps (with optional `-OpenSettings`).
 
 ## Non-Negotiable Invariants & Pitfalls
 

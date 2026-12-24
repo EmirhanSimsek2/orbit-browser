@@ -75,6 +75,7 @@ import {
   shouldClearWorkspaceDataOnDelete,
 } from './tabPolicy';
 import { mergeBookmarksWithLimit } from './bookmarksImport';
+import { isAllowedLaunchUrl } from './launchArgs';
 
 const ZOOM_STEPS = [0.5, 0.67, 0.75, 0.8, 0.9, 1.0, 1.1, 1.25, 1.5, 1.75, 2.0, 2.5, 3.0];
 
@@ -1206,6 +1207,23 @@ export class BrowserController {
     }
 
     return this.createTabFromSafeUrl(ws.id, safeUrl, activate);
+  }
+
+  /**
+   * Open validated http(s) or browser-safe file:// URLs passed by the OS (startup or second-instance).
+   * Keeps external links out of ephemeral private workspaces so they do not mix into private state.
+   */
+  openExternalLaunchUrls(urls: string[]): void {
+    if (this.shuttingDown || urls.length === 0) return;
+    const activeWs = this.getActiveWorkspace();
+    const targetWs = activeWs.ephemeral
+      ? this.workspaces.find((w) => !w.ephemeral) ?? activeWs
+      : activeWs;
+
+    for (const raw of urls) {
+      if (!isAllowedLaunchUrl(raw)) continue;
+      this.createTabFromSafeUrl(targetWs.id, raw, true);
+    }
   }
 
   private createTabFromSafeUrl(workspaceId: string, safeUrl: string, activate: boolean): Tab {

@@ -29,6 +29,11 @@ import {
   normalizeFilePathForCompare,
   requireString,
 } from './ipcSecurity';
+import { extractLaunchUrls } from './launchArgs';
+import {
+  getDefaultBrowserStatus,
+  registerAndOpenDefaultBrowserSettings,
+} from './defaultBrowser';
 
 // P0: Enforce single instance so two processes can NEVER corrupt state.json or Chromium profiles
 const gotLock = app.requestSingleInstanceLock();
@@ -44,6 +49,7 @@ let mainWindow: BrowserWindow | null = null;
 let storage: StorageEngine | null = null;
 let controller: BrowserController | null = null;
 let allowedRendererPath = '';
+let pendingLaunchUrls: string[] = [];
 
 /** A shell that keeps crashing must not reload forever. */
 const MAX_SHELL_RELOADS = 3;
@@ -241,6 +247,11 @@ function createWindow(): void {
   });
 
   void mainWindow.loadFile(rendererPath);
+
+  if (pendingLaunchUrls.length > 0) {
+    controller.openExternalLaunchUrls(pendingLaunchUrls);
+    pendingLaunchUrls = [];
+  }
 }
 
 const SAFETY_SNAPSHOT_ERROR =
@@ -562,6 +573,8 @@ function registerIpc(): void {
     controller?.toggleAdblockSite(requireString(hostname, 'hostname')) ?? false
   );
   handleSecure(IPC.GET_MEMORY_STATS, () => controller?.getMemoryStats());
+  handleSecure(IPC.GET_DEFAULT_BROWSER_STATUS, () => getDefaultBrowserStatus());
+  handleSecure(IPC.OPEN_DEFAULT_BROWSER_SETTINGS, () => registerAndOpenDefaultBrowserSettings());
 
   // Snapshots & Export/Import
   handleSecure(IPC.LIST_SNAPSHOTS, () => storage?.listSnapshots() ?? []);
@@ -662,9 +675,28 @@ function registerIpc(): void {
 }
 
 if (gotLock) {
-  app.on('second-instance', () => {
+  pendingLaunchUrls = extractLaunchUrls(process.argv, {
+    isPackaged: app.isPackaged,
+    appPath: app.getAppPath(),
+  });
+
+  app.on('second-instance', (_event, commandLine, workingDirectory) => {
+    const urls = extractLaunchUrls(commandLine, {
+      isPackaged: app.isPackaged,
+      appPath: app.getAppPath(),
+      cwd: workingDirectory,
+    });
+    if (controller) {
+      if (urls.length > 0) {
+        controller.openExternalLaunchUrls(urls);
+      }
+    } else if (urls.length > 0) {
+      pendingLaunchUrls.push(...urls);
+    }
+
     if (!mainWindow) return;
     if (mainWindow.isMinimized()) mainWindow.restore();
+    if (!mainWindow.isVisible()) mainWindow.show();
     mainWindow.focus();
   });
 

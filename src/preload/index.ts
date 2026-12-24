@@ -166,6 +166,8 @@ const api: OrbitAPI = {
   toggleAdblockSite: (hostname: string) =>
     ipcRenderer.invoke(IPC.TOGGLE_ADBLOCK_SITE, hostname),
   getMemoryStats: () => ipcRenderer.invoke(IPC.GET_MEMORY_STATS),
+  getDefaultBrowserStatus: () => ipcRenderer.invoke(IPC.GET_DEFAULT_BROWSER_STATUS),
+  openDefaultBrowserSettings: () => ipcRenderer.invoke(IPC.OPEN_DEFAULT_BROWSER_SETTINGS),
 
   listSnapshots: () => ipcRenderer.invoke(IPC.LIST_SNAPSHOTS),
   createSnapshot: (reason) => ipcRenderer.invoke(IPC.CREATE_SNAPSHOT, reason),
