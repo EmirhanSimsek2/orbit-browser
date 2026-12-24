@@ -1,4 +1,4 @@
-import { app, BaseWindow, clipboard, dialog, net, session, type Input } from 'electron';
+import { app, BaseWindow, dialog, net, session, type Input } from 'electron';
 import fs from 'node:fs';
 import path from 'node:path';
 import type {
@@ -12,6 +12,7 @@ import type {
   HistoryItem,
   MemoryStats,
   PasswordAnswer,
+  PasswordCopyResult,
   PasswordSummary,
   PersistedBrowserState,
   PersistedTab,
@@ -56,6 +57,8 @@ import {
 import { HistoryStore } from './historyStore';
 import { PasswordManager } from './passwordManager';
 import { PasswordStore } from './passwordStore';
+import { SecretClipboard } from './secretClipboard';
+import { verifyWindowsUser } from './userVerification';
 import {
   BookmarkHydrationCache,
   FaviconStore,
@@ -73,8 +76,6 @@ import {
 } from './tabPolicy';
 import { mergeBookmarksWithLimit } from './bookmarksImport';
 
-/** A copied password leaves the clipboard after this time. */
-const CLIPBOARD_PASSWORD_MS = 60_000;
 const ZOOM_STEPS = [0.5, 0.67, 0.75, 0.8, 0.9, 1.0, 1.1, 1.25, 1.5, 1.75, 2.0, 2.5, 3.0];
 
 function hydrateRuntimeTab(t: PersistedTab, wake: boolean, settings: BrowserSettings): Tab {
@@ -100,6 +101,8 @@ export class BrowserController {
   private faviconStore: FaviconStore;
   private passwordStore: PasswordStore;
   private passwords: PasswordManager;
+  private secretClipboard = new SecretClipboard();
+  private verifyingUser = false;
   private sessionPolicy: SessionPolicy;
   private viewManager: ViewManager;
 
@@ -154,7 +157,8 @@ export class BrowserController {
       onFullscreenChanged: (fullscreen: boolean) => void;
       onAuthRequired: (req: AuthPromptRequest) => void;
       onAuthCancelled: (requestId: string) => void;
-    }
+    },
+    private verifyUser: typeof verifyWindowsUser = verifyWindowsUser
   ) {
     this.window = window;
     this.storage = storage;
@@ -2162,17 +2166,23 @@ export class BrowserController {
     return true;
   }
 
-  /** The password goes straight to the clipboard, so the shell never sees it. */
-  async copyPassword(id: string): Promise<boolean> {
-    const password = await this.passwordStore.reveal(id);
-    if (password === null) return false;
-    await clipboard.writeText(password);
-    setTimeout(() => {
-      void (async () => {
-        if ((await clipboard.readText()) === password) await clipboard.clear();
-      })().catch(() => {});
-    }, CLIPBOARD_PASSWORD_MS).unref();
-    return true;
+  /**
+   * Asks for the Windows PIN or fingerprint first, so that someone at an unlocked PC cannot collect the
+   * passwords. The password goes straight to the clipboard; the shell never sees it.
+   */
+  async copyPassword(id: string): Promise<PasswordCopyResult> {
+    if (this.verifyingUser) return 'cancelled';
+    this.verifyingUser = true;
+    try {
+      const verification = await this.verifyUser(this.window);
+      if (verification !== 'verified') return verification;
+      const password = await this.passwordStore.reveal(id);
+      if (password === null) return 'undecryptable';
+      await this.secretClipboard.copy(password);
+      return 'copied';
+    } finally {
+      this.verifyingUser = false;
+    }
   }
 
   allowPasswordSite(origin: string): boolean {
@@ -2512,6 +2522,7 @@ export class BrowserController {
     this.history.dispose();
     this.faviconStore.dispose();
     this.passwordStore.dispose();
+    void this.secretClipboard.clear(); // best effort: the app may be gone before it finishes
     this.sessionPolicy.dispose();
     this.viewManager.destroyAll();
     this.ephemeralZoomFactors.clear();

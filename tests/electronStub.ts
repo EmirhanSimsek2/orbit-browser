@@ -307,9 +307,18 @@ export const net = {
     new StubClientRequest(options),
 };
 export const shell = { openExternal: async () => undefined, openPath: async (p: string) => (stub.openedPaths.push(p), '') };
+export class ClipboardItem {
+  constructor(public items: Record<string, string>) {}
+}
 export const clipboard = {
   text: '',
   writeText: (text: string) => void (clipboard.text = text),
+  /** Formats of the last write(). */
+  types: [] as string[],
+  write: async ([item]: ClipboardItem[]) => {
+    clipboard.text = item.items['text/plain'] ?? '';
+    clipboard.types = Object.keys(item.items);
+  },
   readText: async () => clipboard.text,
   clear: () => void (clipboard.text = ''),
 };

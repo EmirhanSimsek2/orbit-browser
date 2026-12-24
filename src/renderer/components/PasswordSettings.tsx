@@ -1,7 +1,14 @@
 import React, { useEffect, useState } from 'react';
 import { Copy, Trash2, X } from 'lucide-react';
-import type { PasswordSummary } from '../../shared/types';
+import type { PasswordCopyResult, PasswordSummary } from '../../shared/types';
 import { Switch } from './Switch';
+
+const COPY_ERRORS: Partial<Record<PasswordCopyResult, string>> = {
+  unavailable:
+    'Windows Hello kurulu değil. Windows Ayarları > Hesaplar > Oturum açma seçenekleri bölümünden bir PIN ekleyin.',
+  failed: 'Windows doğrulaması yapılamadı.',
+  undecryptable: 'Windows bu şifreyi çözemedi. Silip yeniden kaydedin.',
+};
 
 interface PasswordSettingsProps {
   savePasswords: boolean;
@@ -19,19 +26,22 @@ export const PasswordSettings: React.FC<PasswordSettingsProps> = ({
   onToast,
 }) => {
   const [data, setData] = useState<{ entries: PasswordSummary[]; neverOrigins: string[] } | null>(null);
+  const [copying, setCopying] = useState(false);
   const refresh = async () => setData(await window.orbit.getPasswords());
 
   useEffect(() => {
     void run('Kayıtlı şifreler okunamadı.', refresh);
   }, []);
 
-  const copy = (entry: PasswordSummary) =>
-    run('Şifre kopyalanamadı.', async () => {
-      if (!(await window.orbit.copyPassword(entry.id))) {
-        throw new Error('Windows bu şifreyi çözemedi. Silip yeniden kaydedin.');
-      }
-      onToast('Şifre kopyalandı; 1 dakika sonra panodan silinir.');
+  const copy = async (entry: PasswordSummary) => {
+    setCopying(true);
+    await run('Şifre kopyalanamadı.', async () => {
+      const result = await window.orbit.copyPassword(entry.id);
+      if (COPY_ERRORS[result]) throw new Error(COPY_ERRORS[result]);
+      if (result === 'copied') onToast('Şifre kopyalandı; 1 dakika sonra panodan silinir.');
     });
+    setCopying(false);
+  };
 
   const remove = (entry: PasswordSummary) =>
     run('Şifre silinemedi.', async () => {
@@ -74,6 +84,8 @@ export const PasswordSettings: React.FC<PasswordSettingsProps> = ({
               <button
                 type="button"
                 className="btn sm"
+                disabled={copying}
+                title="Windows PIN'i veya parmak izi ister"
                 aria-label={`${entry.origin} şifresini kopyala`}
                 onClick={() => void copy(entry)}
               >

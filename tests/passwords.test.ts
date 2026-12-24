@@ -7,6 +7,12 @@ import type { BaseWindow as ElectronWindow } from 'electron';
 import { BaseWindow, clipboard, stub, type StubWebContents } from './electronStub';
 import { BrowserController } from '../src/main/browserController';
 import { PasswordStore, toLoginOrigin } from '../src/main/passwordStore';
+import { NO_HISTORY_FORMAT, SecretClipboard } from '../src/main/secretClipboard';
+import {
+  buildVerificationScript,
+  parseVerificationOutput,
+  type VerificationResult,
+} from '../src/main/userVerification';
 import { createInitialState, sanitizeSettings, StorageEngine } from '../src/main/storage';
 import { PAGE_IPC } from '../src/shared/ipc';
 import { type FieldInfo, findFillTargets, readLogin, readUsernameStep } from '../src/shared/loginForm';
@@ -24,6 +30,7 @@ function setup() {
   const { dir, cleanup: removeDir } = tempDir();
   stub.userData = dir;
   const toasts: string[] = [];
+  const verification = { result: 'verified' as VerificationResult, asked: 0 };
   const c = new BrowserController(
     new BaseWindow() as unknown as ElectronWindow,
     new StorageEngine(dir),
@@ -38,6 +45,10 @@ function setup() {
       onFullscreenChanged: () => undefined,
       onAuthRequired: () => undefined,
       onAuthCancelled: () => undefined,
+    },
+    async () => {
+      verification.asked++;
+      return verification.result;
     }
   );
   const open = (url: string, wsId?: string) => {
@@ -57,7 +68,7 @@ function setup() {
     c.dispose();
     removeDir();
   };
-  return { c, dir, toasts, open, offers, logIn, cleanup };
+  return { c, dir, toasts, verification, open, offers, logIn, cleanup };
 }
 
 /** A message of the page's preload. */
@@ -318,14 +329,27 @@ test('offers belong to the tab on screen', async () => {
   }
 });
 
-test('deleting a password asks first, and copying puts it on the clipboard', async () => {
-  const { c, open, offers, logIn, cleanup } = setup();
+test('deleting a password asks first, and copying needs the user to be verified', async () => {
+  const { c, verification, open, offers, logIn, cleanup } = setup();
   try {
     await logIn(open('https://site.example/login').wc, 'ali', SECRET);
     await c.answerPasswordOffer(offers()[0].id, 'save');
     const { id } = c.getPasswords().entries[0];
-    assert.equal(await c.copyPassword(id), true);
+    clipboard.clear();
+    for (const result of ['cancelled', 'unavailable', 'failed'] as const) {
+      verification.result = result;
+      assert.equal(await c.copyPassword(id), result);
+      assert.equal(clipboard.text, '');
+    }
+    verification.result = 'verified';
+    assert.equal(await c.copyPassword(id), 'copied');
     assert.equal(clipboard.text, SECRET);
+    assert.equal(verification.asked, 4);
+
+    // A second click while Windows is asking must not open a second prompt
+    const both = await Promise.all([c.copyPassword(id), c.copyPassword(id)]);
+    assert.deepEqual(both, ['copied', 'cancelled']);
+    assert.equal(verification.asked, 5);
 
     stub.dialogAnswers = [1]; // İptal
     assert.equal(await c.confirmAndDeletePassword(id), false);
@@ -342,4 +366,33 @@ test('deleting a password asks first, and copying puts it on the clipboard', asy
 test('the save-passwords setting is on by default and survives sanitizing', () => {
   assert.equal(sanitizeSettings({}).savePasswords, true);
   assert.equal(sanitizeSettings({ savePasswords: false }).savePasswords, false);
+});
+
+test('only a clear "Verified" from Windows counts as verified', () => {
+  const parse = (result: string) => parseVerificationOutput(`orbit-verification:${result}\r\n`);
+  assert.equal(parse('Verified'), 'verified');
+  assert.equal(parse('Canceled'), 'cancelled');
+  assert.equal(parse('RetriesExhausted'), 'cancelled');
+  assert.equal(parse('NotConfiguredForUser'), 'unavailable');
+  assert.equal(parse('DeviceBusy'), 'failed');
+  for (const output of ['', 'Verified', 'x orbit-verification:Verified', 'orbit-verification:Verified!']) {
+    assert.equal(parseVerificationOutput(output), 'failed', output);
+  }
+  assert.match(buildVerificationScript(4242n), /::Request\(\$factory, 4242, /);
+});
+
+test('a copied password stays out of the clipboard history and is cleared, a later copy is not', async (t) => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const secret = new SecretClipboard();
+  await secret.copy(SECRET);
+  assert.deepEqual(clipboard.types, ['text/plain', NO_HISTORY_FORMAT]);
+  t.mock.timers.tick(60_000);
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.equal(clipboard.text, '');
+
+  await secret.copy(SECRET);
+  clipboard.writeText('başka bir şey');
+  await secret.clear();
+  assert.equal(clipboard.text, 'başka bir şey');
+  clipboard.clear();
 });

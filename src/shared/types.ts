@@ -225,6 +225,9 @@ export interface PasswordOffer {
 
 export type PasswordAnswer = 'save' | 'later' | 'never';
 
+/** `unavailable`: Windows Hello is not set up, so the user cannot be verified. */
+export type PasswordCopyResult = 'copied' | 'cancelled' | 'unavailable' | 'failed' | 'undecryptable';
+
 export interface PersistedBrowserState {
   version: 2;
   updatedAt: number;
@@ -402,7 +405,8 @@ export interface OrbitAPI {
   getPasswords: () => Promise<{ entries: PasswordSummary[]; neverOrigins: string[] }>;
   /** Asks first; resolves true only when the password was deleted. */
   deletePassword: (id: string) => Promise<boolean>;
-  copyPassword: (id: string) => Promise<boolean>;
+  /** Asks for the Windows PIN or fingerprint first. */
+  copyPassword: (id: string) => Promise<PasswordCopyResult>;
   /** Takes a site off the "never save" list. */
   allowPasswordSite: (origin: string) => Promise<boolean>;
   answerPasswordOffer: (offerId: string, answer: PasswordAnswer) => Promise<void>;

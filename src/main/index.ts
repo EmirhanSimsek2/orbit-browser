@@ -485,7 +485,7 @@ function registerIpc(): void {
   // Saved passwords
   handleSecure(IPC.GET_PASSWORDS, () => controller?.getPasswords() ?? { entries: [], neverOrigins: [] });
   handleSecure(IPC.DELETE_PASSWORD, (id: string) => controller?.confirmAndDeletePassword(id) ?? false);
-  handleSecure(IPC.COPY_PASSWORD, (id: string) => controller?.copyPassword(id) ?? false);
+  handleSecure(IPC.COPY_PASSWORD, (id: string) => controller?.copyPassword(id) ?? 'failed');
   handleSecure(IPC.ALLOW_PASSWORD_SITE, (origin: string) => controller?.allowPasswordSite(origin) ?? false);
   handleSecure(IPC.ANSWER_PASSWORD_OFFER, (offerId: string, answer: PasswordAnswer) =>
     controller?.answerPasswordOffer(offerId, answer)

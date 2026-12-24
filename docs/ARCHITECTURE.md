@@ -36,6 +36,8 @@ State has **one owner**: the Electron main process. The React renderer is a pure
 - `historyStore.ts` — Workspace-container-scoped `history.json` with frecency ranking.
 - `passwordStore.ts` — `passwords.json`: saved logins, each password encrypted with `safeStorage` (DPAPI).
 - `passwordManager.ts` — Follows the logins of every page, builds the save/fill questions (`BrowserState.passwordOffers`) and fills a login on request.
+- `userVerification.ts` — Windows Hello prompt (PIN, fingerprint) through a constant Windows PowerShell script, because Electron has no API for it.
+- `secretClipboard.ts` — Puts a password on the clipboard for 60 s, marked so that Windows keeps it out of the clipboard history.
 - `suggestions.ts` — Main-process `net.fetch` live search suggestions (Google/DuckDuckGo/Bing) merged with open tabs, workspace shortcuts, and history.
 - `adblockEngine.ts` — `AdblockEngine` on `@ghostery/adblocker` filter lists, with a built-in fallback domain list.
 - `bookmarksImport.ts` — Parses Chromium JSON and Netscape HTML bookmarks, detects the bookmark files of every profile of installed browsers, merges with a limit.
@@ -88,6 +90,7 @@ State has **one owner**: the Electron main process. The React renderer is a pure
 - An HTTP password prompt names the page and the server, and is shown only while its tab is visible (`visibleAuthRequests`). Always answer by `requestId`. `realm` is server-chosen text: keep it short and labelled.
 - **Saved passwords:** the page preload is the one sender outside `handleSecure`. Listen to it only on that page's own `webContents.ipc`, check `isTopFrameOf`, and take the origin from `senderFrame.origin`, never from the message. It only reports; it cannot ask for a password.
 - A password is filled only after a click in Orbit's own UI and only into the exact origin it was saved for; main checks the origin before and after decrypting, the preload once more. It never goes to the shell renderer (offers and lists hold usernames only; copying happens in main).
+- Copying a saved password always asks `verifyWindowsUser` first and fails closed: only `verified` copies, also when Windows Hello is not set up. Nothing but the window handle may be put into its script.
 - Passwords are kept for `https:` and, on this computer or the local network, `http:` (`toLoginOrigin`). Known limits: login forms in iframes and in OAuth popup windows are neither saved nor filled. DPAPI does not protect against other programs of the same Windows user.
 - Opening a downloaded file that Windows can run (`isRunnableFile`) always asks first, with "İptal" as the default.
 - Camera/microphone grants are recorded per page (`Tab.mediaGrants`). Electron does not report live capture, so the UI says "erişim verildi", never "kullanılıyor".
