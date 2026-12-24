@@ -6,6 +6,12 @@ Ritim tasarım dilinden ilham alan, **Workspace başına izole konteyner oturumu
 
 > **Erken sürüm (v0.1.0):** Kişisel bir projedir. Bağımsız bir güvenlik denetiminden geçmedi, kurulum paketi ve otomatik güncellemesi yok. Önemli hesapların ve şifrelerin için kullanmadan önce [SECURITY.md](SECURITY.md) dosyasını oku.
 
+![Orbit ana ekranı: kenar çubuğunda workspace, klasör ve sekmeler, sağda açık sayfa](docs/images/main.png)
+
+| Bölünmüş görünüm | Komut paleti | Tema Stüdyosu |
+| :---: | :---: | :---: |
+| ![İki sayfa yan yana](docs/images/split-view.png) | ![Komut paleti](docs/images/command-palette.png) | ![Workspace tema ayarları](docs/images/theme-studio.png) |
+
 ## Özellikler
 
 - **İzole Workspace Container'ları & Site İzinleri:** Her workspace kendi Electron oturumunda (`persist:ws-<id>`) çalışabilir; kamera, mikrofon, konum ve bildirim izinleri varsayılan reddedilir ve site/workspace bazlı onaylanır.
