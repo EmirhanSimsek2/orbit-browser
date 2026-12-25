@@ -23,6 +23,8 @@ process owns all state; the renderer is a pure view over IPC. Module map and ful
 - Tests: `npm test` (bundles `tests/orbit.test.ts`, which imports the other test files, into `dist/tests/`, then
   runs `node --test`).
   One test, after `npm test` has bundled it: `node --test --test-name-pattern="<name>" dist/tests/orbit.test.cjs`
+- Smoke test: `npm run test:smoke` (builds, then runs the real app on a temporary profile, never the user's). Run it after changes to
+  views, preloads, popups, dialogs or the sidebar.
 - Build: `npm run build` (main, preload, renderer → `dist/`)
 - Run the app: `npm start` (builds, then opens Electron on the user's **real** profile; only when the user asks)
 - Desktop shortcut (only when asked): `powershell -ExecutionPolicy Bypass -File .\scripts\create-desktop-shortcut.ps1`
@@ -47,7 +49,7 @@ process owns all state; the renderer is a pure view over IPC. Module map and ful
 - **Launching:** only through `scripts/launch.js`, which clears `ELECTRON_RUN_AS_NODE`.
 - **UI:** all user-facing text is Turkish; shortcuts must work on Turkish Q; matte surfaces stay the default; `src/shared/`
   has no DOM access. Do **not** add a Workspace Quick Note / sticky-note widget (the user declined it).
-- **Large files**, read in ranges: `src/renderer/styles.css`, `src/main/browserController.ts`, `tests/orbit.test.ts`,
+- **Large files**, read in ranges: `src/renderer/styles.css`, `src/main/browserController.ts`, `tests/core.test.ts`,
   `src/renderer/App.tsx`, `src/renderer/components/{Sidebar,WorkspaceModal}.tsx`, `src/main/storage.ts`.
 
 ## Status

@@ -22,15 +22,21 @@ State has **one owner**: the Electron main process. The React renderer is a pure
 - `themeModel.ts` — Pure Ritim palette metadata, 40 Lucide icon definitions, 40 emojis, icon color swatches, Theme Studio presets, sanitization, and WCAG AA contrast math.
 - `urlKey.ts` — `bookmarkUrlKey`, the identity of a bookmark URL for both processes.
 - `loginForm.ts` — Which inputs of a page are its username and password (pure, no DOM).
+- `mediaGrants.ts` — Turkish text for the devices a page was given.
+- `text.ts` — `trimIcon`, cuts a workspace icon without splitting an emoji.
 - `splitView.ts` — `resolveActiveSplitPair` and the split ratio limits for both processes.
 
 ### `src/main/`
 - `index.ts` — App bootstrap, `requestSingleInstanceLock()`, clean Chrome `userAgentFallback`, locked `mainWindow`, `Menu.setApplicationMenu(null)`, Windows `session-end` / `before-quit` flush, and IPC registration through `handleSecure`.
+- `relaunch.ts` — Must stay the first import of `index.ts`: starts a real Electron when the app was started with `ELECTRON_RUN_AS_NODE`.
+- `errorLog.ts` — `ErrorLog`, a size-limited `logs/orbit.log` in the profile. Web addresses are removed from every line.
+- `fileUtils.ts` — Atomic writes, reads that wait for locks, `quarantineCorruptFile`, path comparison.
 - `ipcSecurity.ts` — `createHandleSecure`, the sender check (`isTrustedSender`, `isAllowedRendererUrl`) and IPC argument guards.
 - `browserController.ts` — Central orchestrator separating persisted state from ephemeral UI state, batching state broadcasts (~16 ms), managing workspaces, tabs, essentials, folders, split view, history, and hibernation.
 - `viewManager.ts` — Manages `WebContentsView` instances (never use deprecated `BrowserView` or `<webview>`), dual-pane Split View bounds, focus tracking, hibernation navigation history save/restore, HTML5/OS fullscreen lifecycle (`fullscreenTabId`), load error / crash states, and `captureTabPage()` JPEG snapshots for modal/Omnibar backdrops.
 - `storage.ts` — Atomic `fsync` + rename persistence with Windows `EPERM`/`EBUSY` retries, `350ms` debounce + `2000ms` `maxWait`, corrupt-file quarantine (`state.json.corrupt-<ts>`) without clobbering `.bak`, hourly snapshots when dirty, separate tiered retention quotas (critical `before-*`, `manual`, recent hourly, daily), and strict `sanitizeState`.
 - `sessionPolicy.ts` — Deny-by-default web permissions persisted to `permissions.json` per workspace, strict `ALLOWED_EXTERNAL_SCHEMES` allowlist for `openExternal` (always prompts with target URL, never remembered), Chromium URL-filtered adblocker with per-site allowlist, and `will-download` tracking.
+- `screenShare.ts` — Asks which screen or window a page may capture (`getDisplayMedia`), every time.
 - `shortcutRouter.ts` — Keyboard shortcut routing with `isAutoRepeat` guard, Turkish Q layout support, and web-editor safety.
 - `urlUtils.ts` — URL normalization (Turkish IDN, `host:port`, query strings, `mailto:`/`tel:`) and strict separation between user-typed URLs vs. page-originated URLs (`http:`/`https:` only).
 - `historyStore.ts` — Workspace-container-scoped `history.json` with frecency ranking.
@@ -57,15 +63,21 @@ State has **one owner**: the Electron main process. The React renderer is a pure
 - `useSuggestions.ts` — Suggestion hook: local results first, then remote, with a request sequence guard.
 - `stateSharing.ts` — Reuses unchanged objects between broadcasts so `React.memo` works.
 - `hooks.ts` — Shared hooks, including `useActionRunner` (error text of failed dialog actions).
+- `tabListKeys.ts` — Arrow keys, Home and End in every `role="tablist"`; a list has one Tab stop.
+- `labels.ts` — Host names and other texts that several components show.
 - `shortcutInput.ts` — Checks the address of a new shortcut card.
 - `styles.css` — Ritim 7-palette light/dark tokens, glass/studio rules, type scale, reduced-motion overrides.
-- `components/` — `Sidebar.tsx`, `CommandOmnibar.tsx`, `NewTabPage.tsx`, `WorkspaceModal.tsx`, `BackupSettingsModal.tsx`, `WorkspaceIcon.tsx`, `TabRow.tsx`, `TopNotices.tsx` (save errors, `PasswordNotice.tsx`), `PasswordSettings.tsx`, `ErrorBoundary.tsx`, and `Dialog.tsx`, the shared modal shell (focus trap, Escape): every new overlay must use it.
+- `components/` — `Sidebar.tsx`, `SidebarDrawers.tsx` (downloads, history, bookmarks), `FolderRow.tsx`, `ScreenShareDialog.tsx`, `CommandOmnibar.tsx`, `NewTabPage.tsx`, `WorkspaceModal.tsx`, `BackupSettingsModal.tsx`, `WorkspaceIcon.tsx`, `TabRow.tsx`, `TopNotices.tsx` (save errors, `PasswordNotice.tsx`), `PasswordSettings.tsx`, `ErrorBoundary.tsx`, and `Dialog.tsx`, the shared modal shell (focus trap, Escape): every new overlay must use it.
 
 ### `tests/` & `scripts/`
-- `tests/orbit.test.ts` — Test entry (`npm test` bundles this file, so it must import the others). Unit tests for URL security, storage recovery/quotas, sanitization, shortcuts, theme contrast math, history isolation, and suggestions.
+- `tests/orbit.test.ts` — Test entry (`npm test` bundles this file, so it must import the others).
+- `tests/smoke/` — `npm run test:smoke`: the built app in a real Electron on a temporary profile. `setup.ts` refuses any other profile and answers native dialogs. Use it for what the stub cannot show: rendering, trusted input, frames, popups.
+- `tests/core.test.ts` — Unit tests for URL security, storage recovery/quotas, sanitization, shortcuts, theme contrast math, history isolation, and suggestions.
 - `tests/dataLayer.test.ts` — Storage failure paths, URL privacy, Turkish search folding, bookmark parsing.
 - `tests/theme.test.ts` — WCAG contrast of the `styles.css` tokens in all 7 palettes (light and dark) and Theme Studio surfaces.
 - `tests/controller.test.ts` — `BrowserController` + `ViewManager` behaviour against `tests/electronStub.ts`, which `npm test` substitutes for `electron`.
+- `tests/controllerSetup.ts` — `setup()`: a controller on the stub and a temporary profile.
+- `tests/edgeCases.test.ts` — Small rules of menus, shortcuts, downloads, filter lists, imports and broken files.
 - `tests/passwords.test.ts` — Login field detection, the encrypted password file, save/fill questions and origin checks.
 - `tests/ipcSecurity.test.ts` — IPC sender check and argument guards.
 - `tests/launchArgs.test.ts` — CLI launch URL extraction, Windows default-browser registry entries, and `openExternalLaunchUrls`.
@@ -79,7 +91,7 @@ State has **one owner**: the Electron main process. The React renderer is a pure
 ### 1. Electron Security
 - Keep `contextIsolation: true`, `sandbox: true`, `nodeIntegration: false` on both `mainWindow` and every `WebContentsView`.
 - Keep `mainWindow` locked: block `will-navigate` away from `index.html`, deny `setWindowOpenHandler`, block external `dragover`/`drop` in the renderer, keep the strict CSP in `index.html`, and register every IPC handler through `handleSecure` (normalized case-insensitive `fileURLToPath` check on Windows).
-- An IPC call is trusted only from the top frame of the shell window; a missing `senderFrame` is refused. Argument types are the renderer's promise only: guard free text with `requireString` and numbers for native bounds with `isFiniteNumber`.
+- An IPC call is trusted only from the top frame of the shell window; a missing `senderFrame` is refused. Argument types are the renderer's promise only: register handlers that take one id with `handleById`, guard free text with `requireString` and numbers for native bounds with `isFiniteNumber`.
 - Page-originated links (`setWindowOpenHandler`, context menu) must **only** allow `http:` / `https:`. Never let web pages load `file://` or `javascript:`. Same-tab navigations and redirects (`attachNavigationGuards`) also allow `blob:` made by an http(s) page: sites open PDFs and start exports that way.
 - Pages get a clean Chrome User-Agent, except `accounts.google.com` / `accounts.youtube.com`, whose requests carry Electron's own one (`rewriteUserAgentHeader`): Google rejects sign-in from a browser that claims to be Chrome.
 - Permissions are **deny by default**. `openExternal` must use the `ALLOWED_EXTERNAL_SCHEMES` allowlist, always prompt with the exact target URL (`formatExternalUrlForPrompt` says how much of a very long one is hidden), and **never** be remembered.
@@ -87,7 +99,9 @@ State has **one owner**: the Electron main process. The React renderer is a pure
 - Windows cuts long names in native dialogs and titles at their end, where the real domain is. Show a page-controlled host or origin there only through `formatSiteForPrompt`.
 - The default session runs only the shell and refuses every permission check and request.
 - Page icons are fetched by main, so a page on a public host must not name one on a private host (`isPrivateHost`), redirects included. Use `createFaviconFetcher` (`net.request`), never `session.fetch`; cookies go only to the page's own origin. Known limit: a public DNS name that resolves to a private IP is not detected.
-- Filter lists are requested only while the ad blocker is on (`updateAdblockLists`).
+- An `about:blank` popup is allowed only from a visible page, counts toward the same limit, keeps the navigation guards, and its title names the site that opened it. Form posts and the referrer go along to a new tab (`PageRequest`); a form with files is refused with a message.
+- Screen sharing is asked for every time through Orbit's own picker, only for the page in view, and is never remembered.
+- Filter lists are requested and read from disk only while the ad blocker is on (`updateAdblockLists`); a failed download is repeated after 1, 5, 15 and then every 60 minutes.
 - `did-navigate-in-page` and similar events fire for **iframes** too: check `isMainFrame` before using their URL. The OAuth popup title must only show the committed main-frame URL.
 - Pages may open a limited number of tabs and sign-in popups in a short time (`SlidingWindowLimiter`), and only an attached (visible) page may bring its new tab to the front.
 - `user:pass@` in an address is used for that one load only. Everything that is kept or shown (`tab.url`, `tab.error.url`, history, closed tabs) goes through `stripUrlCredentials`; load the full address with `loadUrlInTab(tab, url)`. Saved bookmarks keep theirs.
@@ -109,6 +123,9 @@ State has **one owner**: the Electron main process. The React renderer is a pure
 - Clearing cookies never clears history. Clearing history always asks first and names every workspace it affects.
 - Clear a web session only through `clearSessionData()`: it puts the session's pages to sleep, waits until they are gone (unload handlers can still write), blocks new loads, then clears storage, cache and HTTP logins. Say "temizlendi" only when it resolves true, and call `syncActiveView()` afterwards.
 - When the user clears history or purges a workspace, `.bak` must get the new content as well: `persist(true, true)` (`backupSyncPending` retries a failed write). Ordinary saves keep the previous state in `.bak`.
+- When a broken password or history file is moved aside, the user is told once (`notice` → `startupNotice`).
+- Deleting one history entry also writes both files at once (`deleteEntry`).
+- The error log must never hold page addresses or titles: log through `console.error`, which `ErrorLog` cleans.
 - An unusable `permissions.json` or `history.json` is moved aside (`asidePath`) before anything is saved in its place.
 - `passwords.json` never enters snapshots or exports. Its `.bak` always gets the same content, so a deleted password is gone from both. While the file is locked nothing is written, and an entry that cannot be decrypted is kept.
 - Snapshots are deleted one by one, after a native confirm, and only by a name that matches `SNAPSHOT_NAME_RE`.
@@ -117,23 +134,26 @@ State has **one owner**: the Electron main process. The React renderer is a pure
 ### 3. `WebContentsView` & Windows Quirks
 - Native `WebContentsView` surfaces always render **above** HTML. Any overlay (modals, floating `CommandOmnibar`) must call `setOverlayOpen(true)` (detaching views while showing a `captureActivePage()` JPEG backdrop in `.viewport-frame`). Persistent UI such as toasts, Find-in-Page, Downloads, and History drawers must live inside the sidebar or top strip—never over the viewport.
 - `setOverlayOpen(true)` ends page fullscreen, then detaches the views. The renderer sends it right after `captureActivePage()`: shortcuts are locked at once, and main keeps the page attached until the screenshot is done (at most 250 ms).
+- A link that opens a new tab from an Essential goes to the active workspace when both use the same session, else to the Essential's own workspace with a toast: the login must stay with the page.
 - Split View pairs only tabs of the active workspace and Essentials. Whenever a tab leaves a pair (close, move, sleep), use `leaveSplit`, so its partner takes over.
 - Keyboard focus is owned by main: it moves to the shell when an overlay or find opens and back to the page when it closes. Tab shortcuts are ignored while an overlay is open.
 - Close tabs through `closeTab()`: it lets the page run `beforeunload` first and finishes in `onPageClosed`. Electron blocks such navigations silently unless `will-prevent-unload` is handled.
 - A destroyed view has `webContents === undefined`; check views with `isLive()`.
 - Bookmarks are not part of `BrowserState`. They have their own channel (`GET_BOOKMARKS` / `BOOKMARKS_CHANGED`) and are sent only when they change.
-- Launching Electron from an IDE shell inherits `ELECTRON_RUN_AS_NODE=1`, which makes `electron.exe` act as plain Node and exit immediately. Always launch via `scripts/launch.js` (`npm start`).
+- Launching Electron from an IDE shell inherits `ELECTRON_RUN_AS_NODE=1`, which makes `electron.exe` act as plain Node and exit immediately. Always launch via `scripts/launch.js` (`npm start`); `relaunch.ts` covers links opened by Windows. Registry commands need `--` before `"%1"`, so an address cannot become a switch.
 - For the first 4 s of HTML5 fullscreen the page starts 36 px lower and the shell names the site in that strip (`FULLSCREEN_HINT_HEIGHT` = `.fullscreen-hint` height). Never use an overlay for this: `setOverlayOpen` ends fullscreen.
 - When moving or closing tabs during HTML5 fullscreen, always clear `fullscreenTabId`, exit OS fullscreen, and exit DOM fullscreen so fullscreen never gets stuck.
 
 ### 4. Hibernation
 - Always stamp `lastActiveAt` when a tab is **deactivated** as well as activated.
 - Exempt active, Split View, pinned, Essential, audible, and active camera/mic tabs from automatic hibernation.
+- A page with text typed into it (`hasUnsavedInput`, reported by the page preload, iframes included) is never put to sleep on its own; sleeping it by hand or quitting asks first. Search boxes do not count. Choose tabs to sleep only through `sleepEligibleTabs`.
 - Navigating a sleeping tab to a **new** URL clears its saved navigation history; **reloading** or waking a sleeping tab restores its saved navigation history.
 
 ### 5. Keyboard Shortcuts (Turkish Q Layout)
 - On Turkish Q keyboards, `\` requires `AltGr` (`Ctrl+Alt`) and `=`/`+` requires `Shift`. Always keep `Alt+S` and `Ctrl+Shift+B` working for sidebar toggle, ignore `AltGr` (`Ctrl+Alt`) combos, and support Shift-tolerant + Numpad zoom keys.
 - The physical key `Equal` types `-` on Turkish Q, so decide by `input.key` first and use `input.code` only for Numpad keys. Test shortcuts with real `key` + `code` pairs.
+- `Ctrl+K` can be left to pages (`leaveCtrlKToPages`), so `Ctrl+Shift+P` must always open the palette.
 - Never intercept web editor shortcuts like `Ctrl+B` or `Ctrl+1..9` while a webpage has focus; guard destructive shortcuts with `isAutoRepeat`.
 
 ### 6. Design & Scope Boundaries
