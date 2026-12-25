@@ -1,0 +1,8 @@
+{
+  "ask": [
+    "Bash(git push *)",
+    "PowerShell(git push *)",
+    "Bash(npm ci*)",
+    "PowerShell(npm ci*)"
+  ]
+}
