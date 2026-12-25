@@ -56,6 +56,7 @@ export const stub = {
   downloadListeners: new Map<string, (event: unknown, item: unknown) => void>(),
   displayMediaHandlers: new Map<string, DisplayMediaHandler>(),
   openedPaths: [] as string[],
+  startedDownloads: [] as string[],
   clearedAuthCaches: [] as string[],
   /** Makes clearing a session's cache fail. */
   failClearCache: false,
@@ -85,6 +86,7 @@ export const stub = {
     this.downloadListeners.clear();
     this.displayMediaHandlers.clear();
     this.openedPaths = [];
+    this.startedDownloads = [];
     this.clearedAuthCaches = [];
     this.failClearCache = false;
     this.failEncryption = false;
@@ -247,6 +249,7 @@ export const session = {
           onBeforeSendHeaders: (_filter: unknown, listener: BeforeSendHeadersListener) =>
             void stub.beforeSendHeaders.set(partition, listener),
         },
+        downloadURL: (url: string) => void stub.startedDownloads.push(url),
         clearStorageData: async () => {
           stub.clearedPartitions.push(partition);
           stub.timeline.push(`cleared ${partition}`);

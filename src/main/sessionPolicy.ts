@@ -29,6 +29,7 @@ import {
   formatExternalUrlForPrompt,
   formatSiteForPrompt,
   isAllowedExternalScheme,
+  sanitizePageUrl,
 } from './urlUtils';
 
 export { buildChromeUserAgent };
@@ -74,6 +75,8 @@ const PERMISSION_DISMISS_COOLDOWN_MS = 60_000;
 /** How often to look for new filter lists; the engine downloads them only when they are 7 days old. */
 const ADBLOCK_CHECK_INTERVAL_MS = 6 * 60 * 60 * 1000;
 
+const ADBLOCK_RETRY_DELAYS_MS = [60_000, 5 * 60_000, 15 * 60_000, 60 * 60_000];
+
 const isPrivatePartition = (partition: string): boolean => !partition.startsWith('persist:');
 
 export class SessionPolicy {
@@ -101,6 +104,9 @@ export class SessionPolicy {
   private permissionDismissedUntil = new Map<string, number>();
   private adblockEngine: AdblockEngine;
   private adblockTimer: NodeJS.Timeout;
+  private adblockRetryTimer: NodeJS.Timeout | null = null;
+  private failedAdblockUpdates = 0;
+  private disposed = false;
 
   constructor(
     window: BaseWindow,
@@ -126,13 +132,26 @@ export class SessionPolicy {
   }
 
   dispose(): void {
+    this.disposed = true;
     clearInterval(this.adblockTimer);
+    if (this.adblockRetryTimer) clearTimeout(this.adblockRetryTimer);
   }
 
   /** Download newer filter lists if they are due. Nothing is requested while the blocker is off. */
   updateAdblockLists(): void {
     if (!this.getSettings().adBlockerEnabled) return;
-    void this.adblockEngine.ensureUpToDate((url) => net.fetch(url));
+    if (this.adblockRetryTimer) clearTimeout(this.adblockRetryTimer);
+    this.adblockRetryTimer = null;
+    void this.adblockEngine.ensureUpToDate((url) => net.fetch(url)).then((upToDate) => {
+      if (upToDate !== false || this.disposed) {
+        this.failedAdblockUpdates = 0;
+        return;
+      }
+      // Typically the first start without a connection: do not leave the user on the short list for hours
+      const delay = ADBLOCK_RETRY_DELAYS_MS[Math.min(this.failedAdblockUpdates++, ADBLOCK_RETRY_DELAYS_MS.length - 1)];
+      this.adblockRetryTimer = setTimeout(() => this.updateAdblockLists(), delay);
+      this.adblockRetryTimer.unref();
+    });
   }
 
   private loadPermissions(): void {
@@ -272,12 +291,15 @@ export class SessionPolicy {
       .slice(0, 30);
   }
 
-  async openDownload(downloadId: string): Promise<void> {
+  /** False when Windows could not open the file. */
+  async openDownload(downloadId: string): Promise<boolean> {
     const download = this.downloads.get(downloadId)?.state;
-    if (!download?.savePath || download.state !== 'completed') return;
+    if (!download?.savePath || download.state !== 'completed') return false;
     // The saved name decides what Windows runs, not the name the site suggested
-    if (isRunnableFile(download.savePath) && !(await this.confirmRunDownload(download))) return;
-    void shell.openPath(download.savePath);
+    if (isRunnableFile(download.savePath) && !(await this.confirmRunDownload(download))) return true;
+    const error = await shell.openPath(download.savePath);
+    if (error) console.error('[SessionPolicy] Could not open a download:', error);
+    return !error;
   }
 
   private async confirmRunDownload(download: DownloadItemState): Promise<boolean> {
@@ -303,7 +325,7 @@ export class SessionPolicy {
 
   cancelDownload(downloadId: string): void {
     const entry = this.downloads.get(downloadId);
-    if (entry?.item && entry.state.state === 'progressing') {
+    if (entry?.item) {
       try {
         entry.item.cancel();
       } catch {
@@ -313,6 +335,27 @@ export class SessionPolicy {
   }
 
   /** Clears what getDownloads() lists: another private workspace's downloads are not touched. */
+  /** False when neither continuing nor starting again is possible. */
+  retryDownload(downloadId: string): boolean {
+    const entry = this.downloads.get(downloadId);
+    if (!entry || entry.state.state !== 'interrupted' || this.closedPartitions.has(entry.partition)) return false;
+    if (entry.item?.canResume()) {
+      entry.item.resume();
+      return true;
+    }
+    const url = sanitizePageUrl(entry.state.url);
+    if (!url) return false; // e.g. blob: files exist only in the page that made them
+    this.downloads.delete(downloadId);
+    try {
+      entry.item?.cancel();
+    } catch {
+      // already gone
+    }
+    session.fromPartition(entry.partition).downloadURL(url);
+    this.onDownloadsChanged();
+    return true;
+  }
+
   countActiveDownloads(): number {
     return Array.from(this.downloads.values()).filter((entry) => entry.state.state === 'progressing').length;
   }

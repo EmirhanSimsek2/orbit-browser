@@ -59,7 +59,7 @@ Architecture and rules: [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md)
 | `Ctrl+W` | Close the active tab |
 | `Ctrl+Shift+T` | Reopen the last closed tab |
 | `Ctrl+L` | Floating omnibar (address, history, live suggestions) |
-| `Ctrl+K` | Command palette (or type `>` in the omnibar) |
+| `Ctrl+K` or `Ctrl+Shift+P` | Command palette (or type `>` in the omnibar) |
 | `Ctrl+F` | Find in page |
 | `Alt+S` or `Ctrl+Shift+B` | Collapse or expand the sidebar |
 | `Alt+1`..`Alt+9` | Switch workspace (`Ctrl+1`..`Ctrl+9` when the browser UI has focus) |

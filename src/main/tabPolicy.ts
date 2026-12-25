@@ -227,7 +227,10 @@ export class SlidingWindowLimiter {
 const RUNNABLE_EXTENSIONS = new Set([
   'exe', 'msi', 'msix', 'appx', 'bat', 'cmd', 'com', 'scr', 'pif', 'cpl',
   'ps1', 'vbs', 'vbe', 'js', 'jse', 'wsf', 'wsh', 'hta', 'lnk', 'url', 'reg', 'jar',
-  'msc', 'chm', 'scf', 'application', 'appref-ms', 'msp',
+  'msc', 'chm', 'scf', 'application', 'appref-ms', 'msp', 'mst',
+  'msixbundle', 'appxbundle', 'appinstaller', 'ps1xml', 'psm1', 'psd1', 'ps2', 'sct', 'wsc', 'ws', 'py', 'pyw',
+  'xll', 'settingcontent-ms', 'library-ms', 'search-ms', 'searchconnector-ms', 'website', 'diagcab', 'inf',
+  'rdp', 'gadget', 'theme', 'themepack', 'deskthemepack', 'xbap', 'job', 'msu', 'cab',
   'iso', 'img', 'vhd', 'vhdx',
 ]);
 

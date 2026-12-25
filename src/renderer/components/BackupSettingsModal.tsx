@@ -405,6 +405,20 @@ export const BackupSettingsModal: React.FC<BackupSettingsModalProps> = ({
 
             <div className="setting-row">
               <div>
+                <div className="setting-title">Ctrl+K'yi web sayfalarına bırak</div>
+                <div className="setting-desc">
+                  Google Docs, Gmail ve Notion bu kısayolu bağlantı eklemek için kullanır. Komut Paleti Ctrl+Shift+P ile her zaman açılır.
+                </div>
+              </div>
+              <Switch
+                checked={settings.leaveCtrlKToPages}
+                label="Ctrl+K'yi web sayfalarına bırak"
+                onChange={(leaveCtrlKToPages) => updateSettings({ leaveCtrlKToPages })}
+              />
+            </div>
+
+            <div className="setting-row">
+              <div>
                 <div className="setting-title">Canlı arama önerileri</div>
                 <div className="setting-desc">
                   Adres çubuğu ve Yeni Sekmede yazarken seçili arama motorundan anlık öneriler getirir (URL'ler gönderilmez).

@@ -59,6 +59,8 @@ export class PasswordStore {
   /** False while the file is locked: nothing may be written then, or the saved logins would be lost. */
   private loaded = false;
   private backupStale = false;
+  /** For the user: why saved logins are missing or came from the backup. */
+  notice: string | null = null;
 
   constructor(dataDir: string) {
     this.filePath = path.join(dataDir, 'passwords.json');
@@ -68,11 +70,13 @@ export class PasswordStore {
 
   private load(retryDelaysMs?: readonly number[]): boolean {
     if (this.loaded) return true;
+    let corrupt = false;
     for (const target of [this.filePath, this.backupPath]) {
       const file = readFileWithRetrySync(target, retryDelaysMs);
       if (file.status === 'missing') continue;
       if (file.status === 'unreadable') {
         console.error(`[PasswordStore] Could not read ${target}:`, file.error);
+        this.notice = 'Kayıtlı şifreler dosyası şu anda açılamıyor; şifreleriniz silinmedi, dosya açılınca geri gelir.';
         return false;
       }
       const parsed = parsePasswordFile(file.raw);
@@ -80,6 +84,7 @@ export class PasswordStore {
         this.data = parsed;
         break;
       }
+      corrupt = true;
       try {
         fs.renameSync(target, asidePath(target, 'corrupt'));
       } catch (err) {
@@ -88,6 +93,11 @@ export class PasswordStore {
       }
     }
     this.loaded = true;
+    this.notice = !corrupt
+      ? null
+      : this.data.entries.length > 0
+        ? 'Kayıtlı şifreler dosyası bozulmuştu; şifreler yedekten geri yüklendi.'
+        : 'Kayıtlı şifreler dosyası bozuk olduğu için okunamadı; dosya silinmedi, kenara ayrıldı.';
     return true;
   }
 

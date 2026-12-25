@@ -62,6 +62,7 @@ import { AdblockEngine, extractDomainLabel } from '../src/main/adblockEngine';
 import { FiltersEngine } from '@ghostery/adblocker';
 import './dataLayer.test';
 import './controller.test';
+import './edgeCases.test';
 import './theme.test';
 import './ipcSecurity.test';
 import './passwords.test';

@@ -213,6 +213,7 @@ export interface BrowserSettings {
   searchEngine: SearchEngineId;
   searchSuggestionsEnabled: boolean;
   adBlockerEnabled: boolean;
+  leaveCtrlKToPages: boolean; // web editors use Ctrl+K for links; Ctrl+Shift+P opens the palette anyway
   savePasswords: boolean; // offer to save the logins typed into pages
   adBlockAllowlist: string[]; // hostnames where adblock is paused
   siteZoomFactors: Record<string, number>; // hostname -> zoomFactor
@@ -459,6 +460,8 @@ export interface OrbitAPI {
   openDownload: (downloadId: string) => Promise<void>;
   showDownloadInFolder: (downloadId: string) => Promise<void>;
   cancelDownload: (downloadId: string) => Promise<void>;
+  /** Continues an interrupted download, or starts it again when the server cannot continue it. */
+  retryDownload: (downloadId: string) => Promise<void>;
   clearDownloads: () => Promise<void>;
 
   // Settings, Adblock & Memory

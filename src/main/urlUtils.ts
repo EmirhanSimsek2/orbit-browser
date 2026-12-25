@@ -195,13 +195,22 @@ function toUrlOrNull(url: string): string | null {
 }
 
 /**
+ * With Caps Lock on, a Turkish Q keyboard types `GİTHUB.COM`. Domain rules turn `İ` into `i` plus a combining dot,
+ * which names another site, so read it as the plain `i` it stands for. Only the host is changed.
+ */
+function fixTurkishCapitalI(address: string): string {
+  const parts = /^((?:[a-z][a-z0-9+.-]*:\/\/)?(?:[^/?#]*@)?)([^/?#]*)(.*)$/is.exec(address);
+  return parts ? parts[1] + parts[2].replace(/İ|i\u0307/g, 'i') + parts[3] : address;
+}
+
+/**
  * Resolve bare user input (without explicit scheme) into a direct http/https URL if it
  * genuinely looks like localhost, an IP address, host:port, user:pass@host, or a domain name.
  * Returns null for numbers like `3.14`, invalid IPs like `999.1.1.1`, times like `12:30`,
  * and bare common filenames like `node.js` or `index.html`.
  */
 export function resolveDirectNavigationUrl(raw: string): string | null {
-  const input = raw.trim();
+  const input = fixTurkishCapitalI(raw.trim());
   if (!input || /\s/.test(input)) return null;
 
   const withCredentials = /^([^/?#:@]+:)([^/?#]*)@([^/?#@]+(?:[/?#].*)?)$/.exec(input);
@@ -297,7 +306,7 @@ export function resolveUserNavigation(
   // Explicit http / https / file (allowed when explicitly typed by the user)
   if (/^(https?|file):\/\//i.test(input)) {
     try {
-      return { kind: 'web', url: new URL(input).toString() };
+      return { kind: 'web', url: new URL(fixTurkishCapitalI(input)).toString() };
     } catch {
       return { kind: 'blocked', reason: 'Geçersiz adres biçimi.' };
     }

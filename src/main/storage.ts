@@ -24,6 +24,7 @@ import {
   MAX_THEME_TEMPLATES,
   normalizeAppearance,
 } from '../shared/themeModel';
+import { trimIcon } from '../shared/text';
 import { MAX_SPLIT_RATIO, MIN_SPLIT_RATIO } from '../shared/splitView';
 import {
   bookmarkUrlKey,
@@ -58,6 +59,8 @@ const MAX_TABS = 5000;
 const MAX_ADBLOCK_ALLOWLIST = 1000;
 const MAX_SITE_ZOOM_FACTORS = 1000;
 export const MAX_BOOKMARKS = 10000;
+/** Far above any real backup; a wrong file must not freeze the app while it is parsed. */
+const MAX_IMPORT_BYTES = 64 * 1024 * 1024;
 const MAX_CLOSED_TABS = 40;
 const VALID_SEARCH_ENGINES = new Set<SearchEngineId>(['google', 'duckduckgo', 'bing', 'perplexity']);
 const DEFAULT_MIGRATION_PALETTES: RitimPaletteId[] = [
@@ -81,6 +84,7 @@ export const DEFAULT_SETTINGS: BrowserSettings = {
   searchEngine: 'google',
   searchSuggestionsEnabled: true,
   adBlockerEnabled: true,
+  leaveCtrlKToPages: false,
   savePasswords: true,
   adBlockAllowlist: [],
   siteZoomFactors: {},
@@ -124,12 +128,13 @@ function sanitizeFavicon(raw: unknown): string | undefined {
   return undefined;
 }
 
-function sanitizeShortcuts(raw: unknown): WorkspaceShortcut[] {
+function sanitizeShortcuts(raw: unknown, report?: SanitizeReport): WorkspaceShortcut[] {
   if (!Array.isArray(raw)) {
     return DEFAULT_SHORTCUTS.map((s) => ({ ...s }));
   }
   if (raw.length > MAX_SHORTCUTS) {
     console.warn(`[StorageEngine] Shortcuts array truncated from ${raw.length} to ${MAX_SHORTCUTS}`);
+    noteDropped(report);
   }
   const out: WorkspaceShortcut[] = [];
   for (const item of raw) {
@@ -236,12 +241,15 @@ function sanitizeClosedTabs(
   return out;
 }
 
-function sanitizeThemeTemplates(raw: unknown): SavedThemeTemplate[] {
+function sanitizeThemeTemplates(raw: unknown, report?: SanitizeReport): SavedThemeTemplate[] {
   if (!Array.isArray(raw)) return [];
   const out: SavedThemeTemplate[] = [];
   const seen = new Set<string>();
   for (const item of raw) {
-    if (out.length >= MAX_THEME_TEMPLATES) break;
+    if (out.length >= MAX_THEME_TEMPLATES) {
+      noteDropped(report);
+      break;
+    }
     if (!item || typeof item !== 'object') continue;
     const o = item as Partial<SavedThemeTemplate>;
     const name = typeof o.name === 'string' ? o.name.trim().slice(0, 40) : '';
@@ -314,6 +322,8 @@ export function sanitizeSettings(raw: unknown): BrowserSettings {
         : DEFAULT_SETTINGS.searchSuggestionsEnabled,
     adBlockerEnabled:
       typeof s.adBlockerEnabled === 'boolean' ? s.adBlockerEnabled : DEFAULT_SETTINGS.adBlockerEnabled,
+    leaveCtrlKToPages:
+      typeof s.leaveCtrlKToPages === 'boolean' ? s.leaveCtrlKToPages : DEFAULT_SETTINGS.leaveCtrlKToPages,
     savePasswords: typeof s.savePasswords === 'boolean' ? s.savePasswords : DEFAULT_SETTINGS.savePasswords,
     adBlockAllowlist,
     siteZoomFactors,
@@ -496,7 +506,7 @@ export function sanitizeState(raw: unknown, opts: SanitizeOptions = {}): Persist
       icon = w.icon;
     } else if (w.iconType === 'emoji' && typeof w.icon === 'string' && w.icon.trim()) {
       iconType = 'emoji';
-      icon = w.icon.trim().slice(0, 8);
+      icon = trimIcon(w.icon) || icon;
     } else if (typeof w.icon === 'string' && LUCIDE_ICON_SET.has(w.icon)) {
       iconType = 'lucide';
       icon = w.icon;
@@ -517,7 +527,7 @@ export function sanitizeState(raw: unknown, opts: SanitizeOptions = {}): Persist
       iconColor: isValidHex(w.iconColor) ? w.iconColor.toLowerCase() : null,
       isolated,
       appearance,
-      shortcuts: sanitizeShortcuts(w.shortcuts),
+      shortcuts: sanitizeShortcuts(w.shortcuts, report),
       activeTabId: typeof w.activeTabId === 'string' ? w.activeTabId : null,
       splitTabIds:
         Array.isArray(w.splitTabIds) &&
@@ -677,7 +687,7 @@ export function sanitizeState(raw: unknown, opts: SanitizeOptions = {}): Persist
     tabs,
     bookmarks: sanitizeBookmarks(obj.bookmarks, wsIdSet, wsIdRemap, report),
     closedTabs: sanitizeClosedTabs(obj.closedTabs, allowFile, report),
-    themeTemplates: sanitizeThemeTemplates(obj.themeTemplates),
+    themeTemplates: sanitizeThemeTemplates(obj.themeTemplates, report),
     settings: sanitizeSettings(obj.settings),
   };
 }
@@ -1275,7 +1285,7 @@ export class StorageEngine {
     let dailyKept = 0;
     for (const s of routine.slice(MAX_RECENT_SNAPSHOTS)) {
       if (dailyKept >= MAX_DAILY_SNAPSHOTS) break;
-      const dayKey = new Date(s.timestamp).toISOString().slice(0, 10);
+      const dayKey = new Date(s.timestamp).toDateString(); // the user's day, not the UTC one
       if (!seenDays.has(dayKey)) {
         seenDays.add(dayKey);
         keep.add(s.filename);
@@ -1451,6 +1461,11 @@ export class StorageEngine {
   }
 
   importFromFile(srcPath: string): PersistedBrowserState | null {
+    try {
+      if (fs.statSync(srcPath).size > MAX_IMPORT_BYTES) return null;
+    } catch {
+      return null;
+    }
     const result = this.readStateFile(srcPath, false);
     return result.status === 'ok' ? result.state : null;
   }

@@ -43,6 +43,7 @@ import {
   STUDIO_PRESETS,
   STUDIO_SWATCHES,
 } from '../../shared/themeModel';
+import { trimIcon } from '../../shared/text';
 import { useActionRunner } from '../hooks';
 import { Dialog } from './Dialog';
 import { Switch } from './Switch';
@@ -513,12 +514,11 @@ export const WorkspaceModal: React.FC<WorkspaceModalProps> = ({
                       className="text-input"
                       style={{ width: 92, height: 30, textAlign: 'center' }}
                       value={icon}
-                      maxLength={8}
                       aria-label="Özel emoji"
                       placeholder="✨"
                       onChange={(e) => {
                         setDirty(true);
-                        setIcon(e.target.value);
+                        setIcon(trimIcon(e.target.value));
                       }}
                     />
                   </div>

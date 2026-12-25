@@ -41,6 +41,7 @@ import {
   resolveActiveSplitPair,
   type SplitPair,
 } from '../shared/splitView';
+import { trimIcon } from '../shared/text';
 import { describeMediaGrants } from '../shared/mediaGrants';
 import { isFiniteNumber } from './ipcSecurity';
 import { createId, MAX_BOOKMARKS, sanitizeSettings, StorageEngine } from './storage';
@@ -97,6 +98,10 @@ function hydrateRuntimeTab(t: PersistedTab, wake: boolean, settings: BrowserSett
     error: null,
   };
 }
+
+/** A typed emoji is limited like in the saved file; the names of built-in icons stay as they are. */
+const toStoredIcon = (icon: string | undefined, iconType: Workspace['iconType'] | undefined): string =>
+  iconType === 'emoji' ? trimIcon(icon ?? '') : (icon ?? '');
 
 export class BrowserController {
   private window: BaseWindow;
@@ -202,7 +207,9 @@ export class BrowserController {
       pinned: Boolean(c.pinned),
     }));
 
-    this.history = new HistoryStore(this.storage.dataDir);
+    this.history = new HistoryStore(this.storage.dataDir, () =>
+      this.onToast('Geçmiş diske kaydedilemedi. Orbit yeniden deneyecek.')
+    );
     this.faviconStore = new FaviconStore(this.storage.dataDir);
     this.seedFaviconStoreFromLegacy(initial);
     for (const tab of this.tabs) {
@@ -351,7 +358,7 @@ export class BrowserController {
       isHtmlFullscreen: this.viewManager.isHtmlFullscreen(),
       fullscreenHintHost: this.viewManager.getFullscreenHintHost(),
       lastSaveError: this.storage.getLastSaveError(),
-      startupNotice: this.storage.getStartupNotice(),
+      startupNotice: this.getStartupNotice(),
     };
   }
 
@@ -390,8 +397,15 @@ export class BrowserController {
     return ok;
   }
 
+  private getStartupNotice(): string | null {
+    const notices = [this.storage.getStartupNotice(), this.passwordStore.notice, this.history.notice];
+    return notices.filter(Boolean).join(' ') || null;
+  }
+
   dismissStartupNotice(): void {
     this.storage.clearStartupNotice();
+    this.passwordStore.notice = null;
+    this.history.notice = null;
     this.broadcastImmediate();
   }
 
@@ -839,7 +853,7 @@ export class BrowserController {
       id: wsId,
       name: input.name.trim().slice(0, 48) || (isEphemeral ? 'Gizli Alan' : 'Yeni Alan'),
       iconType: input.iconType === 'emoji' ? 'emoji' : 'lucide',
-      icon: input.icon || (isEphemeral ? 'eye-off' : 'compass'),
+      icon: toStoredIcon(input.icon, input.iconType) || (isEphemeral ? 'eye-off' : 'compass'),
       iconColor: isValidHex(input.iconColor) ? input.iconColor.toLowerCase() : null,
       isolated: isEphemeral ? true : input.isolated,
       ephemeral: isEphemeral || undefined,
@@ -986,7 +1000,7 @@ export class BrowserController {
       ws.iconType = input.iconType;
     }
     if (typeof input.icon === 'string' && input.icon) {
-      ws.icon = input.icon;
+      ws.icon = toStoredIcon(input.icon, input.iconType ?? ws.iconType) || ws.icon;
     }
     if (input.iconColor !== undefined) {
       ws.iconColor = isValidHex(input.iconColor) ? input.iconColor.toLowerCase() : null;
@@ -2204,8 +2218,15 @@ export class BrowserController {
 
   // --- Downloads ---
 
-  openDownload(id: string): Promise<void> {
-    return this.sessionPolicy.openDownload(id);
+  async openDownload(id: string): Promise<void> {
+    const opened = await this.sessionPolicy.openDownload(id);
+    if (!opened) this.onToast('Dosya açılamadı. Taşınmış veya silinmiş olabilir.');
+  }
+
+  retryDownload(id: string): void {
+    if (!this.sessionPolicy.retryDownload(id)) {
+      this.onToast('Bu indirme sürdürülemiyor. Dosyayı sayfasından yeniden indirin.');
+    }
   }
 
   showDownloadInFolder(id: string): void {
@@ -2482,6 +2503,13 @@ export class BrowserController {
 
   // --- Keyboard Shortcuts ---
 
+  /** Side buttons of the mouse. Like the shortcuts, they do nothing to a page hidden behind an overlay. */
+  handleMouseNavigation(direction: 'back' | 'forward'): void {
+    if (this.viewManager.isOverlayOpen()) return;
+    if (direction === 'back') this.goBack();
+    else this.goForward();
+  }
+
   /** Shortcuts that open something with a text field: typing must go there, not to the page. */
   private sendShellShortcut(action: string): void {
     this.onFocusShell();
@@ -2534,16 +2562,16 @@ export class BrowserController {
       goForward: whenVisible(() => this.goForward()),
       zoom: (action) => whenVisible(() => void this.setZoom(action))(),
       toggleDevTools: () => this.openDevTools(),
-    });
+    }, { leaveCtrlKToPages: this.settings.leaveCtrlKToPages });
   }
 
   private cycleTab(dir: 1 | -1): void {
     const ws = this.getActiveWorkspace();
     const visual = this.getVisualWorkspaceTabs(ws.id);
-    if (visual.length <= 1) return;
     const idx = visual.findIndex((t) => t.id === ws.activeTabId);
-    const nextIdx = (idx + dir + visual.length) % visual.length;
-    this.activateTab(visual[nextIdx].id);
+    // With an Essential in front, the first step enters the list at the end it comes from
+    const next = idx === -1 ? visual.at(dir === 1 ? 0 : -1) : visual[(idx + dir + visual.length) % visual.length];
+    if (next && next.id !== ws.activeTabId) this.activateTab(next.id);
   }
 
   private startHibernationWatcher(): void {

@@ -996,17 +996,11 @@ export class ViewManager {
       syncNavFlags('normal');
     });
 
-    wc.on('media-started-playing', () => {
+    // Real sound, not playback: a silent video is not audible, and one paused player may leave others running
+    wc.on('audio-state-changed', ({ audible }) => {
       const current = this.callbacks.getTab(tab.id);
-      if (!current) return;
-      current.audible = true;
-      this.callbacks.onTabRuntimeChanged(tab.id, 'none');
-    });
-
-    wc.on('media-paused', () => {
-      const current = this.callbacks.getTab(tab.id);
-      if (!current) return;
-      current.audible = false;
+      if (!current || current.audible === audible) return;
+      current.audible = audible;
       this.callbacks.onTabRuntimeChanged(tab.id, 'none');
     });
 

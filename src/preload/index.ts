@@ -171,6 +171,7 @@ const api: OrbitAPI = {
   openDownload: (id) => ipcRenderer.invoke(IPC.OPEN_DOWNLOAD, id),
   showDownloadInFolder: (id) => ipcRenderer.invoke(IPC.SHOW_DOWNLOAD_IN_FOLDER, id),
   cancelDownload: (id) => ipcRenderer.invoke(IPC.CANCEL_DOWNLOAD, id),
+  retryDownload: (id) => ipcRenderer.invoke(IPC.RETRY_DOWNLOAD, id),
   clearDownloads: () => ipcRenderer.invoke(IPC.CLEAR_DOWNLOADS),
 
   updateSettings: (patch: Partial<BrowserSettings>) =>

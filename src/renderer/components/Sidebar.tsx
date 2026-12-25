@@ -17,6 +17,7 @@ import {
   Palette,
   Plus,
   RotateCcw,
+  RotateCw,
   Settings,
   Shield,
   ShieldAlert,
@@ -773,6 +774,17 @@ const SidebarImpl: React.FC<SidebarProps> = ({
                               <FolderOpen size={12} />
                             </button>
                           </>
+                        )}
+                        {dl.state === 'interrupted' && (
+                          <button
+                            type="button"
+                            className="micro-btn"
+                            aria-label={`${dl.filename} indirmesini yeniden dene`}
+                            title="Yeniden Dene"
+                            onClick={() => void window.orbit.retryDownload(dl.id)}
+                          >
+                            <RotateCw size={12} />
+                          </button>
                         )}
                         {dl.state === 'progressing' && (
                           <button

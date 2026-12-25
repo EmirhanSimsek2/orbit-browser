@@ -33,7 +33,8 @@ export interface ShortcutHandlers {
 export function routeKeyboardInput(
   input: Input,
   source: 'shell' | 'page',
-  handlers: ShortcutHandlers
+  handlers: ShortcutHandlers,
+  options: { leaveCtrlKToPages?: boolean } = {}
 ): boolean {
   if (input.type !== 'keyDown') return false;
 
@@ -74,7 +75,7 @@ export function routeKeyboardInput(
       if (!repeat) handlers.focusAddress();
       return true;
     }
-    if (key === 'k') {
+    if (key === 'k' && !(source === 'page' && options.leaveCtrlKToPages)) {
       if (!repeat) handlers.openCommandPalette();
       return true;
     }
@@ -140,6 +141,10 @@ export function routeKeyboardInput(
     }
     if (key === 'n') {
       if (!repeat) handlers.newEphemeralWorkspace();
+      return true;
+    }
+    if (key === 'p') {
+      if (!repeat) handlers.openCommandPalette();
       return true;
     }
     if (key === 'o') {

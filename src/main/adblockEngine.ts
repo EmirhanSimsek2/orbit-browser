@@ -66,14 +66,17 @@ export class AdblockEngine {
   private cachePath: string;
   private engine: FiltersEngine | null = null;
   private cacheMtimeMs = 0;
-  private updatePromise: Promise<void> | null = null;
+  private cacheRead = false;
+  private updatePromise: Promise<boolean> | null = null;
 
   constructor(dataDir: string) {
     this.cachePath = path.join(dataDir, 'adblock-engine.bin');
-    this.loadCachedSync();
   }
 
+  /** Reads the cached lists on first use: they cost time and memory that a switched-off blocker does not need. */
   private loadCachedSync(): void {
+    if (this.cacheRead) return;
+    this.cacheRead = true;
     try {
       if (!fs.existsSync(this.cachePath)) return;
       const stat = fs.statSync(this.cachePath);
@@ -81,7 +84,8 @@ export class AdblockEngine {
       if (buf.byteLength === 0) return;
       this.engine = FiltersEngine.deserialize(new Uint8Array(buf));
       this.cacheMtimeMs = stat.mtimeMs;
-    } catch {
+    } catch (err) {
+      console.error('[AdblockEngine] Could not use the cached filter lists:', err);
       this.engine = null;
       this.cacheMtimeMs = 0;
     }
@@ -96,7 +100,8 @@ export class AdblockEngine {
       fs.writeFileSync(tmpPath, data);
       fs.renameSync(tmpPath, this.cachePath);
       this.cacheMtimeMs = Date.now();
-    } catch {
+    } catch (err) {
+      console.error('[AdblockEngine] Could not cache the filter lists:', err);
       if (tmpPath) {
         try {
           fs.unlinkSync(tmpPath);
@@ -108,17 +113,21 @@ export class AdblockEngine {
   }
 
   isEasyListLoaded(): boolean {
+    this.loadCachedSync();
     return this.engine !== null;
   }
 
   /** Used in tests or offline custom rule injection. */
   setEngineForTesting(engine: FiltersEngine | null): void {
+    this.cacheRead = true;
     this.engine = engine;
   }
 
-  async ensureUpToDate(fetcher: Fetch): Promise<void> {
+  /** Resolves false when newer lists were due but could not be downloaded. */
+  async ensureUpToDate(fetcher: Fetch): Promise<boolean> {
+    this.loadCachedSync();
     if (this.engine && Date.now() - this.cacheMtimeMs < CACHE_TTL_MS) {
-      return;
+      return true;
     }
     if (this.updatePromise) {
       return this.updatePromise;
@@ -129,11 +138,14 @@ export class AdblockEngine {
         const fresh = await FiltersEngine.fromPrebuiltAdsAndTracking(fetcher);
         this.engine = fresh;
         this.saveCachedSync(fresh);
+        this.cacheMtimeMs = Date.now(); // also when it could not be cached: do not download it again at once
+        return true;
       } catch (err) {
         console.warn(
           '[AdblockEngine] EasyList update skipped (using cache/fallback):',
           err instanceof Error ? err.message : String(err)
         );
+        return false;
       } finally {
         this.updatePromise = null;
       }
@@ -146,6 +158,7 @@ export class AdblockEngine {
     if (details.resourceType === 'mainFrame') {
       return false;
     }
+    this.loadCachedSync();
 
     if (this.engine) {
       try {
@@ -166,6 +179,7 @@ export class AdblockEngine {
   }
 
   getCosmeticCss(url: string, hostname: string): string {
+    this.loadCachedSync();
     if (!this.engine || !hostname) return '';
     try {
       const domain = extractDomainLabel(hostname);

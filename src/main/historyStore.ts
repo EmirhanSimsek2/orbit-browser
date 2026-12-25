@@ -12,6 +12,7 @@ export const MAX_HISTORY_PER_SCOPE = 1500;
 export const MAX_HISTORY_TOTAL = 10000;
 const SAVE_DEBOUNCE_MS = 1000;
 const METADATA_SAVE_DEBOUNCE_MS = 15000;
+const SAVE_RETRY_MS = 60_000;
 
 export interface HistoryEntry {
   scope: string; // workspaceId when isolated, or 'shared'
@@ -95,7 +96,14 @@ export class HistoryStore {
   /** Cleared scopes and old credentials must also leave .bak, even when the first attempt failed. */
   private backupSyncPending = false;
 
-  constructor(dataDir: string) {
+  /** For the user: why the history is missing or came from the backup. */
+  notice: string | null = null;
+  private failedSaves = 0;
+
+  constructor(
+    dataDir: string,
+    private onSaveFailed: () => void = () => undefined
+  ) {
     this.filePath = path.join(dataDir, 'history.json');
     this.backupPath = `${this.filePath}.bak`;
     this.load();
@@ -177,10 +185,14 @@ export class HistoryStore {
     const fallback = this.readHistoryFile(this.backupPath);
     if (fallback.status === 'ok') {
       this.setEntries(fallback.entries);
+      if (primary.status === 'corrupt') this.notice = 'Geçmiş dosyası bozulmuştu; geçmiş yedekten geri yüklendi.';
       if (!this.unreadPath) this.saveImmediate(false);
       return;
     }
     if (fallback.status === 'unreadable') this.unreadPath ??= this.backupPath;
+    if (primary.status === 'corrupt') {
+      this.notice = 'Geçmiş dosyası bozuk olduğu için okunamadı; dosya silinmedi, kenara ayrıldı.';
+    }
   }
 
   /**
@@ -324,6 +336,7 @@ export class HistoryStore {
       this.saveDueAt = 0;
       this.saveImmediate();
     }, delayMs);
+    this.saveTimer.unref();
   }
 
   saveImmediate(copyPreviousToBak = true, syncBackupWithCurrent = false): void {
@@ -360,9 +373,12 @@ export class HistoryStore {
       writeFileAtomicSync(this.filePath, serialized);
       this.lastWrittenRaw = serialized;
       this.backupSyncPending = false;
+      this.failedSaves = 0;
     } catch (err) {
       // Non-fatal: the entries stay in memory and the next save writes all of them again
       console.error('[HistoryStore] Failed to save history:', err);
+      if (this.failedSaves++ === 0) this.onSaveFailed();
+      this.scheduleSave(SAVE_RETRY_MS);
     }
   }
 

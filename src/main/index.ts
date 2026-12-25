@@ -271,9 +271,9 @@ function createWindow(): void {
   // Mouse side buttons (Back / Forward) on Windows
   mainWindow.on('app-command', (_event, cmd) => {
     if (cmd === 'browser-backward') {
-      controller?.goBack();
+      controller?.handleMouseNavigation('back');
     } else if (cmd === 'browser-forward') {
-      controller?.goForward();
+      controller?.handleMouseNavigation('forward');
     }
   });
 
@@ -629,6 +629,7 @@ function registerIpc(): void {
   handleSecure(IPC.OPEN_DOWNLOAD, (id: string) => controller?.openDownload(id));
   handleSecure(IPC.SHOW_DOWNLOAD_IN_FOLDER, (id: string) => controller?.showDownloadInFolder(id));
   handleSecure(IPC.CANCEL_DOWNLOAD, (id: string) => controller?.cancelDownload(id));
+  handleSecure(IPC.RETRY_DOWNLOAD, (id: string) => controller?.retryDownload(id));
   handleSecure(IPC.CLEAR_DOWNLOADS, () => controller?.clearDownloads());
 
   // Settings, Adblock & Memory

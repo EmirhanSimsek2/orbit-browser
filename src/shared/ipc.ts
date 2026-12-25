@@ -103,6 +103,7 @@ export const IPC = {
   OPEN_DOWNLOAD: 'orbit:open-download',
   SHOW_DOWNLOAD_IN_FOLDER: 'orbit:show-download-in-folder',
   CANCEL_DOWNLOAD: 'orbit:cancel-download',
+  RETRY_DOWNLOAD: 'orbit:retry-download',
   CLEAR_DOWNLOADS: 'orbit:clear-downloads',
 
   // Settings, Adblock allowlist & Memory

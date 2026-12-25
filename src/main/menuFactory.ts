@@ -8,6 +8,9 @@ import {
 import type { Tab, TabFolder, Workspace } from '../shared/types';
 import { isAllowedExternalScheme, sanitizePageUrl } from './urlUtils';
 
+/** Windows reads `&` in a menu label as "underline the next letter". */
+const menuText = (text: string): string => text.replace(/&/g, '&&');
+
 export function showWebPageContextMenu(
   wc: WebContents,
   params: ContextMenuParams,
@@ -22,14 +25,14 @@ export function showWebPageContextMenu(
   if (params.misspelledWord && params.dictionarySuggestions.length > 0) {
     for (const suggestion of params.dictionarySuggestions.slice(0, 5)) {
       items.push({
-        label: suggestion,
+        label: menuText(suggestion),
         click: () => wc.replaceMisspelling(suggestion),
       });
     }
     // The dictionary is a file on disk, so a private workspace must not write to it
     if (wc.session.isPersistent()) {
       items.push({
-        label: `"${params.misspelledWord}" sözlüğe ekle`,
+        label: menuText(`"${params.misspelledWord}" sözlüğe ekle`),
         click: () => wc.session.addWordToSpellCheckerDictionary(params.misspelledWord),
       });
     }
@@ -88,7 +91,7 @@ export function showWebPageContextMenu(
       {
         label: 'Kayıtlı Şifreyi Doldur',
         submenu: savedAccounts.map(({ id, username }) => ({
-          label: (username || 'Kullanıcı adı yok').replace(/&/g, '&&'),
+          label: menuText(username || 'Kullanıcı adı yok'),
           click: () => fillAccount(id),
         })),
       },
@@ -198,7 +201,7 @@ export function showTabContextMenuPopup(
 
   if (!tab.essential && !tab.pinned && (workspaceFolders.length > 0 || tab.folderId)) {
     const folderItems: MenuItemConstructorOptions[] = workspaceFolders.map((f) => ({
-      label: f.name,
+      label: menuText(f.name),
       type: 'checkbox',
       checked: tab.folderId === f.id,
       click: () => actions.setFolder(tab.folderId === f.id ? null : f.id),
@@ -217,7 +220,7 @@ export function showTabContextMenuPopup(
     template.push({
       label: 'Başka Workspace\'e Taşı',
       submenu: otherWorkspaces.map((ws) => ({
-        label: ws.iconType === 'emoji' ? `${ws.icon} ${ws.name}` : ws.name,
+        label: menuText(ws.iconType === 'emoji' ? `${ws.icon} ${ws.name}` : ws.name),
         click: () => actions.moveToWorkspace(ws.id),
       })),
     });
@@ -247,7 +250,7 @@ export function showWorkspaceContextMenuPopup(
 ): void {
   const template: MenuItemConstructorOptions[] = [
     {
-      label: 'Workspace & Tema Stüdyosu',
+      label: menuText('Alan & Tema Stüdyosu'),
       click: actions.edit,
     },
     {
