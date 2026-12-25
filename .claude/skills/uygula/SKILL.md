@@ -13,4 +13,4 @@ If `TASK.md` ends with a `## Review findings` section, the rest is already done.
 - In the new report, list every finding under `Changed` as `N applied` or `N rejected — <evidence>`, then delete the
   section from `TASK.md`.
 Run the checks `AGENTS.md` and the task require, then overwrite `docs/handoff/REPORT.md` in the format `AGENTS.md` gives.
-Do not commit or push unless the user asks. Reply in Turkish with the report's Özet.
+Commit, push and deploy only as the Autonomy level in `AGENTS.md` allows; commits that `TASK.md` asks for are fine. Reply in Turkish with the report's Özet.
