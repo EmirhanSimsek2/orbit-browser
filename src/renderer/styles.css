@@ -915,7 +915,7 @@ select:focus-visible,
 }
 
 .nav-eyebrow {
-  font-size: 10px;
+  font-size: 11px;
   font-weight: 600;
   letter-spacing: 0.09em;
   text-transform: uppercase;
@@ -1365,7 +1365,7 @@ select:focus-visible,
   display: inline-flex;
   align-items: center;
   gap: 6px;
-  font-size: 10.5px;
+  font-size: 11px;
   font-weight: 600;
   letter-spacing: 0.1em;
   text-transform: uppercase;
@@ -1609,7 +1609,7 @@ select:focus-visible,
 }
 
 .suggest-badge {
-  font-size: 10.5px;
+  font-size: 11px;
   padding: 2px 7px;
   border-radius: 999px;
   background: var(--field-bg);
@@ -2535,7 +2535,7 @@ select:focus-visible,
 }
 
 .snapshot-pin {
-  font-size: 10px;
+  font-size: 11px;
   padding: 1px 7px;
   border-radius: 999px;
   background: var(--light);
@@ -2760,6 +2760,21 @@ select:focus-visible,
   text-align: left;
   color: var(--ink);
   transition: background 0.12s ease;
+}
+
+.history-item {
+  display: flex;
+  align-items: center;
+  gap: 2px;
+}
+
+.history-item .history-row {
+  flex: 1;
+  min-width: 0;
+}
+
+.history-item:hover .tab-mini {
+  opacity: 1;
 }
 
 .history-row:hover {

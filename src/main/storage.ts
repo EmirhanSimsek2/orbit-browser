@@ -495,7 +495,7 @@ export function sanitizeState(raw: unknown, opts: SanitizeOptions = {}): Persist
     }
 
     const name =
-      typeof w.name === 'string' && w.name.trim() ? w.name.trim().slice(0, 48) : `Workspace ${idx + 1}`;
+      typeof w.name === 'string' && w.name.trim() ? w.name.trim().slice(0, 48) : `Alan ${idx + 1}`;
     const isolated = typeof w.isolated === 'boolean' ? w.isolated : true;
 
     let iconType: 'lucide' | 'emoji' = 'lucide';
@@ -1248,7 +1248,7 @@ export class StorageEngine {
     } catch (err) {
       const msg = err instanceof Error ? err.message : String(err);
       console.error('[StorageEngine] Failed to create snapshot:', err);
-      this.onSaveError?.(`Snapshot oluşturulamadı: ${msg}`);
+      this.onSaveError?.(`Yedek oluşturulamadı: ${msg}`);
       return null;
     }
   }

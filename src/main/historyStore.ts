@@ -14,6 +14,8 @@ const SAVE_DEBOUNCE_MS = 1000;
 const METADATA_SAVE_DEBOUNCE_MS = 15000;
 const SAVE_RETRY_MS = 60_000;
 
+const entryKey = (e: { scope: string; url: string }): string => `${e.scope}|${e.url}`;
+
 export interface HistoryEntry {
   scope: string; // workspaceId when isolated, or 'shared'
   url: string;
@@ -93,6 +95,7 @@ export class HistoryStore {
   private unreadPath: string | null = null;
   /** Scopes cleared while that file was unread, so the merge does not bring them back. */
   private clearedWhileUnread = new Set<string>();
+  private deletedWhileUnread = new Set<string>();
   /** Cleared scopes and old credentials must also leave .bak, even when the first attempt failed. */
   private backupSyncPending = false;
 
@@ -205,13 +208,13 @@ export class HistoryStore {
     if (late.status === 'unreadable') throw new Error(`${this.unreadPath} is still locked`);
     if (late.status === 'corrupt') this.quarantineCorruptFile(this.unreadPath);
     if (late.status === 'ok') {
-      const keyOf = (e: HistoryEntry) => `${e.scope}|${e.url}`;
-      const merged = new Map(this.entries.map((e) => [keyOf(e), e]));
+      const merged = new Map(this.entries.map((e) => [entryKey(e), e]));
       for (const entry of late.entries) {
-        if (this.clearedWhileUnread.has(entry.scope)) continue;
-        const current = merged.get(keyOf(entry));
+        const key = entryKey(entry);
+        if (this.clearedWhileUnread.has(entry.scope) || this.deletedWhileUnread.has(key)) continue;
+        const current = merged.get(key);
         if (!current) {
-          merged.set(keyOf(entry), entry);
+          merged.set(key, entry);
         } else {
           current.visitCount = Math.max(current.visitCount, entry.visitCount);
           current.lastVisitedAt = Math.max(current.lastVisitedAt, entry.lastVisitedAt);
@@ -221,6 +224,7 @@ export class HistoryStore {
     }
     this.unreadPath = null;
     this.clearedWhileUnread.clear();
+    this.deletedWhileUnread.clear();
   }
 
   hasScope(scope: string): boolean {
@@ -311,6 +315,15 @@ export class HistoryStore {
 
     scored.sort((a, b) => b.score - a.score);
     return scored.slice(0, limit).map((s) => s.entry);
+  }
+
+  /** The entry must also leave `.bak`, so both files are written at once. */
+  deleteEntry(scope: string, url: string): void {
+    const target = this.index.get(scope)?.get(url);
+    if (!target && !this.unreadPath) return;
+    this.setEntries(this.entries.filter((e) => e !== target));
+    if (this.unreadPath) this.deletedWhileUnread.add(entryKey({ scope, url }));
+    this.saveImmediate(false, true);
   }
 
   clearScope(scope: string): void {

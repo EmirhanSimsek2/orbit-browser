@@ -69,6 +69,7 @@ export const IPC = {
   // History & Closed Tabs
   GET_HISTORY: 'orbit:get-history',
   GET_CLOSED_TABS: 'orbit:get-closed-tabs',
+  DELETE_HISTORY_ENTRY: 'orbit:delete-history-entry',
   CLEAR_WORKSPACE_HISTORY: 'orbit:clear-workspace-history',
 
   // Bookmarks & Import

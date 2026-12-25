@@ -145,6 +145,44 @@ test('sharing the screen shows the picker, and the choice reaches the page', asy
   await wc.executeJavaScript('location.reload()');
 });
 
+test('the sidebar works with the keyboard: arrow keys, folder rename, deleting one history entry', async () => {
+  const { activeWorkspaceId } = await state();
+  const press = async (keyCode: string) => {
+    shell.sendInputEvent({ type: 'keyDown', keyCode });
+    if (keyCode === 'Enter') shell.sendInputEvent({ type: 'char', keyCode });
+    shell.sendInputEvent({ type: 'keyUp', keyCode });
+    await wait(150);
+  };
+  const ui = <T>(js: string) => shell.executeJavaScript(js, true) as Promise<T>;
+
+  await open('/plain?second');
+  shell.focus();
+  const stops = await ui<number>(`document.querySelectorAll('.tabs-scroll [role=tab][tabindex="0"]').length`);
+  assert.equal(stops, 1);
+  await ui(`document.querySelector('.tabs-scroll [role=tab][tabindex="0"]').focus()`);
+  const focused = () => ui<number>(`[...document.querySelectorAll('.tabs-scroll [role=tab]')].indexOf(document.activeElement)`);
+  await press('Home');
+  assert.equal(await focused(), 0);
+  await press('Down');
+  assert.equal(await focused(), 1);
+
+  await orbit(`createFolder(${JSON.stringify(activeWorkspaceId)}, 'Eski')`);
+  await until('folder', () => ui(`Boolean(document.querySelector('.folder-toggle'))`));
+  await ui(`document.querySelector('.folder-toggle').focus()`);
+  await press('F2');
+  assert.equal(await ui(`document.activeElement.value`), 'Eski');
+  await type(shell, 'yeni');
+  await press('Enter');
+  await until('new folder name', async () => (await state()).folders.some((f) => f.name === 'yeni'));
+
+  const history = () => orbit<Array<{ url: string }>>(`getHistory('', ${JSON.stringify(activeWorkspaceId)})`);
+  const before = await history();
+  await ui(`document.querySelector('[aria-label^="Geçmiş"]').click()`);
+  await until('history list', () => ui(`Boolean(document.querySelector('.history-item .tab-mini'))`));
+  await ui(`document.querySelector('.history-item .tab-mini').click()`);
+  await until('one entry less', async () => (await history()).length === before.length - 1);
+});
+
 test('closing the window asks while a page holds typed text', async () => {
   const win = BrowserWindow.fromWebContents(shell)!;
   win.close();

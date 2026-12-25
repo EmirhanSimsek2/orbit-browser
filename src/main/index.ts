@@ -455,6 +455,9 @@ function registerIpc(): void {
     controller?.getHistory(query, workspaceId) ?? []
   );
   handleSecure(IPC.GET_CLOSED_TABS, () => controller?.getClosedTabs() ?? []);
+  handleSecure(IPC.DELETE_HISTORY_ENTRY, (url: string, workspaceId?: string) =>
+    controller?.deleteHistoryEntry(url, workspaceId)
+  );
   handleSecure(
     IPC.CLEAR_WORKSPACE_HISTORY,
     (workspaceId?: string) => controller?.confirmAndClearWorkspaceHistory(workspaceId) ?? false
@@ -656,9 +659,9 @@ function registerIpc(): void {
     if (!storage || !controller || !mainWindow) return { ok: false, error: 'Hazır değil' };
     const confirm = await dialog.showMessageBox(mainWindow, {
       type: 'question',
-      title: 'Snapshot Geri Yükle',
+      title: 'Yedeği Geri Yükle',
       message: 'Seçilen yedek geri yüklensin mi?',
-      detail: 'Mevcut düzeniniz geri yükleme öncesinde otomatik olarak snapshot olarak saklanır.',
+      detail: 'Mevcut düzeniniz geri yükleme öncesinde otomatik olarak yedeklenir.',
       buttons: ['Geri Yükle', 'İptal'],
       defaultId: 1,
       cancelId: 1,
@@ -686,7 +689,7 @@ function registerIpc(): void {
     const d = new Date();
     const defaultName = `orbit-backup-${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}.json`;
     const res = await dialog.showSaveDialog(mainWindow, {
-      title: 'Orbit Workspace Yedeğini Dışa Aktar',
+      title: 'Orbit Yedeğini Dışa Aktar',
       defaultPath: defaultName,
       filters: [{ name: 'Orbit Backup JSON', extensions: ['json'] }],
     });
@@ -703,7 +706,7 @@ function registerIpc(): void {
   handleSecure(IPC.IMPORT_BACKUP, async () => {
     if (!storage || !controller || !mainWindow) return { ok: false, error: 'Hazır değil' };
     const res = await dialog.showOpenDialog(mainWindow, {
-      title: 'Orbit Workspace Yedeğini İçe Aktar',
+      title: 'Orbit Yedeğini İçe Aktar',
       properties: ['openFile'],
       filters: [{ name: 'Orbit Backup JSON', extensions: ['json'] }],
     });
@@ -716,8 +719,8 @@ function registerIpc(): void {
     const confirm = await dialog.showMessageBox(mainWindow, {
       type: 'question',
       title: 'Yedeği İçe Aktar',
-      message: `${imported.workspaces.length} workspace ve ${imported.tabs.length} sekme içe aktarılsın mı?`,
-      detail: 'Mevcut düzeniniz içe aktarma öncesinde otomatik olarak snapshot olarak saklanır.',
+      message: `${imported.workspaces.length} alan ve ${imported.tabs.length} sekme içe aktarılsın mı?`,
+      detail: 'Mevcut düzeniniz içe aktarma öncesinde otomatik olarak yedeklenir.',
       buttons: ['İçe Aktar', 'İptal'],
       defaultId: 1,
       cancelId: 1,

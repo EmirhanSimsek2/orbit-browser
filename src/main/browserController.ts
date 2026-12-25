@@ -1061,7 +1061,7 @@ export class BrowserController {
         'before-delete-workspace'
       );
       if (!snapshot) {
-        this.onToast('Güvenlik yedeği alınamadığı için workspace silinmedi.');
+        this.onToast('Güvenlik yedeği alınamadığı için alan silinmedi.');
         return null;
       }
     }
@@ -1165,11 +1165,11 @@ export class BrowserController {
       type: 'warning',
       title: 'Oturum ve Çerezleri Temizle',
       message: ws.isolated
-        ? `"${ws.name}" workspace oturumu temizlensin mi?`
+        ? `"${ws.name}" alanının oturumu temizlensin mi?`
         : 'Ortak oturum çerezleri temizlensin mi?',
       detail: ws.isolated
-        ? 'Bu alandaki tüm hesap girişleri, çerezler ve site izinleri kalıcı olarak silinir. Geçmiş korunur, diğer workspace\'ler etkilenmez.\n\nBu alandaki açık sayfalar yeniden yüklenir; kaydedilmemiş form verileri kaybolur.'
-        : 'Bu workspace "Ortak Oturum" kullandığı için ortak oturumu paylaşan TÜM workspace\'lerdeki girişler, çerezler ve site izinleri temizlenir. Geçmiş korunur.\n\nOrtak oturumdaki açık sayfalar yeniden yüklenir; kaydedilmemiş form verileri kaybolur.',
+        ? 'Bu alandaki tüm hesap girişleri, çerezler ve site izinleri kalıcı olarak silinir. Geçmiş korunur, diğer alanlar etkilenmez.\n\nBu alandaki açık sayfalar yeniden yüklenir; kaydedilmemiş form verileri kaybolur.'
+        : 'Bu alan "Ortak Oturum" kullandığı için ortak oturumu paylaşan TÜM alanlardaki girişler, çerezler ve site izinleri temizlenir. Geçmiş korunur.\n\nOrtak oturumdaki açık sayfalar yeniden yüklenir; kaydedilmemiş form verileri kaybolur.',
       buttons: ['Evet, Temizle', 'İptal'],
       defaultId: 1,
       cancelId: 1,
@@ -1691,6 +1691,12 @@ export class BrowserController {
     if (res.response !== 0) return false;
     this.clearWorkspaceHistory(ws.id);
     return true;
+  }
+
+  deleteHistoryEntry(url: string, workspaceId?: string): void {
+    const ws = this.workspaces.find((w) => w.id === workspaceId) ?? this.getActiveWorkspace();
+    const scope = this.getWorkspaceHistoryScope(ws);
+    if (scope) this.history.deleteEntry(scope, url);
   }
 
   clearWorkspaceHistory(workspaceId?: string): void {
@@ -2250,7 +2256,7 @@ export class BrowserController {
       type: 'warning',
       title: 'Yedeği Sil',
       message: `${new Date(snapshot.timestamp).toLocaleString('tr-TR')} tarihli yedek silinsin mi?`,
-      detail: `Bu yedekte ${snapshot.workspaceCount} workspace ve ${snapshot.tabCount} sekme var. Silinen yedek geri getirilemez.`,
+      detail: `Bu yedekte ${snapshot.workspaceCount} alan ve ${snapshot.tabCount} sekme var. Silinen yedek geri getirilemez.`,
       buttons: ['Sil', 'İptal'],
       defaultId: 1,
       cancelId: 1,
@@ -2437,15 +2443,15 @@ export class BrowserController {
     const detail = ws.ephemeral
       ? 'Bu alandaki açık sekmeler ve geçici oturum verileri RAM\'den kalıcı olarak temizlenir. Süren indirmeler iptal edilir ve indirme listesi silinir; tamamlanan dosyalar diskte kalır.'
       : isIsolatedPersistent
-        ? 'Workspace düzeni silinmeden önce snapshot olarak yedeklenir. İşaretliyse bu izole alana ait çerez, oturum, izin ve geçmiş verileri kalıcı olarak temizlenir (ortak oturum etkilenmez).'
-        : 'Workspace düzeni silinmeden önce snapshot olarak yedeklenir. Bu alan ortak oturum kullandığı için ortak çerezler ve geçmiş korunur.';
+        ? 'Alanın düzeni silinmeden önce yedeklenir. İşaretliyse bu izole alana ait çerez, oturum, izin ve geçmiş verileri kalıcı olarak temizlenir (ortak oturum etkilenmez).'
+        : 'Alanın düzeni silinmeden önce yedeklenir. Bu alan ortak oturum kullandığı için ortak çerezler ve geçmiş korunur.';
 
     const res = await dialog.showMessageBox(this.window, {
       type: 'warning',
-      title: ws.ephemeral ? 'Gizli Alanı Kapat' : 'Workspace Sil',
+      title: ws.ephemeral ? 'Gizli Alanı Kapat' : 'Alanı Sil',
       message: ws.ephemeral
         ? `"${ws.name}" gizli alanı kapatılsın mı?`
-        : `"${ws.name}" workspace silinsin mi?`,
+        : `"${ws.name}" alanı silinsin mi?`,
       detail,
       ...(isIsolatedPersistent
         ? {
@@ -2467,7 +2473,7 @@ export class BrowserController {
       this.onToast(
         ws.ephemeral
           ? 'Gizli alan kapatıldı ama geçici verilerinin tamamı silinemedi. Orbit kapanınca silinir.'
-          : 'Workspace silindi (öncesi yedeklendi) ama oturum verilerinin tamamı silinemedi.'
+          : 'Alan silindi (öncesi yedeklendi) ama oturum verilerinin tamamı silinemedi.'
       );
       return true;
     }
@@ -2475,8 +2481,8 @@ export class BrowserController {
       ws.ephemeral
         ? 'Gizli alan kapatıldı.'
         : clearIsolatedData
-          ? 'Workspace ve oturum verileri silindi (öncesi yedeklendi).'
-          : 'Workspace silindi (öncesi yedeklendi).'
+          ? 'Alan ve oturum verileri silindi (öncesi yedeklendi).'
+          : 'Alan silindi (öncesi yedeklendi).'
     );
     return true;
   }

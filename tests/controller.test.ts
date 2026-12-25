@@ -1614,7 +1614,7 @@ test('ephemeral workspace tabs cannot move to normal workspaces or vice versa', 
 
     // Context menu hides move targets for ephemeral workspaces
     c.showTabContextMenu(privTab.id);
-    assert.equal(stub.menu.some((i) => i.label?.includes('Başka Workspace')), false);
+    assert.equal(stub.menu.some((i) => i.label?.includes('Başka Alana Taşı')), false);
   } finally {
     cleanup();
   }

@@ -157,7 +157,7 @@ export function showTabContextMenuPopup(
 ): void {
   const template: MenuItemConstructorOptions[] = [
     {
-      label: inSplitView ? 'Bölünmüş Ekranı Kapat' : 'Bölünmüş Ekranda Aç (Split View)',
+      label: inSplitView ? 'Bölünmüş Ekranı Kapat' : 'Bölünmüş Ekranda Aç',
       click: actions.toggleSplit,
     },
     { type: 'separator' },
@@ -218,7 +218,7 @@ export function showTabContextMenuPopup(
   if (!tab.essential && otherWorkspaces.length > 0) {
     template.push({ type: 'separator' });
     template.push({
-      label: 'Başka Workspace\'e Taşı',
+      label: 'Başka Alana Taşı',
       submenu: otherWorkspaces.map((ws) => ({
         label: menuText(ws.iconType === 'emoji' ? `${ws.icon} ${ws.name}` : ws.name),
         click: () => actions.moveToWorkspace(ws.id),
@@ -263,7 +263,7 @@ export function showWorkspaceContextMenuPopup(
     },
     {
       label: ws.isolated
-        ? 'Bu Workspace Çerez / Oturumunu Temizle...'
+        ? 'Bu Alanın Çerez ve Oturumunu Temizle...'
         : 'Ortak Oturum Çerezlerini Temizle...',
       click: actions.clearSession,
     },
@@ -275,7 +275,7 @@ export function showWorkspaceContextMenuPopup(
       {
         label: ws.ephemeral
           ? 'Gizli Alanı Kapat...'
-          : 'Workspace\'i Sil (Önce Otomatik Yedeklenir)...',
+          : 'Alanı Sil (Önce Otomatik Yedeklenir)...',
         click: actions.deleteWorkspace,
       }
     );

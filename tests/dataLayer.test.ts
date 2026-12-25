@@ -732,6 +732,31 @@ test('HistoryStore: a locked history.json is left alone and merged once it can b
   );
 });
 
+test('HistoryStore: one deleted entry leaves both files, also when the file was locked at that moment', (t) => {
+  const dir = tempDir(t);
+  silenceErrors(t);
+  const { filePath } = seedHistory(dir);
+  const store = new HistoryStore(dir);
+  store.recordVisit('ws-a', 'https://secret.example/', 'Secret');
+  store.saveImmediate();
+  store.saveImmediate(false, true);
+  store.deleteEntry('ws-b', 'https://secret.example/');
+  assert.ok(store.query('ws-a', '').some((e) => e.title === 'Secret'), 'another workspace keeps its own');
+  store.deleteEntry('ws-a', 'https://secret.example/');
+  for (const file of [filePath, `${filePath}.bak`]) {
+    assert.equal(fs.readFileSync(file, 'utf-8').includes('secret'), false, file);
+  }
+  store.dispose();
+
+  const lock = lockReads(t, [filePath], 'EPERM');
+  const late = new HistoryStore(dir);
+  const [first, ...rest] = late.query('ws-a', '');
+  late.deleteEntry('ws-a', first.url);
+  lock.release();
+  late.dispose();
+  assert.deepEqual(new HistoryStore(dir).query('ws-a', '').map((e) => e.url).sort(), rest.map((e) => e.url).sort());
+});
+
 test('HistoryStore: a locked .bak is not lost when history.json is unusable', (t) => {
   const dir = tempDir(t);
   silenceErrors(t);

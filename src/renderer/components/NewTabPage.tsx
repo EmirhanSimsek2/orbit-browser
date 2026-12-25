@@ -197,7 +197,7 @@ export const NewTabPage: React.FC<NewTabPageProps> = ({
             <span
               title={
                 workspace.isolated
-                  ? 'Çerez ve girişler yalnızca bu workspace içinde kalır'
+                  ? 'Çerez ve girişler yalnızca bu alanda kalır'
                   : 'Ortak oturum'
               }
             >

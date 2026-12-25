@@ -406,6 +406,7 @@ export interface OrbitAPI {
   // History & Closed Tabs
   getHistory: (query?: string, workspaceId?: string) => Promise<HistoryItem[]>;
   getClosedTabs: () => Promise<ClosedTabItem[]>;
+  deleteHistoryEntry: (url: string, workspaceId?: string) => Promise<void>;
   /** Asks for confirmation in the main process; resolves true only when history was cleared. */
   clearWorkspaceHistory: (workspaceId?: string) => Promise<boolean>;
 

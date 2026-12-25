@@ -23,6 +23,7 @@ import { useActionRunner } from '../hooks';
 import { ipcErrorText } from '../ipcError';
 import { Dialog } from './Dialog';
 import { PasswordSettings } from './PasswordSettings';
+import { handleTabListKeys } from '../tabListKeys';
 import { Switch } from './Switch';
 
 interface BackupSettingsModalProps {
@@ -135,7 +136,7 @@ export const BackupSettingsModal: React.FC<BackupSettingsModalProps> = ({
   const handleExport = () =>
     runExclusive('Dışa aktarılamadı.', async () => {
       const res = await window.orbit.exportBackupToFile();
-      if (res.ok) onToast('Workspace ve tema şablonları JSON olarak dışa aktarıldı.');
+      if (res.ok) onToast('Alanlar ve tema şablonları JSON olarak dışa aktarıldı.');
       else if (res.error) setError(`Dışa aktarılamadı: ${res.error}`);
     });
 
@@ -176,11 +177,12 @@ export const BackupSettingsModal: React.FC<BackupSettingsModalProps> = ({
         </button>
       </div>
 
-      <div className="modal-tabs" role="tablist">
+      <div className="modal-tabs" role="tablist" onKeyDown={(e) => handleTabListKeys(e, true)}>
         <button
           type="button"
           role="tab"
           aria-selected={tab === 'backup'}
+          tabIndex={tab === 'backup' ? 0 : -1}
           className={`modal-tab ${tab === 'backup' ? 'active' : ''}`}
           onClick={() => setTab('backup')}
         >
@@ -190,6 +192,7 @@ export const BackupSettingsModal: React.FC<BackupSettingsModalProps> = ({
           type="button"
           role="tab"
           aria-selected={tab === 'performance'}
+          tabIndex={tab === 'performance' ? 0 : -1}
           className={`modal-tab ${tab === 'performance' ? 'active' : ''}`}
           onClick={() => setTab('performance')}
         >
@@ -199,6 +202,7 @@ export const BackupSettingsModal: React.FC<BackupSettingsModalProps> = ({
           type="button"
           role="tab"
           aria-selected={tab === 'passwords'}
+          tabIndex={tab === 'passwords' ? 0 : -1}
           className={`modal-tab ${tab === 'passwords' ? 'active' : ''}`}
           onClick={() => setTab('passwords')}
         >
@@ -293,7 +297,7 @@ export const BackupSettingsModal: React.FC<BackupSettingsModalProps> = ({
                       {snap.pinned && <span className="snapshot-pin">Korumalı</span>}
                     </div>
                     <div className="setting-desc">
-                      {snap.workspaceCount} workspace · {snap.tabCount} sekme ·{' '}
+                      {snap.workspaceCount} alan · {snap.tabCount} sekme ·{' '}
                       {Math.max(1, Math.round(snap.sizeBytes / 1024))} KB
                     </div>
                   </div>
@@ -339,14 +343,14 @@ export const BackupSettingsModal: React.FC<BackupSettingsModalProps> = ({
 
             <div className="setting-row">
               <div>
-                <div className="setting-title">Workspace değiştirince eski alanı uyut</div>
+                <div className="setting-title">Alan değiştirince eski alanı uyut</div>
                 <div className="setting-desc">
                   Başka bir alana geçtiğinizde ayrıldığınız alandaki pasif (sabitlenmemiş) sekmeleri hemen uyutur.
                 </div>
               </div>
               <Switch
                 checked={settings.sleepOnWorkspaceSwitch}
-                label="Workspace değiştirince eski alanı uyut"
+                label="Alan değiştirince eski alanı uyut"
                 onChange={(sleepOnWorkspaceSwitch) => updateSettings({ sleepOnWorkspaceSwitch })}
               />
             </div>
@@ -475,7 +479,7 @@ export const BackupSettingsModal: React.FC<BackupSettingsModalProps> = ({
 
       <div className="modal-foot">
         <span style={{ fontSize: 'var(--fs-xs)', color: 'var(--muted)' }}>
-          Orbit Browser · Ctrl+K Komut Paleti · Ctrl+L Omnibar · Alt+S Kenar Çubuğu · Alt+1..9 Workspace
+          Orbit Browser · Ctrl+K Komut Paleti · Ctrl+L Adres Çubuğu · Alt+S Kenar Çubuğu · Alt+1..9 Alanlar
         </span>
         <button type="button" className="btn primary" onClick={onClose}>
           Tamam

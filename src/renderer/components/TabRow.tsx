@@ -33,6 +33,8 @@ interface TabRowProps {
   collapsed: boolean;
   indented: boolean;
   isActive: boolean;
+  /** The only row of the list that the Tab key stops at; arrow keys move on from there. */
+  isTabStop: boolean;
   isInSplit: boolean;
   isDragOver: boolean;
   // Handlers must keep a stable identity, otherwise memo() is pointless
@@ -48,6 +50,7 @@ export const TabRow = memo<TabRowProps>(function TabRow({
   collapsed,
   indented,
   isActive,
+  isTabStop,
   isInSplit,
   isDragOver,
   onDragStart,
@@ -85,9 +88,12 @@ export const TabRow = memo<TabRowProps>(function TabRow({
         role="tab"
         aria-selected={isActive}
         aria-label={tab.sleeping && tab.url ? `${title} (uyuyor)` : title}
-        tabIndex={0}
+        aria-keyshortcuts="Delete"
+        tabIndex={isTabStop ? 0 : -1}
         onKeyDown={(e) => {
-          if (e.key === 'Enter' || e.key === ' ') {
+          if (e.key === 'Delete') {
+            void window.orbit.closeTab(tab.id);
+          } else if (e.key === 'Enter' || e.key === ' ') {
             e.preventDefault();
             void window.orbit.activateTab(tab.id);
           }
@@ -134,6 +140,7 @@ export const TabRow = memo<TabRowProps>(function TabRow({
             type="button"
             className="tab-mini"
             aria-label={`${title} sekmesini kapat`}
+            tabIndex={isTabStop ? 0 : -1}
             title="Kapat (Ctrl+W)"
             onClick={(e) => {
               e.stopPropagation();

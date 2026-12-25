@@ -137,6 +137,8 @@ const api: OrbitAPI = {
 
   getHistory: (query, workspaceId) => ipcRenderer.invoke(IPC.GET_HISTORY, query, workspaceId),
   getClosedTabs: () => ipcRenderer.invoke(IPC.GET_CLOSED_TABS),
+  deleteHistoryEntry: (url, workspaceId) =>
+    ipcRenderer.invoke(IPC.DELETE_HISTORY_ENTRY, url, workspaceId),
   clearWorkspaceHistory: (workspaceId) =>
     ipcRenderer.invoke(IPC.CLEAR_WORKSPACE_HISTORY, workspaceId),
 

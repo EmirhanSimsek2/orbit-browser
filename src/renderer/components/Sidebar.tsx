@@ -2,14 +2,12 @@ import React, { memo, useEffect, useMemo, useRef, useState } from 'react';
 import {
   Bookmark,
   ChevronDown,
-  ChevronRight,
   ChevronUp,
   Clock,
   Code2,
   Cpu,
   Download,
   ExternalLink,
-  Folder,
   FolderOpen,
   FolderPlus,
   Globe,
@@ -41,6 +39,8 @@ import type {
 import { getWorkspaceAccentPreview } from '../../shared/themeModel';
 import { bookmarkUrlKey } from '../../shared/urlKey';
 import { useStableCallback } from '../hooks';
+import { handleTabListKeys } from '../tabListKeys';
+import { FolderRow } from './FolderRow';
 import { MediaAccessButton, TabRow } from './TabRow';
 import { WorkspaceIcon } from './WorkspaceIcon';
 
@@ -302,6 +302,20 @@ const SidebarImpl: React.FC<SidebarProps> = ({
   const wsFolders = folders.filter((f) => f.workspaceId === activeWorkspace.id);
   const rootRegularTabs = wsTabs.filter((t) => !t.pinned && !t.folderId);
 
+  // Each tab list has one Tab stop: the active tab, or the first one when the active tab is not in that list
+  const listedTabs = [
+    ...pinnedTabs,
+    ...(collapsed
+      ? wsTabs.filter((t) => !t.pinned)
+      : [
+          ...wsFolders.flatMap((f) => (f.collapsed ? [] : wsTabs.filter((t) => !t.pinned && t.folderId === f.id))),
+          ...rootRegularTabs,
+        ]),
+  ];
+  const tabStopOf = (list: Tab[]) => (list.find((t) => t.id === activeWorkspace.activeTabId) ?? list[0])?.id;
+  const listTabStop = tabStopOf(listedTabs);
+  const essentialTabStop = tabStopOf(essentialTabs);
+
   const isHttps = (activeTab?.url || '').startsWith('https://');
   const currentHost = getHost(activeTab?.url);
   const isSiteAllowlisted = Boolean(currentHost && adBlockAllowlist.includes(currentHost));
@@ -383,6 +397,7 @@ const SidebarImpl: React.FC<SidebarProps> = ({
       collapsed={collapsed}
       indented={indented}
       isActive={activeWorkspace.activeTabId === tab.id}
+      isTabStop={tab.id === listTabStop}
       isInSplit={Boolean(activeWorkspace.splitTabIds?.includes(tab.id))}
       isDragOver={dragOverTabId === tab.id}
       onDragStart={handleTabDragStart}
@@ -459,7 +474,7 @@ const SidebarImpl: React.FC<SidebarProps> = ({
 
         {/* Essentials Bar (Global Always-Pinned Top Tiles Across ALL Workspaces) */}
         {essentialTabs.length > 0 && (
-          <div className={`essentials-grid ${collapsed ? 'collapsed-grid' : ''}`} role="tablist" aria-label="Essentials sekmeleri">
+          <div className={`essentials-grid ${collapsed ? 'collapsed-grid' : ''}`} role="tablist" aria-label="Essentials sekmeleri" onKeyDown={handleTabListKeys}>
             {essentialTabs.map((tab) => {
               const isActive = activeWorkspace.activeTabId === tab.id;
               return (
@@ -467,9 +482,10 @@ const SidebarImpl: React.FC<SidebarProps> = ({
                   key={tab.id}
                   role="tab"
                   aria-selected={isActive}
-                  aria-label={tab.title || 'Essential sekme'}
+                  aria-label={tab.title || 'Essentials sekmesi'}
+                  tabIndex={tab.id === essentialTabStop ? 0 : -1}
                   className={`essential-tile ${isActive ? 'active' : ''}`}
-                  title={`${tab.title} (Essential — Tüm alanlarda sabit)\nSağ tık: çıkar / böl`}
+                  title={`${tab.title} (Essentials — Tüm alanlarda sabit)\nSağ tık: çıkar / böl`}
                   onClick={() => void window.orbit.activateTab(tab.id)}
                   onAuxClick={(e) => {
                     if (e.button === 1) {
@@ -524,8 +540,8 @@ const SidebarImpl: React.FC<SidebarProps> = ({
             </div>
             <button
               className="micro-btn"
-              aria-label="Workspace ve Tema Stüdyosu"
-              title="Workspace & Tema Stüdyosu"
+              aria-label="Alan ve Tema Stüdyosu"
+              title="Alan & Tema Stüdyosu"
               onClick={() => onEditWorkspace(activeWorkspace)}
             >
               <Palette size={14} />
@@ -604,6 +620,7 @@ const SidebarImpl: React.FC<SidebarProps> = ({
           className={`tabs-scroll ${collapsed ? 'collapsed-list' : ''}`}
           role="tablist"
           aria-label="Sekmeler"
+          onKeyDown={handleTabListKeys}
         >
           {pinnedTabs.length > 0 && (
             <>
@@ -617,6 +634,7 @@ const SidebarImpl: React.FC<SidebarProps> = ({
                       role="tab"
                       aria-selected={isActive}
                       aria-label={tab.title || 'Sabit sekme'}
+                      tabIndex={tab.id === listTabStop ? 0 : -1}
                       draggable
                       className={`pinned-tile ${isActive ? 'active' : ''} ${tab.sleeping ? 'sleeping' : ''}`}
                       title={`${tab.title}${tab.sleeping ? ' (Uyuyor)' : ''}`}
@@ -647,11 +665,12 @@ const SidebarImpl: React.FC<SidebarProps> = ({
           {!collapsed &&
             wsFolders.map((folder) => {
               const fTabs = wsTabs.filter((t) => !t.pinned && t.folderId === folder.id);
-              const isDrop = dragOverFolderId === folder.id;
               return (
                 <div key={folder.id} className="folder-block">
-                  <div
-                    className={`folder-row ${isDrop ? 'drag-over-folder' : ''}`}
+                  <FolderRow
+                    folder={folder}
+                    tabCount={fTabs.length}
+                    isDropTarget={dragOverFolderId === folder.id}
                     onDragOver={(e) => {
                       if (dragTabId) {
                         e.preventDefault();
@@ -663,37 +682,11 @@ const SidebarImpl: React.FC<SidebarProps> = ({
                     }}
                     onDrop={(e) => {
                       e.preventDefault();
-                      if (dragTabId) {
-                        void window.orbit.setTabFolder(dragTabId, folder.id);
-                      }
+                      if (dragTabId) void window.orbit.setTabFolder(dragTabId, folder.id);
                       setDragTabId(null);
                       setDragOverFolderId(null);
                     }}
-                  >
-                    <button
-                      type="button"
-                      className="folder-toggle"
-                      aria-expanded={!folder.collapsed}
-                      aria-label={`${folder.name} klasörü (${fTabs.length} sekme)`}
-                      onClick={() =>
-                        void window.orbit.updateFolder(folder.id, { collapsed: !folder.collapsed })
-                      }
-                    >
-                      {folder.collapsed ? <ChevronRight size={12} /> : <ChevronDown size={12} />}
-                      <Folder size={13} style={{ color: 'var(--accent)', flexShrink: 0 }} />
-                      <span className="folder-name">{folder.name}</span>
-                      <span className="folder-count">{fTabs.length}</span>
-                    </button>
-                    <button
-                      type="button"
-                      className="tab-mini"
-                      aria-label={`${folder.name} klasörünü kaldır (sekmeler korunur)`}
-                      title="Klasörü kaldır (sekmeler korunur)"
-                      onClick={() => void window.orbit.deleteFolder(folder.id)}
-                    >
-                      <X size={11} />
-                    </button>
-                  </div>
+                  />
                   {!folder.collapsed && fTabs.map((t) => renderTabRow(t, true))}
                 </div>
               );
@@ -887,23 +880,40 @@ const SidebarImpl: React.FC<SidebarProps> = ({
                   <div className="download-meta">Kayıtlı geçmiş yok.</div>
                 ) : (
                   historyItems.slice(0, listLimit * HISTORY_PAGE).map((item) => (
-                    <button
-                      key={item.url}
-                      type="button"
-                      className="history-row"
-                      title={item.url}
-                      onClick={() => {
-                        void window.orbit.createTab(activeWorkspace.id, item.url, true);
-                        setDrawer('none');
-                      }}
-                    >
-                      {item.favicon ? (
-                        <img className="tab-favicon" src={item.favicon} alt="" />
-                      ) : (
-                        <Globe size={12} />
-                      )}
-                      <span className="history-title">{item.title}</span>
-                    </button>
+                    <div key={item.url} className="history-item">
+                      <button
+                        type="button"
+                        className="history-row"
+                        title={item.url}
+                        onClick={() => {
+                          void window.orbit.createTab(activeWorkspace.id, item.url, true);
+                          setDrawer('none');
+                        }}
+                      >
+                        {item.favicon ? (
+                          <img className="tab-favicon" src={item.favicon} alt="" />
+                        ) : (
+                          <Globe size={12} />
+                        )}
+                        <span className="history-title">{item.title}</span>
+                      </button>
+                      <button
+                        type="button"
+                        className="tab-mini"
+                        aria-label={`${item.title} kaydını geçmişten sil`}
+                        title="Geçmişten sil"
+                        onClick={async () => {
+                          try {
+                            await window.orbit.deleteHistoryEntry(item.url, activeWorkspace.id);
+                            setHistoryItems((items) => items.filter((i) => i.url !== item.url));
+                          } catch {
+                            onToast?.('Geçmiş kaydı silinemedi.');
+                          }
+                        }}
+                      >
+                        <X size={11} />
+                      </button>
+                    </div>
                   ))
                 )}
                 {historyItems.length > listLimit * HISTORY_PAGE && (
@@ -1042,7 +1052,7 @@ const SidebarImpl: React.FC<SidebarProps> = ({
                 draggable
                 className={`ws-rail-btn ${isActive ? 'active' : ''} ${isDragging ? 'is-dragging' : ''} ${isDropTarget ? 'drag-over-ws' : ''}`}
                 style={{ ['--ws-accent' as string]: accent }}
-                aria-label={`${ws.name} workspace'i`}
+                aria-label={`${ws.name} alanı`}
                 aria-current={isActive ? 'true' : undefined}
                 title={`${ws.name} (Alt+${idx + 1})${ws.ephemeral ? ' · Gizli alan (geçici)' : ws.isolated ? ' · İzole' : ''}\nSürükle: sırala · Sağ tık: tema / düzenle`}
                 onDragStart={(e) => {
@@ -1104,8 +1114,8 @@ const SidebarImpl: React.FC<SidebarProps> = ({
           })}
           <button
             className="ws-rail-btn"
-            aria-label="Yeni workspace oluştur"
-            title="Yeni Workspace Oluştur"
+            aria-label="Yeni alan oluştur"
+            title="Yeni Alan Oluştur"
             onClick={onOpenNewWorkspace}
           >
             <Plus size={14} />
@@ -1189,7 +1199,7 @@ const SidebarImpl: React.FC<SidebarProps> = ({
           <button
             className="micro-btn"
             aria-label="Yedekleme ve ayarlar"
-            title="Yedekleme (Snapshots) & Ayarlar"
+            title="Yedekleme & Ayarlar"
             onClick={onOpenSettings}
           >
             <Settings size={14} />

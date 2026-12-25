@@ -46,6 +46,7 @@ import {
 import { trimIcon } from '../../shared/text';
 import { useActionRunner } from '../hooks';
 import { Dialog } from './Dialog';
+import { handleTabListKeys } from '../tabListKeys';
 import { Switch } from './Switch';
 import { WorkspaceIcon } from './WorkspaceIcon';
 
@@ -278,7 +279,7 @@ export const WorkspaceModal: React.FC<WorkspaceModalProps> = ({
     if (saving) return;
     setSaving(true);
     setConfirmDiscard(false);
-    await run('Workspace kaydedilemedi.', async () => {
+    await run('Alan kaydedilemedi.', async () => {
       const saved = await onSave({
         name: name.trim() || (ephemeral ? 'Gizli Alan' : 'Yeni Alan'),
         iconType,
@@ -322,34 +323,36 @@ export const WorkspaceModal: React.FC<WorkspaceModalProps> = ({
 
   return (
     <Dialog
-      label={mode === 'create' ? 'Yeni workspace' : `${workspace?.name || 'Workspace'} ayarları`}
+      label={mode === 'create' ? 'Yeni alan' : `${workspace?.name || 'Alan'} ayarları`}
       onClose={tryClose}
       onSubmit={(e) => void handleSubmit(e)}
     >
       <div className="modal-head">
         <h2>
           <WorkspaceIcon iconType={iconType} icon={icon} color={iconColor} size={18} />
-          {mode === 'create' ? 'Yeni Workspace' : workspace?.name || 'Workspace'}
+          {mode === 'create' ? 'Yeni Alan' : workspace?.name || 'Alan'}
         </h2>
         <button type="button" className="micro-btn" aria-label="Pencereyi kapat" title="Kapat (Esc)" onClick={tryClose}>
           <X size={16} />
         </button>
       </div>
 
-      <div className="modal-tabs" role="tablist">
+      <div className="modal-tabs" role="tablist" onKeyDown={(e) => handleTabListKeys(e, true)}>
         <button
           type="button"
           role="tab"
           aria-selected={activeTab === 'general'}
+          tabIndex={activeTab === 'general' ? 0 : -1}
           className={`modal-tab ${activeTab === 'general' ? 'active' : ''}`}
           onClick={() => setActiveTab('general')}
         >
-          <Sliders size={14} /> Genel & Container
+          <Sliders size={14} /> Genel & Oturum
         </button>
         <button
           type="button"
           role="tab"
           aria-selected={activeTab === 'theme'}
+          tabIndex={activeTab === 'theme' ? 0 : -1}
           className={`modal-tab ${activeTab === 'theme' ? 'active' : ''}`}
           onClick={() => setActiveTab('theme')}
         >
@@ -368,7 +371,7 @@ export const WorkspaceModal: React.FC<WorkspaceModalProps> = ({
           <>
             <div className="field">
               <label className="field-label" htmlFor={`${fieldId}-name`}>
-                Workspace adı
+                Alan adı
               </label>
               <input
                 id={`${fieldId}-name`}
@@ -530,16 +533,16 @@ export const WorkspaceModal: React.FC<WorkspaceModalProps> = ({
               <div>
                 <div className="setting-title" style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
                   <ShieldCheck size={14} style={{ color: 'var(--accent)' }} />
-                  Container izolasyonu (ayrı oturum ve çerezler)
+                  Ayrı oturum (kendi girişleri ve çerezleri)
                 </div>
                 <div className="setting-desc">
-                  Açıkken bu workspace içindeki hesap girişleri diğer workspace'lerden tamamen bağımsız saklanır.
+                  Açıkken bu alandaki hesap girişleri diğer alanlardan tamamen bağımsız saklanır.
                 </div>
               </div>
               <Switch
                 checked={isolated || ephemeral}
                 disabled={ephemeral}
-                label="Container izolasyonu"
+                label="Ayrı oturum"
                 onChange={() => {
                   setDirty(true);
                   setIsolated((v) => !v);
@@ -552,7 +555,7 @@ export const WorkspaceModal: React.FC<WorkspaceModalProps> = ({
                 <div>
                   <div className="setting-title" style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
                     <EyeOff size={14} style={{ color: 'var(--accent)' }} />
-                    Geçici gizli alan (Incognito)
+                    Geçici gizli alan
                   </div>
                   <div className="setting-desc">
                     Çerezler, izinler ve geçmiş yalnızca RAM'de tutulur; alan kapatılınca tamamen silinir.
@@ -579,7 +582,7 @@ export const WorkspaceModal: React.FC<WorkspaceModalProps> = ({
                 <div>
                   <div className="setting-title">Site izinlerini sıfırla</div>
                   <div className="setting-desc">
-                    Bu workspace için hatırlanan kamera, mikrofon, konum ve bildirim izin kararlarını temizler.
+                    Bu alan için hatırlanan kamera, mikrofon, konum ve bildirim izin kararlarını temizler.
                   </div>
                 </div>
                 <button
@@ -598,12 +601,12 @@ export const WorkspaceModal: React.FC<WorkspaceModalProps> = ({
               <div className="setting-row">
                 <div>
                   <div className="setting-title">
-                    {isolated ? 'Bu workspace oturumunu temizle' : 'Ortak oturumu temizle'}
+                    {isolated ? 'Bu alanın oturumunu temizle' : 'Ortak oturumu temizle'}
                   </div>
                   <div className="setting-desc">
                     {isolated
                       ? 'Yalnızca bu alandaki çerez ve önbelleği siler; onay istenir.'
-                      : 'Dikkat: Bu workspace ortak oturum kullandığı için diğer ortak workspace çerezleri de temizlenir.'}
+                      : 'Dikkat: Bu alan ortak oturum kullandığı için ortak oturumdaki diğer alanların çerezleri de temizlenir.'}
                   </div>
                 </div>
                 <button
@@ -1120,12 +1123,12 @@ export const WorkspaceModal: React.FC<WorkspaceModalProps> = ({
               type="button"
               className="btn danger sm"
               onClick={() =>
-                void run('Workspace silinemedi.', async () => {
+                void run('Alan silinemedi.', async () => {
                   if (await onDelete(workspace.id)) onClose();
                 })
               }
             >
-              <Trash2 size={13} /> Workspace'i Sil
+              <Trash2 size={13} /> Alanı Sil
             </button>
           )}
         </div>

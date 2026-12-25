@@ -534,7 +534,7 @@ export const App: React.FC = () => {
       },
       {
         id: 'cmd-split',
-        label: activeSplitPair ? 'Bölünmüş ekranı kapat (Split View)' : 'Bölünmüş ekranı aç (Split View)',
+        label: activeSplitPair ? 'Bölünmüş ekranı kapat' : 'Bölünmüş ekranı aç',
         keywords: 'split view böl yan yana iki sekme',
         run: handleToggleSplit,
       },
@@ -550,19 +550,19 @@ export const App: React.FC = () => {
         : []),
       {
         id: 'cmd-theme',
-        label: 'Aktif workspace temasını düzenle (Tema Stüdyosu)',
+        label: 'Aktif alanın temasını düzenle (Tema Stüdyosu)',
         keywords: 'tema theme studio renk palet',
         run: () => openWsModal('edit', activeWorkspace),
       },
       {
         id: 'cmd-new-ws',
-        label: 'Yeni workspace oluştur',
+        label: 'Yeni alan oluştur',
         keywords: 'workspace yeni alan container',
         run: () => openWsModal('create'),
       },
       {
         id: 'cmd-new-ephemeral-ws',
-        label: 'Yeni gizli workspace aç (Incognito)',
+        label: 'Yeni gizli alan aç',
         hint: 'Ctrl+Shift+N',
         keywords: 'gizli incognito geçici private ram',
         run: async () => {
@@ -639,7 +639,7 @@ export const App: React.FC = () => {
       },
       {
         id: 'cmd-snapshot',
-        label: 'Şimdi anlık yedek (Snapshot) al',
+        label: 'Şimdi anlık yedek al',
         keywords: 'yedek backup snapshot kaydet',
         run: async () => {
           const snap = await window.orbit.createSnapshot('manual');
@@ -675,7 +675,7 @@ export const App: React.FC = () => {
         .filter(({ w }) => w.id !== activeWorkspace.id)
         .map(({ w, idx }) => ({
           id: `cmd-ws-${w.id}`,
-          label: `Workspace'e geç: ${w.name}`,
+          label: `Alana geç: ${w.name}`,
           hint: `Alt+${idx + 1}`,
           keywords: `workspace geç ${w.name}`,
           run: () => void window.orbit.switchWorkspace(w.id),
@@ -892,7 +892,7 @@ export const App: React.FC = () => {
               className={`micro-btn ${activeSplitPair ? 'is-accent' : ''}`}
               aria-label={activeSplitPair ? 'Bölünmüş ekranı kapat' : 'Bölünmüş ekranı aç'}
               aria-pressed={Boolean(activeSplitPair)}
-              title={activeSplitPair ? 'Bölünmüş ekranı kapat' : 'Bölünmüş ekran (Split View)'}
+              title={activeSplitPair ? 'Bölünmüş ekranı kapat' : 'Bölünmüş ekran'}
               onClick={handleToggleSplit}
             >
               <Columns2 size={13.5} />
@@ -914,7 +914,7 @@ export const App: React.FC = () => {
               <button
                 type="button"
                 className="strip-domain-pill no-drag"
-                title="Omnibar'ı aç (Ctrl+L) · Komut Paleti (Ctrl+K)"
+                title="Adres çubuğunu aç (Ctrl+L) · Komut Paleti (Ctrl+K)"
                 onClick={() => openOmnibarWith(activeTab?.url || '')}
               >
                 {isHttps ? <Lock size={11} /> : <Globe size={11} />}
@@ -1120,7 +1120,7 @@ export const App: React.FC = () => {
           onSave={async (data) => {
             if (wsModal.mode === 'create') {
               await window.orbit.createWorkspace(data);
-              showToast(`"${data.name}" workspace oluşturuldu.`);
+              showToast(`"${data.name}" alanı oluşturuldu.`);
             } else if (wsModal.workspace) {
               // null: the user declined main's warning about switching to the shared session
               const saved = await window.orbit.updateWorkspace({ id: wsModal.workspace.id, ...data });

@@ -15,6 +15,7 @@ import { createInitialState, sanitizeState, type SanitizeReport } from '../src/m
 import { isRunnableFile } from '../src/main/tabPolicy';
 import { resolveUserNavigation } from '../src/main/urlUtils';
 import { MAX_SHORTCUTS, MAX_THEME_TEMPLATES } from '../src/shared/themeModel';
+import { nextTabIndex } from '../src/renderer/tabListKeys';
 import { trimIcon } from '../src/shared/text';
 
 test('menu labels show & instead of underlining the next letter', () => {
@@ -259,6 +260,29 @@ test('a workspace icon keeps whole emoji, and the names of built-in icons are no
       c.createWorkspace({ name: 'X', iconType, icon, isolated: true, appearance }).icon;
     assert.equal(make('lucide', 'graduation-cap'), 'graduation-cap');
     assert.equal(make('emoji', '👨‍👩‍👧‍👦'), '👨‍👩‍👧‍👦');
+  } finally {
+    cleanup();
+  }
+});
+
+test('arrow keys, Home and End move through a tab list', () => {
+  assert.equal(nextTabIndex('ArrowDown', 2, 3), 0);
+  assert.equal(nextTabIndex('ArrowUp', 0, 3), 2);
+  assert.equal(nextTabIndex('Home', 2, 3), 0);
+  assert.equal(nextTabIndex('End', 0, 3), 2);
+  assert.equal(nextTabIndex('a', 0, 3), null);
+  assert.equal(nextTabIndex('ArrowDown', -1, 3), null);
+});
+
+test('a folder can be renamed, an empty name is ignored', () => {
+  const { c, cleanup } = setup();
+  try {
+    const folder = c.createFolder(c.getState().activeWorkspaceId, 'Eski');
+    const name = () => c.getState().folders.find((f) => f.id === folder?.id)?.name;
+    c.updateFolder(folder!.id, { name: '  Yeni  ' });
+    assert.equal(name(), 'Yeni');
+    c.updateFolder(folder!.id, { name: '   ' });
+    assert.equal(name(), 'Yeni');
   } finally {
     cleanup();
   }

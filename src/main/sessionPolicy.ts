@@ -772,7 +772,7 @@ export class SessionPolicy {
           ? `${formatSiteForPrompt(origin)} (${formatSiteForPrompt(embedderHost)} sayfasının içinde) şu izni istiyor: ${label}`
           : `${formatSiteForPrompt(origin)} şu izni istiyor: ${label}`,
         detail:
-          '"İzin Ver" ve "Reddet" yalnızca aktif workspace konteyneri için hatırlanır. "Şimdi Değil" hatırlanmaz; site en erken bir dakika sonra yeniden sorabilir.',
+          '"İzin Ver" ve "Reddet" yalnızca bu alanın oturumu için hatırlanır. "Şimdi Değil" hatırlanmaz; site en erken bir dakika sonra yeniden sorabilir.',
         buttons: ['İzin Ver', 'Reddet', 'Şimdi Değil'],
         defaultId: 2,
         cancelId: 2,
