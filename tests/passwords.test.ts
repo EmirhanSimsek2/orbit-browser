@@ -42,7 +42,6 @@ function setup() {
       onShortcut: () => undefined,
       onToast: (m) => void toasts.push(m),
       onFindResult: () => undefined,
-      onFullscreenChanged: () => undefined,
       onAuthRequired: () => undefined,
       onAuthCancelled: () => undefined,
       onScreenShareRequested: () => undefined,

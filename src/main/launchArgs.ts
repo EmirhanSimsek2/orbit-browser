@@ -2,6 +2,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { sanitizePageUrl } from './urlUtils';
+import { normalizeFilePathForCompare } from './fileUtils';
 
 const BROWSER_FILE_EXTENSIONS = new Set([
   '.htm',
@@ -20,11 +21,6 @@ export interface ExtractLaunchUrlsOptions {
   appPath?: string;
   cwd?: string;
   isExistingFile?: (filePath: string) => boolean;
-}
-
-function normalizePathForCompare(p: string): string {
-  const resolved = path.resolve(p);
-  return process.platform === 'win32' ? resolved.toLowerCase() : resolved;
 }
 
 function defaultIsExistingFile(filePath: string): boolean {
@@ -93,10 +89,10 @@ export function extractLaunchUrls(
   const isPackaged = Boolean(opts.isPackaged);
   const baseDir = opts.cwd || opts.appPath || process.cwd();
   const normalizedAppPath =
-    !isPackaged && opts.appPath ? normalizePathForCompare(opts.appPath) : null;
+    !isPackaged && opts.appPath ? normalizeFilePathForCompare(opts.appPath) : null;
   const normalizedMainEntry =
     !isPackaged && opts.appPath
-      ? normalizePathForCompare(path.join(opts.appPath, 'dist', 'main', 'index.js'))
+      ? normalizeFilePathForCompare(path.join(opts.appPath, 'dist', 'main', 'index.js'))
       : null;
 
   const result: string[] = [];
@@ -120,7 +116,7 @@ export function extractLaunchUrls(
     if (!isPackaged && normalizedAppPath) {
       if (trimmed === '.') continue;
       if (!/^[a-z]{2,}[a-z0-9+.-]*:/i.test(trimmed)) {
-        const normalizedArg = normalizePathForCompare(path.resolve(baseDir, trimmed));
+        const normalizedArg = normalizeFilePathForCompare(path.resolve(baseDir, trimmed));
         if (normalizedArg === normalizedAppPath || normalizedArg === normalizedMainEntry) {
           continue;
         }

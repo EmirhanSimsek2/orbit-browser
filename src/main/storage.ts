@@ -24,6 +24,7 @@ import {
   MAX_THEME_TEMPLATES,
   normalizeAppearance,
 } from '../shared/themeModel';
+import { asidePath, quarantineCorruptFile, readFileWithRetrySync, writeFileAtomicSync } from './fileUtils';
 import { trimIcon } from '../shared/text';
 import { MAX_SPLIT_RATIO, MIN_SPLIT_RATIO } from '../shared/splitView';
 import {
@@ -41,7 +42,6 @@ const MAX_CRITICAL_SNAPSHOTS = 15;
 const MAX_MANUAL_SNAPSHOTS = 15;
 const MAX_PRE_SANITIZE_COPIES = 3;
 const SAVE_RETRY_DELAYS_MS = [2000, 5000, 15000, 30000]; // the last one repeats
-const READ_RETRY_DELAYS_MS = [20, 40, 80, 160, 300];
 const CRITICAL_PROTECTED_REASONS = new Set([
   'before-delete-workspace',
   'before-restore',
@@ -692,100 +692,6 @@ export function sanitizeState(raw: unknown, opts: SanitizeOptions = {}): Persist
   };
 }
 
-function sleepSync(ms: number): void {
-  try {
-    const buf = new Int32Array(new SharedArrayBuffer(4));
-    Atomics.wait(buf, 0, 0, ms);
-  } catch {
-    // SharedArrayBuffer unavailable in restricted environments; retry immediately without busy-waiting
-  }
-}
-
-function isTransientLockError(err: unknown): boolean {
-  const code = (err as NodeJS.ErrnoException | null)?.code;
-  return code === 'EPERM' || code === 'EBUSY' || code === 'EACCES';
-}
-
-export type FileReadResult =
-  | { status: 'ok'; raw: string }
-  | { status: 'missing' }
-  | { status: 'unreadable'; error: unknown };
-
-/**
- * Read a text file, waiting briefly for antivirus/backup locks to clear.
- * `unreadable` says nothing about the content, so callers must not treat the file as corrupt.
- */
-export function readFileWithRetrySync(
-  filePath: string,
-  retryDelaysMs: readonly number[] = READ_RETRY_DELAYS_MS
-): FileReadResult {
-  for (let attempt = 0; ; attempt++) {
-    try {
-      return { status: 'ok', raw: fs.readFileSync(filePath, 'utf-8') };
-    } catch (error) {
-      if ((error as NodeJS.ErrnoException)?.code === 'ENOENT') return { status: 'missing' };
-      if (!isTransientLockError(error) || attempt >= retryDelaysMs.length) {
-        return { status: 'unreadable', error };
-      }
-      sleepSync(retryDelaysMs[attempt]);
-    }
-  }
-}
-
-/** `<file>.<label>-<timestamp>`, with a suffix when that name is already taken. */
-export function asidePath(filePath: string, label: string): string {
-  const base = `${filePath}.${label}-${Date.now()}`;
-  let candidate = base;
-  for (let n = 1; fs.existsSync(candidate); n++) candidate = `${base}-${n}`;
-  return candidate;
-}
-
-export function writeFileAtomicSync(destPath: string, content: string | Uint8Array): void {
-  const tmpPath = `${destPath}.${process.pid}.${Date.now()}.${Math.random().toString(36).slice(2, 6)}.tmp`;
-  const fd = fs.openSync(tmpPath, 'w');
-  try {
-    // Unlike writeSync, writeFileSync loops until every byte is written. Bytes have no encoding.
-    fs.writeFileSync(fd, content, typeof content === 'string' ? 'utf-8' : undefined);
-    fs.fsyncSync(fd);
-  } catch (err) {
-    try {
-      fs.closeSync(fd);
-    } catch {
-      // ignore close failure
-    }
-    try {
-      fs.unlinkSync(tmpPath);
-    } catch {
-      // ignore cleanup failure
-    }
-    throw err;
-  }
-  fs.closeSync(fd);
-
-  // Retry transient Windows EPERM / EBUSY locks (e.g. Windows Defender scanning)
-  const maxAttempts = 4;
-  let lastErr: unknown = null;
-  for (let attempt = 0; attempt < maxAttempts; attempt++) {
-    try {
-      fs.renameSync(tmpPath, destPath);
-      return;
-    } catch (err) {
-      lastErr = err;
-      if (!isTransientLockError(err)) {
-        break;
-      }
-      sleepSync(15 * (attempt + 1));
-    }
-  }
-
-  try {
-    fs.unlinkSync(tmpPath);
-  } catch {
-    // ignore cleanup failure
-  }
-  throw lastErr;
-}
-
 // Names produced by writeFileAtomicSync (and the adblock cache): <file>.<pid>.<ms>[.<random>].tmp
 const ORPHAN_TMP_RE = /\.\d+\.\d{13}(\.[a-z0-9]{0,4})?\.tmp$/;
 
@@ -905,17 +811,6 @@ export class StorageEngine {
     }
   }
 
-  private quarantineCorruptFile(filePath: string): boolean {
-    try {
-      if (!fs.existsSync(filePath)) return true;
-      fs.renameSync(filePath, asidePath(filePath, 'corrupt'));
-      return true;
-    } catch (err) {
-      console.error('[StorageEngine] Failed to quarantine corrupt file:', err);
-      return false;
-    }
-  }
-
   /**
    * Set a file aside before its first overwrite when startup could not read or quarantine it.
    * Throws while the content cannot be preserved, so the caller must not overwrite the file.
@@ -965,7 +860,7 @@ export class StorageEngine {
       this.unpreserved.add(filePath);
     } else if (result.status === 'corrupt') {
       // Move it aside FIRST so a corrupt state.json never overwrites .bak
-      if (!this.quarantineCorruptFile(filePath)) this.unpreserved.add(filePath);
+      if (!quarantineCorruptFile(filePath)) this.unpreserved.add(filePath);
     } else if (result.status === 'ok' && (result.lossy || result.newerVersion)) {
       this.keepPreSanitizeCopy(filePath, result.raw);
       this.startupNotice = result.newerVersion
@@ -1332,7 +1227,7 @@ export class StorageEngine {
         }
       }
       if (isCorrupt) {
-        if (this.quarantineCorruptFile(fullPath)) this.corruptSnapshots.delete(filename);
+        if (quarantineCorruptFile(fullPath)) this.corruptSnapshots.delete(filename);
         this.snapshotCache.delete(filename);
       }
     }

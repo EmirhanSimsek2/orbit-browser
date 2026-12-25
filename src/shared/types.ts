@@ -325,6 +325,14 @@ export interface UpdateWorkspaceInput {
   shortcuts?: WorkspaceShortcut[];
 }
 
+export interface BookmarkImportResult {
+  ok: boolean;
+  added: number;
+  skipped: number;
+  limitReached?: boolean;
+  error?: string;
+}
+
 export interface OrbitAPI {
   // State & events
   getState: () => Promise<BrowserState>;
@@ -334,7 +342,6 @@ export interface OrbitAPI {
   onShortcutAction: (cb: (action: string) => void) => () => void;
   onToast: (cb: (message: string) => void) => () => void;
   onFindResult: (cb: (result: FindResultState) => void) => () => void;
-  onFullscreenChanged: (cb: (fullscreen: boolean) => void) => () => void;
   onAuthRequired: (cb: (req: AuthPromptRequest) => void) => () => void;
   onAuthCancelled: (cb: (requestId: string) => void) => () => void;
   respondAuth: (
@@ -421,7 +428,7 @@ export interface OrbitAPI {
   deleteBookmark: (bookmarkId: string) => Promise<void>;
   importBookmarks: (
     source: 'file' | 'chrome' | 'edge' | 'brave'
-  ) => Promise<{ ok: boolean; added: number; skipped: number; limitReached?: boolean; error?: string }>;
+  ) => Promise<BookmarkImportResult>;
   getDetectedBookmarkSources: () => Promise<
     Array<{ id: 'chrome' | 'edge' | 'brave'; label: string }>
   >;

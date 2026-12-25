@@ -15,7 +15,7 @@ import path from 'node:path';
 import type { BrowserSettings, DownloadItemState, MediaGrant } from '../shared/types';
 import { AdblockEngine } from './adblockEngine';
 import { ScreenSharePrompt } from './screenShare';
-import { asidePath, readFileWithRetrySync, writeFileAtomicSync } from './storage';
+import { asidePath, readFileWithRetrySync, writeFileAtomicSync } from './fileUtils';
 import {
   buildChromeUserAgent,
   getMediaPermissionLabel,

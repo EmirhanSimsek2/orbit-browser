@@ -7,6 +7,7 @@ import { completionText, moveSelection } from '../suggestionNav';
 import { checkShortcutUrl } from '../shortcutInput';
 import { ipcErrorText } from '../ipcError';
 import { useSuggestions } from '../useSuggestions';
+import { hostLabel } from '../labels';
 
 interface NewTabPageProps {
   workspace: Workspace;
@@ -14,14 +15,6 @@ interface NewTabPageProps {
   onActivateTab: (tabId: string) => void;
   onEditWorkspace: () => void;
   onUpdateShortcuts: (shortcuts: WorkspaceShortcut[]) => Promise<void>;
-}
-
-function formatHost(url: string): string {
-  try {
-    return new URL(url).hostname.replace(/^www\./, '');
-  } catch {
-    return url;
-  }
 }
 
 export const NewTabPage: React.FC<NewTabPageProps> = ({
@@ -105,7 +98,7 @@ export const NewTabPage: React.FC<NewTabPageProps> = ({
       setScError(check.error);
       return;
     }
-    const title = scTitle.trim() || formatHost(check.url);
+    const title = scTitle.trim() || hostLabel(check.url);
     const next: WorkspaceShortcut[] = [
       ...workspace.shortcuts,
       { id: `sc-${Date.now().toString(36)}`, title, url: check.url },
@@ -268,7 +261,7 @@ export const NewTabPage: React.FC<NewTabPageProps> = ({
                 <div key={sc.id} className="shortcut-card">
                   <button type="button" className="shortcut-open" onClick={() => onNavigate(sc.url)}>
                     <span className="shortcut-title">{sc.title}</span>
-                    <span className="shortcut-host">{formatHost(sc.url)}</span>
+                    <span className="shortcut-host">{hostLabel(sc.url)}</span>
                   </button>
                   <button
                     type="button"

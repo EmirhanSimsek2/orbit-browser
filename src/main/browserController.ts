@@ -149,7 +149,6 @@ export class BrowserController {
   private onShortcut: (action: string) => void;
   private onToast: (message: string) => void;
   private onFindResult: (result: FindResultState) => void;
-  private onFullscreenChanged: (fullscreen: boolean) => void;
   private onAuthRequired: (req: AuthPromptRequest) => void;
   private onAuthCancelled: (requestId: string) => void;
 
@@ -164,7 +163,6 @@ export class BrowserController {
       onShortcut: (action: string) => void;
       onToast: (message: string) => void;
       onFindResult: (result: FindResultState) => void;
-      onFullscreenChanged: (fullscreen: boolean) => void;
       onAuthRequired: (req: AuthPromptRequest) => void;
       onAuthCancelled: (requestId: string) => void;
       onScreenShareRequested: (req: ScreenShareRequest) => void;
@@ -180,7 +178,6 @@ export class BrowserController {
     this.onShortcut = hooks.onShortcut;
     this.onToast = hooks.onToast;
     this.onFindResult = hooks.onFindResult;
-    this.onFullscreenChanged = hooks.onFullscreenChanged;
     this.onAuthRequired = hooks.onAuthRequired;
     this.onAuthCancelled = hooks.onAuthCancelled;
 
@@ -309,8 +306,7 @@ export class BrowserController {
         this.scheduleBroadcast();
       },
       onFindResult: (result) => this.onFindResult(result),
-      onFullscreenChanged: (fs) => {
-        this.onFullscreenChanged(fs);
+      onFullscreenChanged: () => {
         this.scheduleBroadcast();
       },
       onFullscreenHintChanged: () => this.scheduleBroadcast(),

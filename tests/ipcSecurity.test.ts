@@ -8,9 +8,9 @@ import {
   isAllowedRendererUrl,
   isFiniteNumber,
   isTrustedSender,
-  normalizeFilePathForCompare,
   requireString,
 } from '../src/main/ipcSecurity';
+import { normalizeFilePathForCompare } from '../src/main/fileUtils';
 
 const indexHtml = path.resolve('dist', 'renderer', 'index.html');
 const indexUrl = pathToFileURL(indexHtml).toString();

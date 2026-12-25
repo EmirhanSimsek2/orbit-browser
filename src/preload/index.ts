@@ -42,11 +42,6 @@ const api: OrbitAPI = {
     ipcRenderer.on(IPC.FIND_RESULT, listener);
     return () => ipcRenderer.removeListener(IPC.FIND_RESULT, listener);
   },
-  onFullscreenChanged: (cb) => {
-    const listener = (_e: Electron.IpcRendererEvent, fs: boolean) => cb(fs);
-    ipcRenderer.on(IPC.FULLSCREEN_CHANGED, listener);
-    return () => ipcRenderer.removeListener(IPC.FULLSCREEN_CHANGED, listener);
-  },
   onAuthRequired: (cb) => {
     const listener = (_e: Electron.IpcRendererEvent, req: AuthPromptRequest) => cb(req);
     ipcRenderer.on(IPC.AUTH_REQUIRED, listener);

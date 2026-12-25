@@ -36,7 +36,6 @@ export function setup() {
       onShortcut: (a) => void log.shortcuts.push(a),
       onToast: (m) => void log.toasts.push(m),
       onFindResult: () => undefined,
-      onFullscreenChanged: () => undefined,
       onAuthRequired: (req) => void log.auth.push(req),
       onAuthCancelled: () => undefined,
       onScreenShareRequested: (req) => void log.shares.push(req),

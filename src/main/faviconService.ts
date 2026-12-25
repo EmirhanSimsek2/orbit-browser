@@ -3,7 +3,7 @@ import path from 'node:path';
 import { Readable } from 'node:stream';
 import type { ClientRequest, ClientRequestConstructorOptions } from 'electron';
 import { extractHostname, isPrivateHost, sanitizePageUrl } from './urlUtils';
-import { writeFileAtomicSync } from './storage';
+import { writeFileAtomicSync } from './fileUtils';
 import type { BookmarkItem } from '../shared/types';
 
 export const MAX_FAVICON_CACHE_ENTRIES = 400;

@@ -181,6 +181,15 @@ test('the sidebar works with the keyboard: arrow keys, folder rename, deleting o
   await until('history list', () => ui(`Boolean(document.querySelector('.history-item .tab-mini'))`));
   await ui(`document.querySelector('.history-item .tab-mini').click()`);
   await until('one entry less', async () => (await history()).length === before.length - 1);
+
+  for (const label of ['Yer imleri', 'İndirmeler', 'Geçmiş ve son kapanan sekmeler']) {
+    const isOpen = () => ui<boolean>(`Boolean(document.querySelector('[aria-label="${label}"][aria-expanded=true]')) && Boolean(document.querySelector('.downloads-drawer'))`);
+    if (!(await isOpen())) await ui(`document.querySelector('[aria-label="${label}"]').click()`);
+    await until(`${label} opens`, isOpen);
+    await ui(`document.querySelector('.downloads-drawer').focus()`);
+    await press('Escape');
+    assert.equal(await isOpen(), false, `${label}: Escape closes it`);
+  }
 });
 
 test('closing the window asks while a page holds typed text', async () => {

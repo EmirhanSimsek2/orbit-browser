@@ -23,6 +23,7 @@ import { useActionRunner } from '../hooks';
 import { ipcErrorText } from '../ipcError';
 import { Dialog } from './Dialog';
 import { PasswordSettings } from './PasswordSettings';
+import { bookmarkImportText } from '../labels';
 import { handleTabListKeys } from '../tabListKeys';
 import { Switch } from './Switch';
 
@@ -155,11 +156,7 @@ export const BackupSettingsModal: React.FC<BackupSettingsModalProps> = ({
     runExclusive('Yer imleri içe aktarılamadı.', async () => {
       const res = await window.orbit.importBookmarks(source);
       if (res.ok) {
-        onToast(
-          res.limitReached
-            ? `${res.added} yer imi içe aktarıldı, ${res.skipped} atlandı (maksimum yer imi sınırına ulaşıldı).`
-            : `${res.added} yer imi içe aktarıldı (${res.skipped} atlandı).`
-        );
+        onToast(bookmarkImportText(res));
       } else if (res.error) {
         setError(`Yer imleri içe aktarılamadı: ${res.error}`);
       }

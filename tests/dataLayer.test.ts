@@ -18,7 +18,6 @@ import {
   createInitialState,
   sanitizeState,
   StorageEngine,
-  writeFileAtomicSync,
 } from '../src/main/storage';
 import { routeKeyboardInput, type ShortcutHandlers } from '../src/main/shortcutRouter';
 import { HistoryStore, MAX_HISTORY_PER_SCOPE } from '../src/main/historyStore';
@@ -35,6 +34,7 @@ import {
 } from '../src/main/bookmarksImport';
 import { MAX_SHORTCUTS } from '../src/shared/themeModel';
 import { resolveActiveSplitPair } from '../src/shared/splitView';
+import { writeFileAtomicSync } from '../src/main/fileUtils';
 import { checkShortcutUrl } from '../src/renderer/shortcutInput';
 
 /** Fresh temp dir, removed after the test. */

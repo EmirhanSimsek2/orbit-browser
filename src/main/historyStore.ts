@@ -6,7 +6,7 @@ import {
   stripTitleCredentials,
   stripUrlCredentials,
 } from './urlUtils';
-import { asidePath, readFileWithRetrySync, writeFileAtomicSync } from './storage';
+import { quarantineCorruptFile, readFileWithRetrySync, writeFileAtomicSync } from './fileUtils';
 
 export const MAX_HISTORY_PER_SCOPE = 1500;
 export const MAX_HISTORY_TOTAL = 10000;
@@ -162,15 +162,6 @@ export class HistoryStore {
     }
   }
 
-  private quarantineCorruptFile(targetPath: string): void {
-    try {
-      if (!fs.existsSync(targetPath)) return;
-      fs.renameSync(targetPath, asidePath(targetPath, 'corrupt'));
-    } catch (err) {
-      console.error('[HistoryStore] Failed to quarantine corrupt history file:', err);
-    }
-  }
-
   private load(): void {
     const primary = this.readHistoryFile(this.filePath);
     if (primary.status === 'ok') {
@@ -181,7 +172,7 @@ export class HistoryStore {
 
     // IMPORTANT: Never let a corrupt history.json overwrite a valid .bak
     if (primary.status === 'corrupt') {
-      this.quarantineCorruptFile(this.filePath);
+      quarantineCorruptFile(this.filePath);
     }
     if (primary.status === 'unreadable') this.unreadPath = this.filePath;
 
@@ -206,7 +197,7 @@ export class HistoryStore {
     if (!this.unreadPath) return;
     const late = this.readHistoryFile(this.unreadPath, []);
     if (late.status === 'unreadable') throw new Error(`${this.unreadPath} is still locked`);
-    if (late.status === 'corrupt') this.quarantineCorruptFile(this.unreadPath);
+    if (late.status === 'corrupt') quarantineCorruptFile(this.unreadPath);
     if (late.status === 'ok') {
       const merged = new Map(this.entries.map((e) => [entryKey(e), e]));
       for (const entry of late.entries) {

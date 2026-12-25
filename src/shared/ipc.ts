@@ -7,7 +7,6 @@ export const IPC = {
   SHORTCUT_ACTION: 'orbit:shortcut-action',
   TOAST_EVENT: 'orbit:toast',
   FIND_RESULT: 'orbit:find-result',
-  FULLSCREEN_CHANGED: 'orbit:fullscreen-changed',
   WINDOW_MAXIMIZED: 'orbit:window-maximized',
   AUTH_REQUIRED: 'orbit:auth-required',
   AUTH_CANCELLED: 'orbit:auth-cancelled',

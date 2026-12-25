@@ -7,30 +7,22 @@ import {
   Code2,
   Cpu,
   Download,
-  ExternalLink,
-  FolderOpen,
   FolderPlus,
   Globe,
   Lock,
   Palette,
   Plus,
-  RotateCcw,
-  RotateCw,
   Settings,
   Shield,
   ShieldAlert,
   ShieldCheck,
   Star,
-  Trash2,
-  Upload,
   X,
 } from 'lucide-react';
 import type {
   BookmarkItem,
-  ClosedTabItem,
   DownloadItemState,
   FindResultState,
-  HistoryItem,
   MemoryStats,
   Tab,
   TabFolder,
@@ -42,22 +34,13 @@ import { useStableCallback } from '../hooks';
 import { handleTabListKeys } from '../tabListKeys';
 import { FolderRow } from './FolderRow';
 import { MediaAccessButton, TabRow } from './TabRow';
+import { BookmarksDrawer, DownloadsDrawer, HistoryDrawer, type HistoryView } from './SidebarDrawers';
 import { WorkspaceIcon } from './WorkspaceIcon';
 
 export const SIDEBAR_MIN_WIDTH = 204;
 export const SIDEBAR_MAX_WIDTH = 360;
 
-const HISTORY_PAGE = 25;
-const CLOSED_PAGE = 20;
-const BOOKMARK_PAGE = 40;
-
 type DrawerId = 'downloads' | 'history' | 'bookmarks';
-
-const DrawerCloseButton: React.FC<{ onClick: () => void }> = ({ onClick }) => (
-  <button type="button" className="micro-btn" aria-label="Paneli kapat" title="Kapat (Esc)" onClick={onClick}>
-    <X size={12} />
-  </button>
-);
 
 interface SidebarProps {
   workspaces: Workspace[];
@@ -102,12 +85,6 @@ function getHost(url?: string): string | null {
   } catch {
     return null;
   }
-}
-
-function formatBytes(bytes: number): string {
-  if (bytes < 1024) return `${bytes} B`;
-  if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`;
-  return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
 }
 
 interface FindBarProps {
@@ -182,12 +159,6 @@ const FindBar: React.FC<FindBarProps> = ({ query, result, focusSeq, onQueryChang
   );
 };
 
-const MoreButton: React.FC<{ onClick: () => void }> = ({ onClick }) => (
-  <button type="button" className="more-row" onClick={onClick}>
-    Daha fazla göster
-  </button>
-);
-
 const SidebarImpl: React.FC<SidebarProps> = ({
   workspaces,
   activeWorkspace,
@@ -226,12 +197,10 @@ const SidebarImpl: React.FC<SidebarProps> = ({
   const [drawer, setDrawer] = useState<'none' | DrawerId>('none');
   const drawerRef = useRef<HTMLDivElement | null>(null);
   const drawerToggleRefs = useRef<Partial<Record<DrawerId, HTMLButtonElement | null>>>({});
-  const [historyTab, setHistoryTab] = useState<'history' | 'closed'>('history');
-  const [historyQuery, setHistoryQuery] = useState('');
+
+  // Kept here, so a drawer opens again with the view and the search it had
+  const [historyView, setHistoryView] = useState<HistoryView>({ tab: 'history', query: '' });
   const [bookmarkQuery, setBookmarkQuery] = useState('');
-  const [historyItems, setHistoryItems] = useState<HistoryItem[]>([]);
-  const [closedItems, setClosedItems] = useState<ClosedTabItem[]>([]);
-  const [listLimit, setListLimit] = useState(1); // pages shown in the open drawer
 
   const [addingFolder, setAddingFolder] = useState(false);
   const [newFolderName, setNewFolderName] = useState('');
@@ -241,10 +210,6 @@ const SidebarImpl: React.FC<SidebarProps> = ({
   const [dragOverFolderId, setDragOverFolderId] = useState<string | null>(null);
   const [dragWsId, setDragWsId] = useState<string | null>(null);
   const [dragOverWsId, setDragOverWsId] = useState<string | null>(null);
-
-  useEffect(() => {
-    setListLimit(1);
-  }, [drawer, historyTab, historyQuery, bookmarkQuery, activeWorkspace.id]);
 
   useEffect(() => {
     if (folderCreateTrigger > 0) {
@@ -273,27 +238,6 @@ const SidebarImpl: React.FC<SidebarProps> = ({
     e.stopPropagation();
     closeDrawer();
   };
-
-  // Refresh History / Closed Tabs whenever History drawer is open or query changes
-  useEffect(() => {
-    if (drawer !== 'history') return;
-    let active = true;
-    const load = async () => {
-      if (historyTab === 'history') {
-        const list = await window.orbit.getHistory(historyQuery, activeWorkspace.id);
-        if (active) setHistoryItems(list);
-      } else {
-        const list = await window.orbit.getClosedTabs();
-        if (active) setClosedItems(list);
-      }
-    };
-    load().catch(() => {
-      if (active) onToast?.('Geçmiş okunamadı.');
-    });
-    return () => {
-      active = false;
-    };
-  }, [drawer, historyTab, historyQuery, activeWorkspace.id, tabs.length, onToast]);
 
   // Essentials run in normal sessions, so a private workspace neither shows nor opens them
   const essentialTabs = activeWorkspace.ephemeral ? [] : tabs.filter((t) => t.essential);
@@ -329,21 +273,6 @@ const SidebarImpl: React.FC<SidebarProps> = ({
         (b.workspaceId === null || b.workspaceId === activeWorkspace.id) && bookmarkUrlKey(b.url) === key
     );
   }, [bookmarks, activeUrl, activeWorkspace.id]);
-
-  const bookmarksOpen = drawer === 'bookmarks' && !collapsed;
-  const visibleBookmarks = useMemo(() => {
-    if (!bookmarksOpen) return [];
-    const q = bookmarkQuery.trim().toLocaleLowerCase('tr');
-    return bookmarks.filter((b) => {
-      if (b.workspaceId !== null && b.workspaceId !== activeWorkspace.id) return false;
-      return (
-        !q ||
-        b.title.toLocaleLowerCase('tr').includes(q) ||
-        b.url.toLocaleLowerCase('tr').includes(q) ||
-        Boolean(b.folder?.toLocaleLowerCase('tr').includes(q))
-      );
-    });
-  }, [bookmarksOpen, bookmarks, bookmarkQuery, activeWorkspace.id]);
 
   const handleCreateFolder = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -713,323 +642,32 @@ const SidebarImpl: React.FC<SidebarProps> = ({
           )}
         </div>
 
-        {/* Inline Downloads Drawer */}
         {!collapsed && drawer === 'downloads' && (
-          <div className="downloads-drawer" ref={drawerRef} tabIndex={-1} onKeyDown={closeDrawerOnEscape}>
-            <div className="downloads-head">
-              <span>İndirmeler ({downloads.length})</span>
-              <div className="downloads-head-actions">
-                {downloads.length > 0 && (
-                  <button
-                    type="button"
-                    className="micro-btn"
-                    aria-label="Tamamlanan indirmeleri temizle"
-                    title="Tamamlananları temizle"
-                    onClick={() => void window.orbit.clearDownloads()}
-                  >
-                    <Trash2 size={12} />
-                  </button>
-                )}
-                <DrawerCloseButton onClick={closeDrawer} />
-              </div>
-            </div>
-            {downloads.length === 0 ? (
-              <div className="download-meta">Henüz indirilen dosya yok.</div>
-            ) : (
-              downloads.map((dl) => {
-                const pct =
-                  dl.totalBytes > 0 ? Math.min(100, Math.round((dl.receivedBytes / dl.totalBytes) * 100)) : 0;
-                return (
-                  <div key={dl.id} className="download-item">
-                    <div className="download-row">
-                      <span className="download-name" title={dl.filename}>
-                        {dl.filename}
-                      </span>
-                      <div style={{ display: 'flex', gap: 2 }}>
-                        {dl.state === 'completed' && (
-                          <>
-                            <button
-                              type="button"
-                              className="micro-btn"
-                              aria-label={`${dl.filename} dosyasını aç`}
-                              title="Dosyayı Aç"
-                              onClick={() => void window.orbit.openDownload(dl.id)}
-                            >
-                              <ExternalLink size={12} />
-                            </button>
-                            <button
-                              type="button"
-                              className="micro-btn"
-                              aria-label={`${dl.filename} dosyasını klasörde göster`}
-                              title="Klasörde Göster"
-                              onClick={() => void window.orbit.showDownloadInFolder(dl.id)}
-                            >
-                              <FolderOpen size={12} />
-                            </button>
-                          </>
-                        )}
-                        {dl.state === 'interrupted' && (
-                          <button
-                            type="button"
-                            className="micro-btn"
-                            aria-label={`${dl.filename} indirmesini yeniden dene`}
-                            title="Yeniden Dene"
-                            onClick={() => void window.orbit.retryDownload(dl.id)}
-                          >
-                            <RotateCw size={12} />
-                          </button>
-                        )}
-                        {dl.state === 'progressing' && (
-                          <button
-                            type="button"
-                            className="micro-btn"
-                            aria-label={`${dl.filename} indirmesini iptal et`}
-                            title="İptal"
-                            onClick={() => void window.orbit.cancelDownload(dl.id)}
-                          >
-                            <X size={12} />
-                          </button>
-                        )}
-                      </div>
-                    </div>
-                    <div className="download-meta">
-                      {dl.state === 'completed'
-                        ? `Tamamlandı · ${formatBytes(dl.receivedBytes)}`
-                        : dl.state === 'progressing'
-                          ? `${formatBytes(dl.receivedBytes)}${dl.totalBytes > 0 ? ` / ${formatBytes(dl.totalBytes)} (%${pct})` : ''}`
-                          : dl.state === 'cancelled'
-                            ? 'İptal edildi'
-                            : 'Kesintiye uğradı'}
-                    </div>
-                    {dl.state === 'progressing' && dl.totalBytes > 0 && (
-                      <div className="download-bar">
-                        <i style={{ width: `${pct}%` }} />
-                      </div>
-                    )}
-                  </div>
-                );
-              })
-            )}
-          </div>
+          <DownloadsDrawer ref={drawerRef} downloads={downloads} onClose={closeDrawer} />
         )}
-
-        {/* Inline History & Recently Closed Tabs Drawer */}
         {!collapsed && drawer === 'history' && (
-          <div
-            className="downloads-drawer"
-            style={{ maxHeight: 260 }}
+          <HistoryDrawer
             ref={drawerRef}
-            tabIndex={-1}
-            onKeyDown={closeDrawerOnEscape}
-          >
-            <div className="downloads-head">
-              <div className="segmented" style={{ padding: 2 }}>
-                <button
-                  type="button"
-                  style={{ padding: '2px 8px', fontSize: 11 }}
-                  className={historyTab === 'history' ? 'selected' : ''}
-                  aria-pressed={historyTab === 'history'}
-                  onClick={() => setHistoryTab('history')}
-                >
-                  Geçmiş
-                </button>
-                <button
-                  type="button"
-                  style={{ padding: '2px 8px', fontSize: 11 }}
-                  className={historyTab === 'closed' ? 'selected' : ''}
-                  aria-pressed={historyTab === 'closed'}
-                  onClick={() => setHistoryTab('closed')}
-                >
-                  Kapananlar
-                </button>
-              </div>
-              <div className="downloads-head-actions">
-                {historyTab === 'history' && historyItems.length > 0 && (
-                  <button
-                    type="button"
-                    className="micro-btn"
-                    aria-label="Bu alanın geçmişini temizle"
-                    title="Bu alanın geçmişini temizle"
-                    onClick={async () => {
-                      try {
-                        // Main asks for confirmation; false means the user kept the history
-                        if (await window.orbit.clearWorkspaceHistory(activeWorkspace.id)) setHistoryItems([]);
-                      } catch {
-                        onToast?.('Geçmiş temizlenemedi.');
-                      }
-                    }}
-                  >
-                    <Trash2 size={12} />
-                  </button>
-                )}
-                <DrawerCloseButton onClick={closeDrawer} />
-              </div>
-            </div>
-
-            {historyTab === 'history' ? (
-              <>
-                <input
-                  className="text-input"
-                  style={{ height: 28, fontSize: 12, padding: '0 9px' }}
-                  aria-label="Geçmişte ara"
-                  placeholder="Geçmişte ara..."
-                  value={historyQuery}
-                  onChange={(e) => setHistoryQuery(e.target.value)}
-                />
-                {historyItems.length === 0 ? (
-                  <div className="download-meta">Kayıtlı geçmiş yok.</div>
-                ) : (
-                  historyItems.slice(0, listLimit * HISTORY_PAGE).map((item) => (
-                    <div key={item.url} className="history-item">
-                      <button
-                        type="button"
-                        className="history-row"
-                        title={item.url}
-                        onClick={() => {
-                          void window.orbit.createTab(activeWorkspace.id, item.url, true);
-                          setDrawer('none');
-                        }}
-                      >
-                        {item.favicon ? (
-                          <img className="tab-favicon" src={item.favicon} alt="" />
-                        ) : (
-                          <Globe size={12} />
-                        )}
-                        <span className="history-title">{item.title}</span>
-                      </button>
-                      <button
-                        type="button"
-                        className="tab-mini"
-                        aria-label={`${item.title} kaydını geçmişten sil`}
-                        title="Geçmişten sil"
-                        onClick={async () => {
-                          try {
-                            await window.orbit.deleteHistoryEntry(item.url, activeWorkspace.id);
-                            setHistoryItems((items) => items.filter((i) => i.url !== item.url));
-                          } catch {
-                            onToast?.('Geçmiş kaydı silinemedi.');
-                          }
-                        }}
-                      >
-                        <X size={11} />
-                      </button>
-                    </div>
-                  ))
-                )}
-                {historyItems.length > listLimit * HISTORY_PAGE && (
-                  <MoreButton onClick={() => setListLimit((n) => n + 1)} />
-                )}
-              </>
-            ) : closedItems.length === 0 ? (
-              <div className="download-meta">Son kapatılan sekme yok.</div>
-            ) : (
-              <>
-                {closedItems.slice(0, listLimit * CLOSED_PAGE).map((item) => (
-                  <button
-                    key={item.id}
-                    type="button"
-                    className="history-row"
-                    title={item.url}
-                    onClick={() => {
-                      void window.orbit.reopenClosedTab(item.id);
-                      setDrawer('none');
-                    }}
-                  >
-                    <RotateCcw size={11} style={{ flexShrink: 0, color: 'var(--muted)' }} />
-                    <span className="history-title">{item.title}</span>
-                  </button>
-                ))}
-                {closedItems.length > listLimit * CLOSED_PAGE && (
-                  <MoreButton onClick={() => setListLimit((n) => n + 1)} />
-                )}
-              </>
-            )}
-          </div>
+            workspaceId={activeWorkspace.id}
+            tabCount={tabs.length}
+            view={historyView}
+            onViewChange={setHistoryView}
+            onOpened={() => setDrawer('none')}
+            onClose={closeDrawer}
+            onToast={onToast}
+          />
         )}
-
-        {/* Inline Bookmarks Drawer */}
-        {bookmarksOpen && (
-          <div
-            className="downloads-drawer"
-            style={{ maxHeight: 260 }}
+        {!collapsed && drawer === 'bookmarks' && (
+          <BookmarksDrawer
             ref={drawerRef}
-            tabIndex={-1}
-            onKeyDown={closeDrawerOnEscape}
-          >
-            <div className="downloads-head">
-              <span>Yer İmleri ({visibleBookmarks.length})</span>
-              <div className="downloads-head-actions">
-                <button
-                  type="button"
-                  className="micro-btn"
-                  title="HTML / JSON dosyasından yer imi içe aktar"
-                  aria-label="Yer imlerini içe aktar"
-                  onClick={async () => {
-                    const res = await window.orbit
-                      .importBookmarks('file')
-                      .catch(() => ({ ok: false, added: 0, skipped: 0, limitReached: false, error: 'Yer imleri içe aktarılamadı.' }));
-                    if (res.ok) {
-                      onToast?.(
-                        res.limitReached
-                          ? `${res.added} yer imi içe aktarıldı, ${res.skipped} atlandı (maksimum yer imi sınırına ulaşıldı).`
-                          : `${res.added} yer imi içe aktarıldı (${res.skipped} atlandı).`
-                      );
-                    } else if (res.error) {
-                      onToast?.(`Hata: ${res.error}`);
-                    }
-                  }}
-                >
-                  <Upload size={12} />
-                </button>
-                <DrawerCloseButton onClick={closeDrawer} />
-              </div>
-            </div>
-            <input
-              className="text-input"
-              style={{ height: 28, fontSize: 12, padding: '0 9px' }}
-              aria-label="Yer imlerinde ara"
-              placeholder="Yer imlerinde ara..."
-              value={bookmarkQuery}
-              onChange={(e) => setBookmarkQuery(e.target.value)}
-            />
-            {visibleBookmarks.length === 0 ? (
-              <div className="download-meta">Kayıtlı yer imi yok. Ctrl+D ile ekleyin.</div>
-            ) : (
-              visibleBookmarks.slice(0, listLimit * BOOKMARK_PAGE).map((bm) => (
-                <div key={bm.id} className="download-row" style={{ gap: 4 }}>
-                  <button
-                    type="button"
-                    className="history-row"
-                    style={{ flex: 1 }}
-                    title={bm.folder ? `${bm.folder} · ${bm.url}` : bm.url}
-                    onClick={() => {
-                      void window.orbit.createTab(activeWorkspace.id, bm.url, true);
-                      setDrawer('none');
-                    }}
-                  >
-                    {bm.favicon ? (
-                      <img className="tab-favicon" src={bm.favicon} alt="" />
-                    ) : (
-                      <Bookmark size={12} />
-                    )}
-                    <span className="history-title">{bm.title}</span>
-                  </button>
-                  <button
-                    type="button"
-                    className="micro-btn"
-                    aria-label={`${bm.title} yer imini sil`}
-                    title="Yer imini kaldır"
-                    onClick={() => void window.orbit.deleteBookmark(bm.id)}
-                  >
-                    <X size={11} />
-                  </button>
-                </div>
-              ))
-            )}
-            {visibleBookmarks.length > listLimit * BOOKMARK_PAGE && (
-              <MoreButton onClick={() => setListLimit((n) => n + 1)} />
-            )}
-          </div>
+            workspaceId={activeWorkspace.id}
+            bookmarks={bookmarks}
+            query={bookmarkQuery}
+            onQueryChange={setBookmarkQuery}
+            onOpened={() => setDrawer('none')}
+            onClose={closeDrawer}
+            onToast={onToast}
+          />
         )}
 
         {/* Sidebar-anchored Toast */}

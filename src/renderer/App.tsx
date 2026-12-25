@@ -42,16 +42,8 @@ import { TopNotices } from './components/TopNotices';
 import { NewTabPage } from './components/NewTabPage';
 import { WorkspaceModal } from './components/WorkspaceModal';
 import { BackupSettingsModal } from './components/BackupSettingsModal';
+import { hostLabel } from './labels';
 import { CommandOmnibar, type PaletteCommand } from './components/CommandOmnibar';
-
-function formatHostLabel(url?: string): string {
-  if (!url) return '';
-  try {
-    return new URL(url).hostname.replace(/^www\./, '');
-  } catch {
-    return url;
-  }
-}
 
 export const App: React.FC = () => {
   const [state, setState] = useState<BrowserState | null>(null);
@@ -806,7 +798,7 @@ export const App: React.FC = () => {
   const showChrome = !state.isHtmlFullscreen;
   const sidebarHiddenByAutoHide = state.settings.sidebarAutoHide && !autoHideRevealed;
   const showTopDomainPill = state.settings.sidebarCollapsed || sidebarHiddenByAutoHide;
-  const activeHostLabel = formatHostLabel(activeTab?.url);
+  const activeHostLabel = hostLabel(activeTab?.url);
   // The sidebar toast is blurred behind an open overlay; the strip above it is not
   const toastInStrip = showTopDomainPill || anyOverlayOpen;
   const isHttps = (activeTab?.url || '').startsWith('https://');

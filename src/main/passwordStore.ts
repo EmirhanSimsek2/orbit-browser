@@ -2,7 +2,8 @@ import { safeStorage } from 'electron';
 import fs from 'node:fs';
 import path from 'node:path';
 import type { PasswordSummary } from '../shared/types';
-import { asidePath, createId, readFileWithRetrySync, writeFileAtomicSync } from './storage';
+import { quarantineCorruptFile, readFileWithRetrySync, writeFileAtomicSync } from './fileUtils';
+import { createId } from './storage';
 import { isPrivateHost } from './urlUtils';
 
 interface StoredPassword extends PasswordSummary {
@@ -85,12 +86,7 @@ export class PasswordStore {
         break;
       }
       corrupt = true;
-      try {
-        fs.renameSync(target, asidePath(target, 'corrupt'));
-      } catch (err) {
-        console.error('[PasswordStore] Could not move the corrupt file aside:', err);
-        return false;
-      }
+      if (!quarantineCorruptFile(target)) return false;
     }
     this.loaded = true;
     this.notice = !corrupt

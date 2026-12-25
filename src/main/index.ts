@@ -28,9 +28,9 @@ import {
   createHandleSecure,
   isAllowedRendererUrl,
   isTrustedSender,
-  normalizeFilePathForCompare,
   requireString,
 } from './ipcSecurity';
+import { normalizeFilePathForCompare } from './fileUtils';
 import { ErrorLog } from './errorLog';
 import { extractLaunchUrls } from './launchArgs';
 import {
@@ -227,11 +227,6 @@ function createWindow(): void {
         mainWindow.webContents.send(IPC.FIND_RESULT, result);
       }
     },
-    onFullscreenChanged: (fullscreen) => {
-      if (mainWindow && !mainWindow.isDestroyed()) {
-        mainWindow.webContents.send(IPC.FULLSCREEN_CHANGED, fullscreen);
-      }
-    },
     onAuthRequired: (req) => {
       if (mainWindow && !mainWindow.isDestroyed()) {
         mainWindow.webContents.send(IPC.AUTH_REQUIRED, req);
@@ -313,6 +308,11 @@ function createWindow(): void {
 const SAFETY_SNAPSHOT_ERROR =
   'Mevcut düzenin güvenlik yedeği alınamadı, bu yüzden işlem yapılmadı. Disk alanını kontrol edin.';
 
+/** For handlers that only take the id of something: anything but a string is refused. */
+function handleById<Result>(channel: string, handler: (id: string) => Result): void {
+  handleSecure(channel, (id: unknown) => handler(requireString(id, 'id')));
+}
+
 function registerIpc(): void {
   handleSecure(IPC.GET_STATE, () => controller?.getState());
   handleSecure(IPC.GET_BOOKMARKS, () => controller?.getBookmarks() ?? []);
@@ -344,10 +344,10 @@ function registerIpc(): void {
   handleSecure(IPC.UPDATE_WORKSPACE, (input: UpdateWorkspaceInput) =>
     controller?.updateWorkspaceWithPrompt(input) ?? null
   );
-  handleSecure(IPC.DELETE_WORKSPACE, (workspaceId: string) =>
+  handleById(IPC.DELETE_WORKSPACE, (workspaceId) =>
     controller?.confirmAndDeleteWorkspace(workspaceId) ?? false
   );
-  handleSecure(IPC.SWITCH_WORKSPACE, (workspaceId: string) => {
+  handleById(IPC.SWITCH_WORKSPACE, (workspaceId) => {
     controller?.switchWorkspace(workspaceId);
   });
   handleSecure(
@@ -356,10 +356,10 @@ function registerIpc(): void {
       controller?.reorderWorkspace(draggedWorkspaceId, targetWorkspaceId);
     }
   );
-  handleSecure(IPC.CLEAR_WORKSPACE_SESSION, (workspaceId: string) =>
+  handleById(IPC.CLEAR_WORKSPACE_SESSION, (workspaceId) =>
     controller?.clearWorkspaceSession(workspaceId)
   );
-  handleSecure(IPC.CLEAR_WORKSPACE_PERMISSIONS, (workspaceId: string) => {
+  handleById(IPC.CLEAR_WORKSPACE_PERMISSIONS, (workspaceId) => {
     controller?.clearWorkspacePermissions(workspaceId);
   });
 
@@ -367,7 +367,7 @@ function registerIpc(): void {
   handleSecure(IPC.SAVE_THEME_TEMPLATE, (name: string, appearance: WorkspaceAppearance) =>
     controller?.saveThemeTemplate(requireString(name, 'name'), appearance) ?? { ok: false }
   );
-  handleSecure(IPC.DELETE_THEME_TEMPLATE, (templateId: string) =>
+  handleById(IPC.DELETE_THEME_TEMPLATE, (templateId) =>
     controller?.deleteThemeTemplate(templateId) ?? []
   );
 
@@ -375,47 +375,47 @@ function registerIpc(): void {
   handleSecure(IPC.CREATE_TAB, (workspaceId?: string, url?: string, activate?: boolean) =>
     controller?.createTab(workspaceId, requireString(url ?? '', 'url'), activate ?? true)
   );
-  handleSecure(IPC.ACTIVATE_TAB, (tabId: string) => {
+  handleById(IPC.ACTIVATE_TAB, (tabId) => {
     controller?.activateTab(tabId);
   });
-  handleSecure(IPC.CLOSE_TAB, (tabId: string) => {
+  handleById(IPC.CLOSE_TAB, (tabId) => {
     controller?.closeTab(tabId);
   });
   handleSecure(
     IPC.REOPEN_CLOSED_TAB,
     (closedTabId?: string) => controller?.reopenClosedTab(closedTabId) ?? null
   );
-  handleSecure(IPC.TOGGLE_PIN_TAB, (tabId: string) => {
+  handleById(IPC.TOGGLE_PIN_TAB, (tabId) => {
     controller?.togglePinTab(tabId);
   });
-  handleSecure(IPC.TOGGLE_ESSENTIAL_TAB, (tabId: string) => {
+  handleById(IPC.TOGGLE_ESSENTIAL_TAB, (tabId) => {
     controller?.toggleEssentialTab(tabId);
   });
-  handleSecure(IPC.DUPLICATE_TAB, (tabId: string) => controller?.duplicateTab(tabId) ?? null);
+  handleById(IPC.DUPLICATE_TAB, (tabId) => controller?.duplicateTab(tabId) ?? null);
   handleSecure(IPC.MOVE_TAB_TO_WORKSPACE, (tabId: string, targetWorkspaceId: string) => {
     controller?.moveTabToWorkspace(tabId, targetWorkspaceId);
   });
   handleSecure(IPC.REORDER_TAB, (draggedTabId: string, targetTabId: string) => {
     controller?.reorderTab(draggedTabId, targetTabId);
   });
-  handleSecure(IPC.SLEEP_TAB, (tabId: string) => {
+  handleById(IPC.SLEEP_TAB, (tabId) => {
     controller?.sleepTab(tabId);
   });
-  handleSecure(IPC.WAKE_TAB, (tabId: string) => {
+  handleById(IPC.WAKE_TAB, (tabId) => {
     controller?.wakeTab(tabId);
   });
   handleSecure(IPC.SLEEP_INACTIVE_TABS, () => controller?.sleepInactiveTabs() ?? 0);
-  handleSecure(IPC.TOGGLE_MUTE_TAB, (tabId: string) => {
+  handleById(IPC.TOGGLE_MUTE_TAB, (tabId) => {
     controller?.toggleMuteTab(tabId);
   });
-  handleSecure(
+  handleById(
     IPC.REVOKE_MEDIA_ACCESS,
-    (tabId: string) => controller?.confirmAndRevokeMediaAccess(tabId) ?? false
+    (tabId) => controller?.confirmAndRevokeMediaAccess(tabId) ?? false
   );
-  handleSecure(IPC.SHOW_TAB_CONTEXT_MENU, (tabId: string) => {
+  handleById(IPC.SHOW_TAB_CONTEXT_MENU, (tabId) => {
     controller?.showTabContextMenu(tabId);
   });
-  handleSecure(IPC.SHOW_WORKSPACE_CONTEXT_MENU, (workspaceId: string) => {
+  handleById(IPC.SHOW_WORKSPACE_CONTEXT_MENU, (workspaceId) => {
     controller?.showWorkspaceContextMenu(workspaceId);
   });
 
@@ -429,7 +429,7 @@ function registerIpc(): void {
       controller?.updateFolder(folderId, patch);
     }
   );
-  handleSecure(IPC.DELETE_FOLDER, (folderId: string) => {
+  handleById(IPC.DELETE_FOLDER, (folderId) => {
     controller?.deleteFolder(folderId);
   });
   handleSecure(IPC.SET_TAB_FOLDER, (tabId: string, folderId: string | null) => {
@@ -456,7 +456,7 @@ function registerIpc(): void {
   );
   handleSecure(IPC.GET_CLOSED_TABS, () => controller?.getClosedTabs() ?? []);
   handleSecure(IPC.DELETE_HISTORY_ENTRY, (url: string, workspaceId?: string) =>
-    controller?.deleteHistoryEntry(url, workspaceId)
+    controller?.deleteHistoryEntry(requireString(url, 'url'), workspaceId)
   );
   handleSecure(
     IPC.CLEAR_WORKSPACE_HISTORY,
@@ -474,7 +474,7 @@ function registerIpc(): void {
       folder?: string;
     }) => controller?.toggleBookmark(input) ?? { added: false }
   );
-  handleSecure(IPC.DELETE_BOOKMARK, (bookmarkId: string) => {
+  handleById(IPC.DELETE_BOOKMARK, (bookmarkId) => {
     controller?.deleteBookmark(bookmarkId);
   });
   handleSecure(IPC.GET_DETECTED_BOOKMARK_SOURCES, () =>
@@ -564,13 +564,13 @@ function registerIpc(): void {
 
   // Saved passwords
   handleSecure(IPC.GET_PASSWORDS, () => controller?.getPasswords() ?? { entries: [], neverOrigins: [] });
-  handleSecure(
+  handleById(
     IPC.DELETE_PASSWORD,
-    (id: string) => controller?.confirmAndDeletePassword(requireString(id, 'id')) ?? false
+    (id) => controller?.confirmAndDeletePassword(id) ?? false
   );
-  handleSecure(
+  handleById(
     IPC.COPY_PASSWORD,
-    (id: string) => controller?.copyPassword(requireString(id, 'id')) ?? 'failed'
+    (id) => controller?.copyPassword(id) ?? 'failed'
   );
   handleSecure(
     IPC.ALLOW_PASSWORD_SITE,
@@ -629,10 +629,10 @@ function registerIpc(): void {
   handleSecure(IPC.CAPTURE_ACTIVE_PAGE, () => controller?.captureActivePage() ?? null);
 
   // Downloads
-  handleSecure(IPC.OPEN_DOWNLOAD, (id: string) => controller?.openDownload(id));
-  handleSecure(IPC.SHOW_DOWNLOAD_IN_FOLDER, (id: string) => controller?.showDownloadInFolder(id));
-  handleSecure(IPC.CANCEL_DOWNLOAD, (id: string) => controller?.cancelDownload(id));
-  handleSecure(IPC.RETRY_DOWNLOAD, (id: string) => controller?.retryDownload(id));
+  handleById(IPC.OPEN_DOWNLOAD, (id) => controller?.openDownload(id));
+  handleById(IPC.SHOW_DOWNLOAD_IN_FOLDER, (id) => controller?.showDownloadInFolder(id));
+  handleById(IPC.CANCEL_DOWNLOAD, (id) => controller?.cancelDownload(id));
+  handleById(IPC.RETRY_DOWNLOAD, (id) => controller?.retryDownload(id));
   handleSecure(IPC.CLEAR_DOWNLOADS, () => controller?.clearDownloads());
 
   // Settings, Adblock & Memory
@@ -655,7 +655,7 @@ function registerIpc(): void {
       requireString(reason || 'manual', 'reason')
     );
   });
-  handleSecure(IPC.RESTORE_SNAPSHOT, async (filename: string) => {
+  handleById(IPC.RESTORE_SNAPSHOT, async (filename) => {
     if (!storage || !controller || !mainWindow) return { ok: false, error: 'Hazır değil' };
     const confirm = await dialog.showMessageBox(mainWindow, {
       type: 'question',
@@ -678,9 +678,9 @@ function registerIpc(): void {
     return { ok: true };
   });
 
-  handleSecure(
+  handleById(
     IPC.DELETE_SNAPSHOT,
-    (filename: string) =>
+    (filename) =>
       controller?.confirmAndDeleteSnapshot(filename) ?? { ok: false, error: 'Hazır değil' }
   );
 

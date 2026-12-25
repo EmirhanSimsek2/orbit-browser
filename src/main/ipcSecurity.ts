@@ -1,11 +1,6 @@
-import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import type { IpcMain, IpcMainEvent, IpcMainInvokeEvent, WebContents } from 'electron';
-
-export function normalizeFilePathForCompare(p: string): string {
-  const resolved = path.resolve(p);
-  return process.platform === 'win32' ? resolved.toLowerCase() : resolved;
-}
+import { normalizeFilePathForCompare } from './fileUtils';
 
 /** True only for the shell's own index.html. `allowedPath` comes from normalizeFilePathForCompare(). */
 export function isAllowedRendererUrl(rawUrl: string | undefined, allowedPath: string): boolean {
