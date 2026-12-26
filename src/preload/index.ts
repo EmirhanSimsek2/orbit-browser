@@ -178,6 +178,7 @@ const api: OrbitAPI = {
   getMemoryStats: () => ipcRenderer.invoke(IPC.GET_MEMORY_STATS),
   getDefaultBrowserStatus: () => ipcRenderer.invoke(IPC.GET_DEFAULT_BROWSER_STATUS),
   openDefaultBrowserSettings: () => ipcRenderer.invoke(IPC.OPEN_DEFAULT_BROWSER_SETTINGS),
+  repairDefaultBrowser: () => ipcRenderer.invoke(IPC.REPAIR_DEFAULT_BROWSER),
 
   listSnapshots: () => ipcRenderer.invoke(IPC.LIST_SNAPSHOTS),
   createSnapshot: (reason) => ipcRenderer.invoke(IPC.CREATE_SNAPSHOT, reason),

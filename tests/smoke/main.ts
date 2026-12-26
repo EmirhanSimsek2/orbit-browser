@@ -1,11 +1,11 @@
 /** `npm run test:smoke`: the built app in a real Electron, on a temporary profile and a local web server. */
-import { dialogAnswers, dialogs } from './setup';
+import { dialogAnswers, dialogs, registerMovedCopy, registryValues } from './setup';
 import '../../src/main/index';
 import assert from 'node:assert/strict';
 import http from 'node:http';
 import type { AddressInfo } from 'node:net';
 import { app, BrowserWindow, webContents, type WebContents } from 'electron';
-import type { BrowserState, Tab } from '../../src/shared/types';
+import type { BrowserState, DefaultBrowserResult, DefaultBrowserStatus, Tab } from '../../src/shared/types';
 
 const PAGES: Record<string, string> = {
   '/form': '<title>form</title><textarea id="t" name="message"></textarea><input id="s" name="q">',
@@ -198,6 +198,19 @@ test('closing the window asks while a page holds typed text', async () => {
   await wait(300);
   assert.equal(win.isDestroyed(), false);
   assert.match(dialogs[0]?.title ?? '', /kapatılsın/);
+});
+
+test('a registration of a moved Orbit is repaired at the start, and from the settings', async () => {
+  const command = 'HKCU\\Software\\Classes\\OrbitBrowserURL\\shell\\open\\command|';
+  const status = () => orbit<DefaultBrowserStatus>('getDefaultBrowserStatus()');
+  await until('repair at the start', async () => (await status()).registration === 'current');
+  assert.equal(registryValues.get(command), `"${process.execPath}" "${app.getAppPath()}" -- "%1"`);
+
+  registerMovedCopy();
+  assert.equal((await status()).registration, 'stale');
+  const result = await orbit<DefaultBrowserResult>('repairDefaultBrowser()');
+  assert.equal(result.ok, true);
+  assert.equal(result.status.registration, 'current');
 });
 
 async function run(): Promise<number> {

@@ -112,6 +112,7 @@ export const IPC = {
   GET_MEMORY_STATS: 'orbit:get-memory-stats',
   GET_DEFAULT_BROWSER_STATUS: 'orbit:get-default-browser-status',
   OPEN_DEFAULT_BROWSER_SETTINGS: 'orbit:open-default-browser-settings',
+  REPAIR_DEFAULT_BROWSER: 'orbit:repair-default-browser',
 
   // Snapshots & Backup
   LIST_SNAPSHOTS: 'orbit:list-snapshots',

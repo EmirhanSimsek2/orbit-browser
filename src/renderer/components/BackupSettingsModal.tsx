@@ -50,6 +50,18 @@ const IMPORT_LABELS: Record<'chrome' | 'edge' | 'brave', string> = {
   brave: "Brave'den Aktar",
 };
 
+function defaultBrowserText({ registration, isDefault }: DefaultBrowserStatus): string {
+  if (registration === 'stale') {
+    return 'Orbit’in Windows kaydı bozuk veya eski; diğer uygulamalardaki bağlantılar Orbit’te açılmayabilir.';
+  }
+  if (registration === 'otherCopy') {
+    return 'Windows kaydı başka bir Orbit kopyasını gösteriyor; Orbit’e gönderilen bağlantılar o kopyada açılır.';
+  }
+  return isDefault
+    ? 'Orbit Browser şu anda Windows varsayılan tarayıcınız.'
+    : 'Dış bağlantıları Orbit’te açmak için Windows Varsayılan Uygulamalar’dan Orbit Browser’ı seçin.';
+}
+
 export const BackupSettingsModal: React.FC<BackupSettingsModalProps> = ({
   settings,
   onClose,
@@ -105,6 +117,14 @@ export const BackupSettingsModal: React.FC<BackupSettingsModalProps> = ({
       } else if (res.error) {
         setError(`Varsayılan tarayıcı kaydı yapılamadı: ${res.error}`);
       }
+    });
+
+  const handleRepairDefaultBrowser = () =>
+    runExclusive('Windows kaydı yenilenemedi.', async () => {
+      const res = await window.orbit.repairDefaultBrowser();
+      setDefaultBrowser(res.status);
+      if (res.ok) onToast('Windows kaydı yenilendi.');
+      else if (res.error) setError(`Windows kaydı yenilenemedi: ${res.error}`);
     });
 
   const handleManualSnapshot = () =>
@@ -455,19 +475,28 @@ export const BackupSettingsModal: React.FC<BackupSettingsModalProps> = ({
                 <div>
                   <div className="setting-title">Varsayılan tarayıcı</div>
                   <div className="setting-desc">
-                    {defaultBrowser.isDefault
-                      ? 'Orbit Browser şu anda Windows varsayılan tarayıcınız.'
-                      : 'Dış bağlantıları Orbit’te açmak için Windows Varsayılan Uygulamalar’dan Orbit Browser’ı seçin.'}
+                    {defaultBrowserText(defaultBrowser)}
                   </div>
                 </div>
-                <button
-                  type="button"
-                  className={defaultBrowser.isDefault ? 'btn' : 'btn primary'}
-                  disabled={busy}
-                  onClick={handleSetDefaultBrowser}
-                >
-                  {defaultBrowser.isDefault ? 'Varsayılan (Ayarları Aç)' : 'Varsayılan Tarayıcı Yap'}
-                </button>
+                {defaultBrowser.registration === 'stale' || defaultBrowser.registration === 'otherCopy' ? (
+                  <button
+                    type="button"
+                    className="btn primary"
+                    disabled={busy}
+                    onClick={handleRepairDefaultBrowser}
+                  >
+                    {defaultBrowser.registration === 'stale' ? 'Kaydı Onar' : 'Bu Kopyayı Kullan'}
+                  </button>
+                ) : (
+                  <button
+                    type="button"
+                    className={defaultBrowser.isDefault ? 'btn' : 'btn primary'}
+                    disabled={busy}
+                    onClick={handleSetDefaultBrowser}
+                  >
+                    {defaultBrowser.isDefault ? 'Varsayılan (Ayarları Aç)' : 'Varsayılan Tarayıcı Yap'}
+                  </button>
+                )}
               </div>
             )}
           </>

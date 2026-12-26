@@ -290,10 +290,19 @@ export interface MemoryStats {
   approxMemoryMB: number;
 }
 
+/** `stale`: broken or written by an old version. `otherCopy`: opens another working copy of Orbit. */
+export type DefaultBrowserRegistration = 'none' | 'current' | 'stale' | 'otherCopy';
+
 export interface DefaultBrowserStatus {
   supported: boolean;
-  registered: boolean;
+  registration: DefaultBrowserRegistration;
   isDefault: boolean;
+}
+
+export interface DefaultBrowserResult {
+  ok: boolean;
+  status: DefaultBrowserStatus;
+  error?: string;
 }
 
 export interface ViewportBounds {
@@ -477,11 +486,9 @@ export interface OrbitAPI {
   toggleAdblockSite: (hostname: string) => Promise<boolean>;
   getMemoryStats: () => Promise<MemoryStats>;
   getDefaultBrowserStatus: () => Promise<DefaultBrowserStatus>;
-  openDefaultBrowserSettings: () => Promise<{
-    ok: boolean;
-    status: DefaultBrowserStatus;
-    error?: string;
-  }>;
+  openDefaultBrowserSettings: () => Promise<DefaultBrowserResult>;
+  /** Writes this copy's Windows registration again without opening the Windows settings. */
+  repairDefaultBrowser: () => Promise<DefaultBrowserResult>;
 
   // Crash-proof Snapshots & Export/Import
   listSnapshots: () => Promise<SnapshotMeta[]>;

@@ -7,3 +7,4 @@ import './theme.test';
 import './ipcSecurity.test';
 import './passwords.test';
 import './launchArgs.test';
+import './defaultBrowser.test';

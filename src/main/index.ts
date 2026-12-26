@@ -36,6 +36,8 @@ import { extractLaunchUrls } from './launchArgs';
 import {
   getDefaultBrowserStatus,
   registerAndOpenDefaultBrowserSettings,
+  repairDefaultBrowser,
+  repairRegistrationOnStartup,
 } from './defaultBrowser';
 
 // P0: Enforce single instance so two processes can NEVER corrupt state.json or Chromium profiles
@@ -645,6 +647,7 @@ function registerIpc(): void {
   handleSecure(IPC.GET_MEMORY_STATS, () => controller?.getMemoryStats());
   handleSecure(IPC.GET_DEFAULT_BROWSER_STATUS, () => getDefaultBrowserStatus());
   handleSecure(IPC.OPEN_DEFAULT_BROWSER_SETTINGS, () => registerAndOpenDefaultBrowserSettings());
+  handleSecure(IPC.REPAIR_DEFAULT_BROWSER, () => repairDefaultBrowser());
 
   // Snapshots & Export/Import
   handleSecure(IPC.LIST_SNAPSHOTS, () => storage?.listSnapshots() ?? []);
@@ -773,6 +776,8 @@ if (gotLock) {
   app.whenReady().then(() => {
     registerIpc();
     createWindow();
+    // Waits for the UI, so the registry check cannot delay the start
+    mainWindow?.webContents.once('did-finish-load', () => void repairRegistrationOnStartup());
 
     // Flush state on Linux/macOS OS shutdown (Windows shutdown/logoff is handled via mainWindow 'session-end' and 'close')
     powerMonitor.on('shutdown', () => {

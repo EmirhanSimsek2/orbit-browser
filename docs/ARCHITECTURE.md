@@ -51,7 +51,7 @@ State has **one owner**: the Electron main process. The React renderer is a pure
 - `tabPolicy.ts` — Pure policies: Chrome user agent, auto-sleep eligibility, trusted OAuth popups, workspace data clearing, runnable file types, media permission keys.
 - `menuFactory.ts` — Native Electron context menus (page editing + spellcheck suggestions + images/links, tab actions, workspace actions).
 - `launchArgs.ts` — Extracts and validates external launch URLs / browser-safe files from `process.argv` and `second-instance`.
-- `defaultBrowser.ts` — Windows `HKCU` Default Apps registration (`StartMenuInternet`, `RegisteredApplications`, `OrbitBrowserURL` / `OrbitBrowserHTML`) and status check.
+- `defaultBrowser.ts` — Windows `HKCU` Default Apps registration (`StartMenuInternet`, `RegisteredApplications`, `OrbitBrowserURL` / `OrbitBrowserHTML`) and status check, which compares the registered open commands with this copy's own. After the UI has loaded, an existing registration whose program or app folder is gone, or an old command form of this copy, is renewed in the background; a first registration, another working copy and `UserChoice*` are never touched. All registry access goes through `windowsRegistry`, which the smoke test replaces.
 
 ### `src/preload/`
 - `index.ts` — Narrow `contextBridge.exposeInMainWorld('orbit', ...)` API. Never expose raw `ipcRenderer`.
@@ -81,6 +81,7 @@ State has **one owner**: the Electron main process. The React renderer is a pure
 - `tests/passwords.test.ts` — Login field detection, the encrypted password file, save/fill questions and origin checks.
 - `tests/ipcSecurity.test.ts` — IPC sender check and argument guards.
 - `tests/launchArgs.test.ts` — CLI launch URL extraction, Windows default-browser registry entries, and `openExternalLaunchUrls`.
+- `tests/defaultBrowser.test.ts` — Check and repair of the Windows registration on an in-memory registry.
 - `scripts/launch.js` — Deletes inherited `ELECTRON_RUN_AS_NODE` before spawning Electron (required when launching from Electron-based IDEs).
 - `scripts/make-icon.js` — Generates `assets/orbit.ico` and `assets/orbit.png`.
 - `scripts/create-desktop-shortcut.ps1` — Creates/updates `Desktop\Orbit Browser.lnk` relative to the project folder.

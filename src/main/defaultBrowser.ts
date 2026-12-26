@@ -1,8 +1,14 @@
 import { app, shell } from 'electron';
 import { execFile } from 'node:child_process';
+import fs from 'node:fs/promises';
 import path from 'node:path';
 import { promisify } from 'node:util';
-import type { DefaultBrowserStatus } from '../shared/types';
+import type {
+  DefaultBrowserRegistration,
+  DefaultBrowserResult,
+  DefaultBrowserStatus,
+} from '../shared/types';
+import { normalizeFilePathForCompare } from './fileUtils';
 
 const execFileAsync = promisify(execFile);
 
@@ -86,21 +92,160 @@ export function buildOrbitRegistryEntries(target: LaunchCommandTarget): Registry
   return entries;
 }
 
-async function queryRegValue(key: string, valueName: string): Promise<string | null> {
+const SYSTEM32 = path.join(process.env.SystemRoot ?? 'C:\\Windows', 'System32');
+const REG_EXE = path.join(SYSTEM32, 'reg.exe');
+
+/**
+ * The value in the output of a `reg query` for one value. The name of the default value is translated ("(Varsayılan)"),
+ * so it is not compared.
+ */
+export function parseRegQueryValue(stdout: string): string | null {
+  return /^ +\S.*? +REG_\S+ *(.*)$/m.exec(stdout)?.[1].trim() ?? null;
+}
+
+/** Reads one value (the default one without `valueName`); null when it is missing or cannot be read. */
+async function queryRegValue(key: string, valueName?: string): Promise<string | null> {
   try {
-    const { stdout } = await execFileAsync('reg.exe', ['query', key, '/v', valueName], {
+    // reg.exe prints in the console code page; without 65001 (UTF-8) a path with ş, ğ or ı arrives broken
+    const query = `chcp 65001>nul & "${REG_EXE}" query "${key}" ${valueName ? `/v "${valueName}"` : '/ve'}`;
+    const { stdout } = await execFileAsync(path.join(SYSTEM32, 'cmd.exe'), ['/d', '/s', '/c', `"${query}"`], {
       windowsHide: true,
+      windowsVerbatimArguments: true,
     });
-    const lines = stdout.split(/\r?\n/);
-    for (const line of lines) {
-      const match = /^\s*(\S+)\s+REG_\S+\s+(.*)$/.exec(line);
-      if (match && match[1].toLowerCase() === valueName.toLowerCase()) {
-        return match[2].trim();
-      }
-    }
-    return null;
+    return parseRegQueryValue(stdout);
   } catch {
     return null;
+  }
+}
+
+async function writeRegEntry(entry: RegistryEntry): Promise<void> {
+  const name = entry.name ? ['/v', entry.name] : ['/ve'];
+  await execFileAsync(REG_EXE, ['add', entry.key, ...name, '/t', 'REG_SZ', '/d', entry.value, '/f'], {
+    windowsHide: true,
+  });
+}
+
+async function notifyAssociationsChanged(): Promise<void> {
+  await execFileAsync(
+    path.join(SYSTEM32, 'WindowsPowerShell', 'v1.0', 'powershell.exe'),
+    ['-NoProfile', '-NonInteractive', '-Command', SH_CHANGE_NOTIFY_SCRIPT],
+    { windowsHide: true }
+  );
+}
+
+export interface RegistryAccess {
+  read(key: string, valueName?: string): Promise<string | null>;
+  write(entry: RegistryEntry): Promise<void>;
+  notifyChanged(): Promise<void>;
+}
+
+/** The only way to the real registry. The smoke test replaces these functions, so it cannot write there. */
+export const windowsRegistry: RegistryAccess = {
+  read: queryRegValue,
+  write: writeRegEntry,
+  notifyChanged: notifyAssociationsChanged,
+};
+
+/** The program and, for a copy run from source, the app folder that a registered command starts. */
+export function parseLaunchCommand(command: string): { execPath: string; appPath?: string } | null {
+  const [execPath, next] = Array.from(command.matchAll(/"([^"]*)"|(\S+)/g), (m) => m[1] ?? m[2]);
+  if (!execPath || !path.win32.isAbsolute(execPath)) return null;
+  return next && path.win32.isAbsolute(next) ? { execPath, appPath: next } : { execPath };
+}
+
+/** False only when the path is certainly gone; a folder that cannot be read still counts as there. */
+async function pathExists(target: string): Promise<boolean> {
+  try {
+    await fs.stat(target);
+    return true;
+  } catch (err) {
+    const code = (err as NodeJS.ErrnoException).code;
+    return code !== 'ENOENT' && code !== 'ENOTDIR';
+  }
+}
+
+type CommandState = 'current' | 'outdated' | 'gone' | 'otherCopy' | 'unknown';
+
+async function checkCommand(
+  command: string | null,
+  expected: string,
+  exists: (target: string) => Promise<boolean>
+): Promise<CommandState> {
+  if (command?.toLowerCase() === expected.toLowerCase()) return 'current';
+  const found = command ? parseLaunchCommand(command) : null;
+  if (!found) return 'unknown';
+  const own = parseLaunchCommand(expected);
+  const samePath = (a?: string, b?: string) =>
+    a && b ? normalizeFilePathForCompare(a) === normalizeFilePathForCompare(b) : a === b;
+  if (samePath(found.execPath, own?.execPath) && samePath(found.appPath, own?.appPath)) return 'outdated';
+  if (!(await exists(found.execPath))) return 'gone';
+  if (found.appPath && !(await exists(found.appPath))) return 'gone';
+  return 'otherCopy';
+}
+
+export interface RegistrationCheck {
+  registration: DefaultBrowserRegistration;
+  /** Stale, and the commands show that no other working copy owns the registration. */
+  canAutoRepair: boolean;
+}
+
+/** Compares the registered open commands with the ones this copy would write. */
+export async function checkRegistration(
+  target: LaunchCommandTarget,
+  registry: Pick<RegistryAccess, 'read'> = windowsRegistry,
+  exists: (target: string) => Promise<boolean> = pathExists
+): Promise<RegistrationCheck> {
+  const capabilities = await registry.read('HKCU\\Software\\RegisteredApplications', ORBIT_APP_KEY);
+  if (capabilities?.toLowerCase() !== ORBIT_CAPABILITIES_REL.toLowerCase()) {
+    return { registration: 'none', canAutoRepair: false };
+  }
+
+  const commands = buildOrbitRegistryEntries(target).filter((e) => e.key.endsWith('\\shell\\open\\command'));
+  const states = await Promise.all(
+    commands.map(async (e) => checkCommand(await registry.read(e.key), e.value, exists))
+  );
+  if (states.includes('otherCopy')) return { registration: 'otherCopy', canAutoRepair: false };
+  if (states.every((s) => s === 'current')) return { registration: 'current', canAutoRepair: false };
+  return { registration: 'stale', canAutoRepair: states.includes('gone') || states.includes('outdated') };
+}
+
+async function writeRegistration(target: LaunchCommandTarget, registry: RegistryAccess): Promise<void> {
+  for (const entry of buildOrbitRegistryEntries(target)) await registry.write(entry);
+  // Only refreshes Explorer's icons and names; the entries work without it
+  await registry.notifyChanged().catch(() => undefined);
+}
+
+/**
+ * Renews an existing registration that points to a moved or deleted copy, or has an old form of this copy's command.
+ * Never registers Orbit for the first time and never takes over from another working copy. True when it wrote.
+ */
+export async function repairStaleRegistration(
+  target: LaunchCommandTarget,
+  registry: RegistryAccess = windowsRegistry,
+  exists: (target: string) => Promise<boolean> = pathExists
+): Promise<boolean> {
+  const { canAutoRepair } = await checkRegistration(target, registry, exists);
+  if (canAutoRepair) await writeRegistration(target, registry);
+  return canAutoRepair;
+}
+
+function currentLaunchTarget(): LaunchCommandTarget {
+  const appPath = app.getAppPath();
+  return {
+    execPath: process.execPath,
+    appPath,
+    iconPath: path.join(app.isPackaged ? process.resourcesPath : appPath, 'assets', 'orbit.ico'),
+    isPackaged: app.isPackaged,
+  };
+}
+
+/** Runs in the background after the window is up; a failure is only logged. */
+export async function repairRegistrationOnStartup(): Promise<void> {
+  if (process.platform !== 'win32') return;
+  try {
+    await repairStaleRegistration(currentLaunchTarget());
+  } catch (err) {
+    console.error('[DefaultBrowser] Could not repair the Windows registration:', err);
   }
 }
 
@@ -110,7 +255,7 @@ async function queryRegValue(key: string, valueName: string): Promise<string | n
  */
 export async function readUserChoiceProgId(
   scheme: string,
-  query: (key: string, valueName: string) => Promise<string | null> = queryRegValue
+  query: (key: string, valueName: string) => Promise<string | null> = windowsRegistry.read
 ): Promise<string | null> {
   const base = `HKCU\\Software\\Microsoft\\Windows\\Shell\\Associations\\UrlAssociations\\${scheme}`;
   return (
@@ -121,20 +266,18 @@ export async function readUserChoiceProgId(
 
 export async function getDefaultBrowserStatus(): Promise<DefaultBrowserStatus> {
   if (process.platform !== 'win32') {
-    return { supported: false, registered: false, isDefault: false };
+    return { supported: false, registration: 'none', isDefault: false };
   }
 
-  const [registeredPath, httpProgId, httpsProgId] = await Promise.all([
-    queryRegValue('HKCU\\Software\\RegisteredApplications', ORBIT_APP_KEY),
+  const [{ registration }, httpProgId, httpsProgId] = await Promise.all([
+    checkRegistration(currentLaunchTarget()),
     readUserChoiceProgId('http'),
     readUserChoiceProgId('https'),
   ]);
 
-  const registered =
-    registeredPath?.toLowerCase() === ORBIT_CAPABILITIES_REL.toLowerCase();
   const isDefault = httpProgId === ORBIT_URL_PROG_ID && httpsProgId === ORBIT_URL_PROG_ID;
 
-  return { supported: true, registered, isDefault };
+  return { supported: true, registration, isDefault };
 }
 
 export async function registerDefaultBrowser(): Promise<{ ok: boolean; error?: string }> {
@@ -142,37 +285,8 @@ export async function registerDefaultBrowser(): Promise<{ ok: boolean; error?: s
     return { ok: false, error: 'Bu özellik yalnızca Windows üzerinde desteklenir.' };
   }
 
-  const appPath = app.getAppPath();
-  const iconPath = app.isPackaged
-    ? path.join(process.resourcesPath, 'assets', 'orbit.ico')
-    : path.join(appPath, 'assets', 'orbit.ico');
-
-  const entries = buildOrbitRegistryEntries({
-    execPath: process.execPath,
-    appPath,
-    iconPath,
-    isPackaged: app.isPackaged,
-  });
-
   try {
-    for (const entry of entries) {
-      const args = [
-        'add',
-        entry.key,
-        ...(entry.name ? ['/v', entry.name] : ['/ve']),
-        '/t',
-        'REG_SZ',
-        '/d',
-        entry.value,
-        '/f',
-      ];
-      await execFileAsync('reg.exe', args, { windowsHide: true });
-    }
-    await execFileAsync(
-      'powershell.exe',
-      ['-NoProfile', '-NonInteractive', '-Command', SH_CHANGE_NOTIFY_SCRIPT],
-      { windowsHide: true }
-    ).catch(() => undefined);
+    await writeRegistration(currentLaunchTarget(), windowsRegistry);
     return { ok: true };
   } catch (err) {
     return {
@@ -182,11 +296,13 @@ export async function registerDefaultBrowser(): Promise<{ ok: boolean; error?: s
   }
 }
 
-export async function registerAndOpenDefaultBrowserSettings(): Promise<{
-  ok: boolean;
-  status: DefaultBrowserStatus;
-  error?: string;
-}> {
+/** The user's own repair: also replaces the registration of another copy. */
+export async function repairDefaultBrowser(): Promise<DefaultBrowserResult> {
+  const result = await registerDefaultBrowser();
+  return { ...result, status: await getDefaultBrowserStatus() };
+}
+
+export async function registerAndOpenDefaultBrowserSettings(): Promise<DefaultBrowserResult> {
   const reg = await registerDefaultBrowser();
   if (!reg.ok) {
     return {
