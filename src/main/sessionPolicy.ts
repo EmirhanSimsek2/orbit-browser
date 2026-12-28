@@ -481,7 +481,6 @@ export class SessionPolicy {
     }
   }
 
-  /** Clears what getDownloads() lists: another private workspace's downloads are not touched. */
   /** False when neither continuing nor starting again is possible. */
   retryDownload(downloadId: string): boolean {
     const entry = this.downloads.get(downloadId);
@@ -508,6 +507,7 @@ export class SessionPolicy {
     return Array.from(this.downloads.values()).filter((entry) => entry.state.state === 'progressing').length;
   }
 
+  /** Clears what getDownloads() lists: another private workspace's downloads are not touched. */
   clearFinishedDownloads(activePartition: string): void {
     for (const [id, entry] of this.downloads) {
       if (isPrivatePartition(entry.partition) && entry.partition !== activePartition) continue;
