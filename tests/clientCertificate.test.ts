@@ -5,6 +5,7 @@ import { BrowserWindow, WebContentsView, dialog, stub } from './electronStub';
 import {
   CERTS_PER_DIALOG,
   CLIENT_CERT_DECLINE_COOLDOWN_MS,
+  MAX_DECLINES_BEFORE_COOLDOWN,
   createClientCertificateHandler,
 } from '../src/main/clientCertificate';
 
@@ -88,7 +89,7 @@ describe('clientCertificate', () => {
     mainWin = new BrowserWindow();
   });
 
-  it('sends no certificate by default / Esc and configures safe dialog defaults', async () => {
+  it('accepts Electron host:port (stripping :443), sends none by default/Esc, and warns that decline lasts until restart', async () => {
     const handler = createClientCertificateHandler(getMainWin);
     const view = makeView('persist:ws-1', 'https://client.badssl.com/');
     const cert = makeCert(1);
@@ -97,7 +98,7 @@ describe('clientCertificate', () => {
     const req = invokeHandler(
       handler,
       view.webContents as unknown as WebContents,
-      'https://client.badssl.com/',
+      'client.badssl.com:443',
       [cert]
     );
     const chosen = await req.done;
@@ -114,11 +115,34 @@ describe('clientCertificate', () => {
     assert.equal(dlg.noLink, true);
     assert.equal(dlg.buttons?.[0], 'Sertifika gönderme');
     assert.match(dlg.message ?? '', /client\.badssl\.com/);
+    assert.equal((dlg.message ?? '').includes(':443'), false);
+    assert.equal((dlg.message ?? '').includes('sayfasının içinde'), false);
     assert.match(dlg.detail ?? '', /adınızı veya kimliğinizi/);
-    assert.match(dlg.detail ?? '', /kaydetmez/);
+    assert.match(dlg.detail ?? '', /diske kaydetmez/);
+    assert.match(dlg.detail ?? '', /yeniden başlatılana kadar/);
     assert.match(dlg.detail ?? '', /User 1/);
     assert.match(dlg.detail ?? '', /Issuer CA 1/);
     assert.match(dlg.detail ?? '', /15\.06\.2028/);
+  });
+
+  it('opens a dialog for IPv4 host:port (127.0.0.1:8443) and keeps non-default ports', async () => {
+    const handler = createClientCertificateHandler(getMainWin);
+    const view = makeView('persist:ws-1', 'https://127.0.0.1:8443/secure');
+    const cert = makeCert(1);
+
+    stub.dialogAnswers = [1];
+    const req = invokeHandler(
+      handler,
+      view.webContents as unknown as WebContents,
+      '127.0.0.1:8443',
+      [cert]
+    );
+    const chosen = await req.done;
+
+    assert.equal(chosen, cert);
+    assert.equal(stub.dialogs.length, 1);
+    assert.match(stub.dialogs[0].message ?? '', /127\.0\.0\.1:8443/);
+    assert.equal((stub.dialogs[0].message ?? '').includes('sayfasının içinde'), false);
   });
 
   it('sends the user-chosen certificate and parents popup dialogs to the popup window', async () => {
@@ -131,7 +155,7 @@ describe('clientCertificate', () => {
     const req = invokeHandler(
       handler,
       popupWin.webContents as unknown as WebContents,
-      'https://sso.example/login',
+      'sso.example:443',
       certs
     );
     const chosen = await req.done;
@@ -143,7 +167,7 @@ describe('clientCertificate', () => {
     assert.equal(stub.dialogs[0].parent, popupWin);
   });
 
-  it('sends none without a dialog for null webContents, shell, empty list, destroyed page, or non-https URL', async () => {
+  it('sends none without a dialog for null webContents, shell, empty list, destroyed page, or unparsable/non-https host', async () => {
     const handler = createClientCertificateHandler(getMainWin);
     const view = makeView('persist:ws-1', 'https://client.badssl.com/');
     const cert = makeCert(1);
@@ -152,12 +176,13 @@ describe('clientCertificate', () => {
     destroyedView.webContents.destroyed = true;
 
     const cases = [
-      invokeHandler(handler, null, 'https://client.badssl.com/', [cert]),
-      invokeHandler(handler, mainWin.webContents as unknown as WebContents, 'https://client.badssl.com/', [cert]),
-      invokeHandler(handler, view.webContents as unknown as WebContents, 'https://client.badssl.com/', []),
-      invokeHandler(handler, destroyedView.webContents as unknown as WebContents, 'https://client.badssl.com/', [cert]),
+      invokeHandler(handler, null, 'client.badssl.com:443', [cert]),
+      invokeHandler(handler, mainWin.webContents as unknown as WebContents, 'client.badssl.com:443', [cert]),
+      invokeHandler(handler, view.webContents as unknown as WebContents, 'client.badssl.com:443', []),
+      invokeHandler(handler, destroyedView.webContents as unknown as WebContents, 'client.badssl.com:443', [cert]),
       invokeHandler(handler, view.webContents as unknown as WebContents, 'http://client.badssl.com/', [cert]),
-      invokeHandler(handler, view.webContents as unknown as WebContents, 'not-a-url', [cert]),
+      invokeHandler(handler, view.webContents as unknown as WebContents, 'bad host:notaport', [cert]),
+      invokeHandler(handler, view.webContents as unknown as WebContents, 'evil.example/path', [cert]),
     ];
 
     const results = await Promise.all(cases.map((c) => c.done));
@@ -177,7 +202,7 @@ describe('clientCertificate', () => {
     const req = invokeHandler(
       handler,
       view.webContents as unknown as WebContents,
-      'https://auth.partner.example/mtls',
+      'auth.partner.example:443',
       [cert]
     );
     await req.done;
@@ -186,6 +211,7 @@ describe('clientCertificate', () => {
     const msg = stub.dialogs[0].message ?? '';
     assert.match(msg, /auth\.partner\.example/);
     assert.match(msg, /portal\.example/);
+    assert.equal(msg.includes(':443'), false);
   });
 
   it('preserves the real domain of long hosts and sanitizes/shortens certificate names', async () => {
@@ -199,7 +225,7 @@ describe('clientCertificate', () => {
     const req = invokeHandler(
       handler,
       view.webContents as unknown as WebContents,
-      `https://${longHost}/`,
+      `${longHost}:443`,
       [cert]
     );
     await req.done;
@@ -231,7 +257,7 @@ describe('clientCertificate', () => {
     const req1 = invokeHandler(
       handler,
       view.webContents as unknown as WebContents,
-      'https://certs.example/',
+      'certs.example:443',
       certs
     );
     const chosen1 = await req1.done;
@@ -248,7 +274,7 @@ describe('clientCertificate', () => {
     const req2 = invokeHandler(
       handler,
       view.webContents as unknown as WebContents,
-      'https://certs.example/',
+      'certs.example:443',
       certs
     );
     const chosen2 = await req2.done;
@@ -277,9 +303,9 @@ describe('clientCertificate', () => {
       // Missing the selected fingerprint -> must receive undefined
       const list3 = [makeCert(1)];
 
-      const r1 = invokeHandler(handler, view1.webContents as unknown as WebContents, 'https://api.example/a', list1);
-      const r2 = invokeHandler(handler, view2.webContents as unknown as WebContents, 'https://api.example/b', list2);
-      const r3 = invokeHandler(handler, view3.webContents as unknown as WebContents, 'https://api.example/c', list3);
+      const r1 = invokeHandler(handler, view1.webContents as unknown as WebContents, 'api.example:443', list1);
+      const r2 = invokeHandler(handler, view2.webContents as unknown as WebContents, 'api.example:443', list2);
+      const r3 = invokeHandler(handler, view3.webContents as unknown as WebContents, 'api.example:443', list3);
 
       assert.equal(dialogCalls, 1);
       releaseDialog(2); // pick cert #2 from list1 (fingerprint sha256/CERT-2)
@@ -312,9 +338,9 @@ describe('clientCertificate', () => {
       const certA = makeCert(1);
       const certB = makeCert(2);
 
-      const r1 = invokeHandler(handler, viewWs1.webContents as unknown as WebContents, 'https://a.example/', [certA]);
-      const r2 = invokeHandler(handler, viewWs1.webContents as unknown as WebContents, 'https://b.example/', [certB]);
-      const r3 = invokeHandler(handler, viewWs2.webContents as unknown as WebContents, 'https://a.example/', [certA]);
+      const r1 = invokeHandler(handler, viewWs1.webContents as unknown as WebContents, 'a.example:443', [certA]);
+      const r2 = invokeHandler(handler, viewWs1.webContents as unknown as WebContents, 'b.example:443', [certB]);
+      const r3 = invokeHandler(handler, viewWs2.webContents as unknown as WebContents, 'a.example:443', [certA]);
 
       // Only the first dialog is open so far
       assert.equal(releases.length, 1);
@@ -341,54 +367,69 @@ describe('clientCertificate', () => {
     }
   });
 
-  it('suppresses dialogs on the same page for 60 s after declining, including queued requests', async (t) => {
+  it('allows 3 declines on a page before silencing further hosts (including queued ones) for 60 s', async (t) => {
+    assert.equal(MAX_DECLINES_BEFORE_COOLDOWN, 3);
     let now = 10_000;
-    let releaseFirst!: (response: number) => void;
+    const releases: Array<(response: number) => void> = [];
     let dialogCalls = 0;
     const mock = t.mock.method(dialog, 'showMessageBox', () => {
       dialogCalls++;
-      if (dialogCalls === 1) {
-        return new Promise<{ response: number }>((resolve) => {
-          releaseFirst = (response) => resolve({ response });
-        });
-      }
-      return Promise.resolve({ response: 1 });
+      return new Promise<{ response: number }>((resolve) => {
+        releases.push((response) => resolve({ response }));
+      });
     });
 
     try {
       const handler = createClientCertificateHandler(getMainWin, { now: () => now });
-      const view1 = makeView('persist:ws-1', 'https://first.example/');
+      const view1 = makeView('persist:ws-1', 'https://portal.example/');
       const view2 = makeView('persist:ws-1', 'https://other.example/');
       const cert = makeCert(1);
 
-      // Request 1 opens dialog; Request 2 for another host on the SAME page waits in queue
-      const r1 = invokeHandler(handler, view1.webContents as unknown as WebContents, 'https://first.example/', [cert]);
-      const r2 = invokeHandler(handler, view1.webContents as unknown as WebContents, 'https://second.example/', [cert]);
+      // Decline #1 on host A (two concurrent requests sharing one dialog still count as 1 decline)
+      const r1a = invokeHandler(handler, view1.webContents as unknown as WebContents, 'a.example:443', [cert]);
+      const r1b = invokeHandler(handler, view1.webContents as unknown as WebContents, 'a.example:443', [cert]);
       assert.equal(dialogCalls, 1);
+      releases.shift()!(0);
+      assert.equal(await r1a.done, undefined);
+      assert.equal(await r1b.done, undefined);
 
-      // User chooses "Sertifika gönderme"
-      releaseFirst(0);
-      assert.equal(await r1.done, undefined);
-      // Queued request on the same page must be answered with none without opening a second dialog
-      assert.equal(await r2.done, undefined);
-      assert.equal(dialogCalls, 1);
-
-      // Another immediate request on the same page within 60 s gets none silently
-      now += CLIENT_CERT_DECLINE_COOLDOWN_MS - 1;
-      const r3 = invokeHandler(handler, view1.webContents as unknown as WebContents, 'https://third.example/', [cert]);
-      assert.equal(await r3.done, undefined);
-      assert.equal(dialogCalls, 1);
-
-      // A different page is NOT blocked by view1's cooldown
-      const rOther = invokeHandler(handler, view2.webContents as unknown as WebContents, 'https://other.example/', [cert]);
-      assert.equal(await rOther.done, cert);
+      // Host B on the same page MUST still open a dialog (decline #2)
+      const r2 = invokeHandler(handler, view1.webContents as unknown as WebContents, 'b.example:443', [cert]);
       assert.equal(dialogCalls, 2);
+      releases.shift()!(0);
+      assert.equal(await r2.done, undefined);
+
+      // Host C opens dialog (decline #3), while Host D is queued on the same page
+      const r3 = invokeHandler(handler, view1.webContents as unknown as WebContents, 'c.example:443', [cert]);
+      const r4Queued = invokeHandler(handler, view1.webContents as unknown as WebContents, 'd.example:443', [cert]);
+      await new Promise((r) => setImmediate(r));
+      assert.equal(dialogCalls, 3);
+      releases.shift()!(0);
+      assert.equal(await r3.done, undefined);
+      // 4th host (queued) is now silenced without a dialog
+      assert.equal(await r4Queued.done, undefined);
+      assert.equal(dialogCalls, 3);
+
+      // Another host within 60 s is also silenced without a dialog
+      now += CLIENT_CERT_DECLINE_COOLDOWN_MS - 1;
+      const r5 = invokeHandler(handler, view1.webContents as unknown as WebContents, 'e.example:443', [cert]);
+      assert.equal(await r5.done, undefined);
+      assert.equal(dialogCalls, 3);
+
+      // A different page is NOT affected by view1's cooldown
+      const rOther = invokeHandler(handler, view2.webContents as unknown as WebContents, 'other.example:443', [cert]);
+      await new Promise((r) => setImmediate(r));
+      assert.equal(dialogCalls, 4);
+      releases.shift()!(1);
+      assert.equal(await rOther.done, cert);
 
       // Once 60 s have passed, view1 can prompt again
       now += 1;
-      const r4 = invokeHandler(handler, view1.webContents as unknown as WebContents, 'https://first.example/', [cert]);
-      assert.equal(await r4.done, cert);
-      assert.equal(dialogCalls, 3);
+      const r6 = invokeHandler(handler, view1.webContents as unknown as WebContents, 'f.example:443', [cert]);
+      await new Promise((r) => setImmediate(r));
+      assert.equal(dialogCalls, 5);
+      releases.shift()!(1);
+      assert.equal(await r6.done, cert);
     } finally {
       mock.mock.restore();
     }
@@ -405,7 +446,7 @@ describe('clientCertificate', () => {
       const req = invokeHandler(
         handler,
         view.webContents as unknown as WebContents,
-        'https://broken.example/',
+        'broken.example:443',
         [makeCert(1)]
       );
       const chosen = await req.done;
@@ -433,8 +474,8 @@ describe('clientCertificate', () => {
       const view2 = makeView('persist:ws-1', 'https://queued.example/');
       const cert = makeCert(1);
 
-      const r1 = invokeHandler(handler, view1.webContents as unknown as WebContents, 'https://open.example/', [cert]);
-      const r2 = invokeHandler(handler, view2.webContents as unknown as WebContents, 'https://queued.example/', [cert]);
+      const r1 = invokeHandler(handler, view1.webContents as unknown as WebContents, 'open.example:443', [cert]);
+      const r2 = invokeHandler(handler, view2.webContents as unknown as WebContents, 'queued.example:443', [cert]);
 
       // Destroy both pages while the first dialog is still open
       view1.webContents.close();
@@ -453,7 +494,7 @@ describe('clientCertificate', () => {
       // Destroyed mainWindow with no popup window -> sends none without opening a dialog
       mainWin.destroyed = true;
       const view3 = makeView('persist:ws-1', 'https://nowin.example/');
-      const r3 = invokeHandler(handler, view3.webContents as unknown as WebContents, 'https://nowin.example/', [cert]);
+      const r3 = invokeHandler(handler, view3.webContents as unknown as WebContents, 'nowin.example:443', [cert]);
       assert.equal(await r3.done, undefined);
       assert.equal(r3.calls(), 1);
       assert.equal(dialogCalls, 1);

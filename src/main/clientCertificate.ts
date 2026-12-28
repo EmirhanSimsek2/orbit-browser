@@ -1,7 +1,9 @@
 import { BrowserWindow, dialog, session, type Certificate, type Event, type WebContents } from 'electron';
 import { formatSiteForPrompt } from './urlUtils';
 
-/** After declining, the same page is refused silently for one minute so it cannot trap the user. */
+/** After this many declines on one page within the window, silence further prompts on it for 60 s. */
+export const MAX_DECLINES_BEFORE_COOLDOWN = 3;
+/** Silence duration after repeated declines on one page so it cannot trap the user. */
 export const CLIENT_CERT_DECLINE_COOLDOWN_MS = 60_000;
 /** Keep native message boxes readable on Windows by showing at most four certificates per step. */
 export const CERTS_PER_DIALOG = 4;
@@ -20,6 +22,7 @@ export type SelectClientCertificateListener = (
 export interface ClientCertificateHandlerOptions {
   now?: () => number;
   cooldownMs?: number;
+  maxDeclinesBeforeCooldown?: number;
 }
 
 interface PendingRequest {
@@ -84,14 +87,35 @@ function certIssuer(cert: Certificate, maxLen: number): string {
   );
 }
 
-function extractHttpsHost(rawUrl: string): string | null {
+/**
+ * Parse the `url` argument of Electron's `select-client-certificate` event into a normalized host.
+ * Electron emits Chromium's `HostPortPair::ToString()` (`host:port`, e.g. `client.badssl.com:443`
+ * or `127.0.0.1:8443`), without a scheme; full `https:`/`wss:` URLs are also accepted.
+ * Default port `:443` is stripped by `URL.host` so it matches `wc.mainFrame.url`.
+ */
+function parseRequestHost(rawUrl: string): string | null {
+  if (typeof rawUrl !== 'string') return null;
+  const trimmed = rawUrl.trim();
+  if (!trimmed) return null;
+  const hasScheme = trimmed.includes('://');
+  let parsed: URL;
   try {
-    const parsed = new URL(rawUrl);
-    if (parsed.protocol !== 'https:' || !parsed.hostname) return null;
-    return parsed.host.toLowerCase();
+    parsed = new URL(hasScheme ? trimmed : `https://${trimmed}`);
   } catch {
     return null;
   }
+  if (hasScheme) {
+    if (parsed.protocol !== 'https:' && parsed.protocol !== 'wss:') return null;
+  } else if (
+    parsed.pathname !== '/' ||
+    parsed.search !== '' ||
+    parsed.hash !== '' ||
+    parsed.username !== '' ||
+    parsed.password !== ''
+  ) {
+    return null;
+  }
+  return parsed.host ? parsed.host.toLowerCase() : null;
 }
 
 function extractPageHost(wc: WebContents): string | null {
@@ -148,7 +172,7 @@ function buildDialogOptions(
     : `${formatSiteForPrompt(requestHost)} sizden istemci sertifikası istiyor`;
 
   const lines = [
-    'Bir istemci sertifikası göndermek siteye adınızı veya kimliğinizi gösterebilir. Orbit bu seçimi kaydetmez.',
+    'Bir istemci sertifikası göndermek siteye adınızı veya kimliğinizi gösterebilir. Orbit bu seçimi diske kaydetmez; "Sertifika gönderme" bu oturumda bu site için Orbit yeniden başlatılana kadar geçerlidir.',
     '',
   ];
   if (hasMore) {
@@ -198,6 +222,8 @@ export function createClientCertificateHandler(
     typeof mainWindowOrGetter === 'function' ? mainWindowOrGetter : () => mainWindowOrGetter;
   const now = options.now ?? (() => Date.now());
   const cooldownMs = options.cooldownMs ?? CLIENT_CERT_DECLINE_COOLDOWN_MS;
+  const maxDeclinesBeforeCooldown =
+    options.maxDeclinesBeforeCooldown ?? MAX_DECLINES_BEFORE_COOLDOWN;
 
   const sessionIds = new WeakMap<object, number>();
   let nextSessionId = 1;
@@ -212,14 +238,27 @@ export function createClientCertificateHandler(
     return id;
   };
 
-  const declinedUntil = new Map<number, number>();
-  const isInCooldown = (wcId: number): boolean => now() < (declinedUntil.get(wcId) ?? 0);
+  const recentDeclines = new Map<number, number[]>();
+  const silencedUntil = new Map<number, number>();
+  const isInCooldown = (wcId: number): boolean => now() < (silencedUntil.get(wcId) ?? 0);
   const recordDecline = (wcId: number): void => {
     const current = now();
-    for (const [id, until] of declinedUntil) {
-      if (until <= current) declinedUntil.delete(id);
+    const cutoff = current - cooldownMs;
+    for (const [id, until] of silencedUntil) {
+      if (until <= current) silencedUntil.delete(id);
     }
-    declinedUntil.set(wcId, current + cooldownMs);
+    for (const [id, times] of recentDeclines) {
+      const kept = times.filter((t) => t > cutoff);
+      if (kept.length === 0) recentDeclines.delete(id);
+      else recentDeclines.set(id, kept);
+    }
+    const times = [...(recentDeclines.get(wcId) ?? []), current];
+    if (times.length >= maxDeclinesBeforeCooldown) {
+      silencedUntil.set(wcId, current + cooldownMs);
+      recentDeclines.delete(wcId);
+    } else {
+      recentDeclines.set(wcId, times);
+    }
   };
 
   const groupsByKey = new Map<string, PromptGroup>();
@@ -297,10 +336,14 @@ export function createClientCertificateHandler(
     const settled = group.requests.splice(0);
 
     if (outcome.kind === 'declined') {
+      const declinedPages = new Set<number>();
       for (const req of settled) {
         if (!req.wc.isDestroyed()) {
-          recordDecline(req.wc.id);
+          declinedPages.add(req.wc.id);
         }
+      }
+      for (const wcId of declinedPages) {
+        recordDecline(wcId);
       }
     }
 
@@ -357,7 +400,7 @@ export function createClientCertificateHandler(
       return;
     }
 
-    const requestHost = extractHttpsHost(url);
+    const requestHost = parseRequestHost(url);
     if (!requestHost) {
       respond();
       return;
