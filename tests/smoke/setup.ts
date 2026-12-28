@@ -13,6 +13,10 @@ if (!profile || !path.resolve(profile).startsWith(path.resolve(os.tmpdir()) + pa
   console.error('Smoke test refused: ORBIT_SMOKE_PROFILE must be a folder inside the temporary folder.');
   process.exit(2);
 }
+// Behind another window Chromium stops drawing and slows timers down, and the tests would wait in vain
+app.commandLine.appendSwitch('disable-features', 'CalculateNativeWinOcclusion');
+app.commandLine.appendSwitch('disable-backgrounding-occluded-windows');
+app.commandLine.appendSwitch('disable-renderer-backgrounding');
 app.setPath('userData', profile);
 app.setPath('sessionData', profile);
 app.setPath('downloads', path.join(profile, 'downloads'));

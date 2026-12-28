@@ -144,18 +144,21 @@ test('typed text keeps a page awake, a search box does not', async () => {
   await wc.executeJavaScript('s.focus()');
   await type(wc, 'abc');
   assert.equal(await wc.executeJavaScript('s.value'), 'abc');
-  assert.equal(await survivesSleep(tab), false);
+  assert.equal(await survivesSleep(tab), false, 'text in a search box must not keep the page awake');
 
   await orbit(`wakeTab(${JSON.stringify(tab.id)})`);
   const awake = await until('woken page', () => page(origin + '/form'));
   await until('textarea', () => awake.executeJavaScript('Boolean(document.querySelector("#t"))'));
   await awake.executeJavaScript('t.focus()');
   await type(awake, 'abc');
-  assert.equal(await survivesSleep(tab), true);
+  assert.equal(await survivesSleep(tab), true, 'typed text must keep the page awake');
 
+  // The page looks every 3 s whether the text is still there, and in the background its timers run late
   await awake.executeJavaScript('t.value = ""');
-  await wait(3500);
-  assert.equal(await survivesSleep(tab), false);
+  await until('sleep after the text was cleared', async () => {
+    await orbit('sleepInactiveTabs()');
+    return (await tabOf(origin + '/form'))?.sleeping;
+  });
 });
 
 test('text typed into an iframe keeps the page awake', async () => {
@@ -310,6 +313,8 @@ async function run(): Promise<number> {
     } catch (err) {
       failed++;
       console.log(`not ok - ${name}\n    ${err instanceof Error ? err.message : String(err)}`);
+      // An overlay left open would hide the pages of every later test
+      await orbit('setOverlayOpen(false)').catch(() => undefined);
     }
   }
   server.closeAllConnections();
@@ -318,6 +323,11 @@ async function run(): Promise<number> {
   return failed ? 1 : 0;
 }
 
+// app.exit() does not come here, so this is the app quitting on its own, which would count as a success
+app.on('will-quit', () => {
+  console.log('not ok - the app quit before the tests were done');
+  app.exit(1);
+});
 setTimeout(() => {
   console.log('not ok - the smoke run took longer than two minutes');
   app.exit(1);
