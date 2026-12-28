@@ -13,6 +13,7 @@ import type {
   MemoryStats,
   PasswordAnswer,
   PasswordCopyResult,
+  PasswordImportResult,
   PasswordSummary,
   PersistedBrowserState,
   PersistedTab,
@@ -62,6 +63,7 @@ import {
 import { HistoryStore } from './historyStore';
 import { PasswordManager } from './passwordManager';
 import { PasswordStore } from './passwordStore';
+import { readPasswordCsvFile } from './passwordsImport';
 import { SecretClipboard } from './secretClipboard';
 import { verifyWindowsUser } from './userVerification';
 import {
@@ -112,6 +114,7 @@ export class BrowserController {
   private passwords: PasswordManager;
   private secretClipboard = new SecretClipboard();
   private verifyingUser = false;
+  private importingPasswords = false;
   private screenShare: ScreenSharePrompt;
   private sessionPolicy: SessionPolicy;
   private viewManager: ViewManager;
@@ -2349,6 +2352,150 @@ export class BrowserController {
 
   allowPasswordSite(origin: string): boolean {
     return this.passwordStore.setNever(origin, false);
+  }
+
+  /**
+   * Imports saved logins from a browser/password-manager CSV file after asking the user to confirm.
+   * Only HTTPS and local/LAN HTTP origins are accepted, encrypted via DPAPI in one atomic write.
+   */
+  async importPasswordsFromCsv(filePath: string): Promise<PasswordImportResult> {
+    if (this.importingPasswords) {
+      return { ok: false, added: 0, updated: 0, skipped: 0 };
+    }
+    this.importingPasswords = true;
+    try {
+      let parsed: ReturnType<typeof readPasswordCsvFile>;
+      try {
+        parsed = readPasswordCsvFile(filePath);
+      } catch (err) {
+        console.error('[PasswordImport] Could not read CSV file:', err);
+        return {
+          ok: false,
+          added: 0,
+          updated: 0,
+          skipped: 0,
+          error: 'CSV dosyası okunamadı. Dosya izinlerini kontrol edin.',
+        };
+      }
+
+      if (parsed.tooLarge) {
+        return {
+          ok: false,
+          added: 0,
+          updated: 0,
+          skipped: 0,
+          error: 'CSV dosyası çok büyük (en fazla 16 MB).',
+        };
+      }
+      if (!parsed.recognizedFormat) {
+        return {
+          ok: false,
+          added: 0,
+          updated: 0,
+          skipped: 0,
+          error:
+            'Desteklenen bir şifre CSV dosyası bulunamadı. Chrome, Edge, Brave, Firefox veya şifre yöneticilerinin dışa aktardığı CSV dosyasını seçin.',
+        };
+      }
+      if (parsed.items.length === 0) {
+        return {
+          ok: false,
+          added: 0,
+          updated: 0,
+          skipped: parsed.invalid,
+          error:
+            parsed.invalid > 0
+              ? 'Dosyada içe aktarılabilecek geçerli şifre bulunamadı (yalnızca HTTPS ve yerel ağ adresleri desteklenir).'
+              : 'Dosyada içe aktarılacak şifre bulunamadı.',
+        };
+      }
+
+      const existingKeys = new Set(
+        this.passwordStore.list().map((e) => `${e.origin}\0${e.username}`)
+      );
+      let conflictCount = 0;
+      for (const item of parsed.items) {
+        if (existingKeys.has(`${item.origin}\0${item.username}`)) conflictCount++;
+      }
+      const newCount = parsed.items.length - conflictCount;
+      const preSkipped = parsed.invalid + parsed.duplicates;
+
+      const detailLines = [
+        'Şifreler bu Windows hesabına bağlı olarak şifrelenip kaydedilir.',
+      ];
+      if (preSkipped > 0) {
+        detailLines.push(
+          `${preSkipped} satır (desteklenmeyen adres, boş şifre veya yineleme) atlanacak.`
+        );
+      }
+      detailLines.push(
+        'Aktarım tamamlandıktan sonra şifresiz CSV dosyasını bilgisayarınızdan silmeniz önerilir.'
+      );
+      const detail = detailLines.join('\n');
+
+      let overwrite = false;
+      if (conflictCount === 0) {
+        const res = await dialog.showMessageBox(this.window, {
+          type: 'question',
+          title: 'Şifreleri İçe Aktar',
+          message: `${newCount} şifre Orbit'e içe aktarılsın mı?`,
+          detail,
+          buttons: ['İçe Aktar', 'İptal'],
+          defaultId: 1,
+          cancelId: 1,
+          noLink: true,
+        });
+        if (res.response !== 0) return { ok: false, added: 0, updated: 0, skipped: 0 };
+      } else if (newCount > 0) {
+        const res = await dialog.showMessageBox(this.window, {
+          type: 'question',
+          title: 'Şifreleri İçe Aktar',
+          message: `${newCount} yeni şifre ve zaten kayıtlı ${conflictCount} hesap bulundu.`,
+          detail,
+          buttons: ['Yalnızca Yenileri Aktar', 'Üzerine Yaz ve Aktar', 'İptal'],
+          defaultId: 2,
+          cancelId: 2,
+          noLink: true,
+        });
+        if (res.response === 1) overwrite = true;
+        else if (res.response !== 0) return { ok: false, added: 0, updated: 0, skipped: 0 };
+      } else {
+        const res = await dialog.showMessageBox(this.window, {
+          type: 'question',
+          title: 'Şifreleri İçe Aktar',
+          message: `Dosyadaki ${conflictCount} hesap zaten Orbit'te kayıtlı.`,
+          detail,
+          buttons: ['Mevcutların Üzerine Yaz', 'İptal'],
+          defaultId: 1,
+          cancelId: 1,
+          noLink: true,
+        });
+        if (res.response !== 0) return { ok: false, added: 0, updated: 0, skipped: 0 };
+        overwrite = true;
+      }
+
+      const write = await this.passwordStore.importMany(parsed.items, { overwrite });
+      if (!write.ok) {
+        return {
+          ok: false,
+          added: 0,
+          updated: 0,
+          skipped: 0,
+          error: write.error ?? 'Şifreler kaydedilemedi.',
+        };
+      }
+
+      this.scheduleBroadcast();
+      return {
+        ok: true,
+        added: write.added,
+        updated: write.updated,
+        skipped: write.skipped + preSkipped,
+        limitReached: write.limitReached,
+      };
+    } finally {
+      this.importingPasswords = false;
+    }
   }
 
   async answerPasswordOffer(offerId: string, answer: PasswordAnswer): Promise<void> {

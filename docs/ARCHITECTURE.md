@@ -40,7 +40,8 @@ State has **one owner**: the Electron main process. The React renderer is a pure
 - `shortcutRouter.ts` — Keyboard shortcut routing with `isAutoRepeat` guard, Turkish Q layout support, and web-editor safety.
 - `urlUtils.ts` — URL normalization (Turkish IDN, `host:port`, query strings, `mailto:`/`tel:`) and strict separation between user-typed URLs vs. page-originated URLs (`http:`/`https:` only).
 - `historyStore.ts` — Workspace-container-scoped `history.json` with frecency ranking.
-- `passwordStore.ts` — `passwords.json`: saved logins, each password encrypted with `safeStorage` (DPAPI).
+- `passwordStore.ts` — `passwords.json`: saved logins, each password encrypted with `safeStorage` (DPAPI), with atomic batch import.
+- `passwordsImport.ts` — RFC 4180 CSV parser for Chrome, Edge, Brave, Firefox, Safari, and password-manager exports, enforcing `toLoginOrigin` and length/size limits.
 - `passwordManager.ts` — Follows the logins of every page, builds the save/fill questions (`BrowserState.passwordOffers`) and fills a login on request.
 - `userVerification.ts` — Windows Hello prompt (PIN, fingerprint) through a constant Windows PowerShell script, because Electron has no API for it.
 - `secretClipboard.ts` — Puts a password on the clipboard for 60 s, marked so that Windows keeps it out of the clipboard history.

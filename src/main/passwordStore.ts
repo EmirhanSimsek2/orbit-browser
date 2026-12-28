@@ -6,6 +6,20 @@ import { quarantineCorruptFile, readFileWithRetrySync, writeFileAtomicSync } fro
 import { createId } from './storage';
 import { isPrivateHost } from './urlUtils';
 
+/** Hard cap on saved logins so a huge import cannot exhaust DPAPI or disk space. */
+export const MAX_SAVED_PASSWORDS = 10_000;
+const MAX_USERNAME_LENGTH = 320;
+const MAX_PASSWORD_LENGTH = 1024;
+
+export interface PasswordBatchImportResult {
+  ok: boolean;
+  added: number;
+  updated: number;
+  skipped: number;
+  limitReached?: boolean;
+  error?: string;
+}
+
 interface StoredPassword extends PasswordSummary {
   /** The password, encrypted by safeStorage (DPAPI on Windows), as base64. */
   secret: string;
@@ -181,6 +195,166 @@ export class PasswordStore {
 
   delete(id: string): boolean {
     return this.commit(({ entries }) => ({ entries: entries.filter((e) => e.id !== id) }));
+  }
+
+  /**
+   * Encrypts and imports a batch of logins in a single atomic write (and `.bak` sync).
+   * Respects file-lock safety and merges cleanly against any concurrent save/delete.
+   */
+  async importMany(
+    items: ReadonlyArray<{ origin: string; username: string; password: string }>,
+    options?: { overwrite?: boolean; maxEntries?: number }
+  ): Promise<PasswordBatchImportResult> {
+    if (!this.load([])) {
+      return {
+        ok: false,
+        added: 0,
+        updated: 0,
+        skipped: 0,
+        error: 'Kayıtlı şifreler dosyası şu anda açılamıyor.',
+      };
+    }
+
+    let encryptionReady = false;
+    try {
+      encryptionReady = await safeStorage.isAsyncEncryptionAvailable();
+    } catch (err) {
+      console.error('[PasswordStore] Could not check encryption availability:', err);
+    }
+    if (!encryptionReady) {
+      return {
+        ok: false,
+        added: 0,
+        updated: 0,
+        skipped: 0,
+        error: 'Windows şifreleme hizmeti kullanılamıyor.',
+      };
+    }
+
+    const overwrite = options?.overwrite ?? false;
+    const maxEntries = options?.maxEntries ?? MAX_SAVED_PASSWORDS;
+    const existingKeys = new Set(this.data.entries.map((e) => `${e.origin}\0${e.username}`));
+    const seen = new Set<string>();
+    const toEncrypt: Array<{ key: string; origin: string; username: string; password: string }> = [];
+    let preSkipped = 0;
+    let plannedAdds = 0;
+    let limitReached = false;
+
+    for (const item of items) {
+      const origin = toLoginOrigin(item.origin);
+      if (
+        !origin ||
+        origin !== item.origin ||
+        !item.password ||
+        item.password.length > MAX_PASSWORD_LENGTH ||
+        item.username.length > MAX_USERNAME_LENGTH
+      ) {
+        preSkipped++;
+        continue;
+      }
+      const key = `${origin}\0${item.username}`;
+      if (seen.has(key)) {
+        preSkipped++;
+        continue;
+      }
+      seen.add(key);
+
+      const exists = existingKeys.has(key);
+      if (exists && !overwrite) {
+        preSkipped++;
+        continue;
+      }
+      if (!exists && this.data.entries.length + plannedAdds >= maxEntries) {
+        preSkipped++;
+        limitReached = true;
+        continue;
+      }
+      if (!exists) plannedAdds++;
+      toEncrypt.push({ key, origin, username: item.username, password: item.password });
+    }
+
+    if (toEncrypt.length === 0) {
+      return { ok: true, added: 0, updated: 0, skipped: preSkipped, limitReached };
+    }
+
+    const encrypted: Array<{ key: string; origin: string; username: string; secret: string }> = [];
+    try {
+      for (const item of toEncrypt) {
+        const secret = (await safeStorage.encryptStringAsync(item.password)).toString('base64');
+        encrypted.push({ key: item.key, origin: item.origin, username: item.username, secret });
+      }
+    } catch (err) {
+      console.error('[PasswordStore] Could not encrypt imported passwords:', err);
+      return {
+        ok: false,
+        added: 0,
+        updated: 0,
+        skipped: 0,
+        error: 'Şifreler şifrelenemedi.',
+      };
+    }
+
+    let added = 0;
+    let updated = 0;
+    let commitSkipped = 0;
+    let commitLimitReached = limitReached;
+
+    const committed = this.commit(({ entries }) => {
+      const next = [...entries];
+      const indexByKey = new Map<string, number>();
+      next.forEach((e, i) => indexByKey.set(`${e.origin}\0${e.username}`, i));
+      const now = Date.now();
+      added = 0;
+      updated = 0;
+      commitSkipped = 0;
+      commitLimitReached = limitReached;
+
+      for (const item of encrypted) {
+        const idx = indexByKey.get(item.key);
+        if (idx !== undefined) {
+          if (!overwrite) {
+            commitSkipped++;
+            continue;
+          }
+          next[idx] = { ...next[idx], secret: item.secret, updatedAt: now };
+          updated++;
+        } else {
+          if (next.length >= maxEntries) {
+            commitSkipped++;
+            commitLimitReached = true;
+            continue;
+          }
+          indexByKey.set(item.key, next.length);
+          next.push({
+            id: createId('pw'),
+            origin: item.origin,
+            username: item.username,
+            secret: item.secret,
+            updatedAt: now,
+          });
+          added++;
+        }
+      }
+      return { entries: next };
+    });
+
+    if (!committed) {
+      return {
+        ok: false,
+        added: 0,
+        updated: 0,
+        skipped: 0,
+        error: 'Şifreler dosyaya yazılamadı. Disk alanını ve izinleri kontrol edin.',
+      };
+    }
+
+    return {
+      ok: true,
+      added,
+      updated,
+      skipped: preSkipped + commitSkipped,
+      limitReached: commitLimitReached,
+    };
   }
 
   getNeverOrigins(): string[] {

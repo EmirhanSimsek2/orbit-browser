@@ -149,6 +149,7 @@ const api: OrbitAPI = {
   answerPasswordOffer: (offerId, answer) =>
     ipcRenderer.invoke(IPC.ANSWER_PASSWORD_OFFER, offerId, answer),
   fillPassword: (tabId, entryId) => ipcRenderer.invoke(IPC.FILL_PASSWORD, tabId, entryId),
+  importPasswords: () => ipcRenderer.invoke(IPC.IMPORT_PASSWORDS),
 
   navigate: (input, tabId) => ipcRenderer.invoke(IPC.NAVIGATE, input, tabId),
   goBack: (tabId) => ipcRenderer.invoke(IPC.GO_BACK, tabId),

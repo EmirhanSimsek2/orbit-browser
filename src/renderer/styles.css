@@ -2832,3 +2832,51 @@ select:focus-visible,
   background: var(--accent);
   height: 76px;
 }
+
+.import-guide {
+  font-size: var(--fs-xs);
+  color: var(--muted);
+}
+
+.import-guide summary {
+  cursor: pointer;
+  color: var(--ink);
+  font-weight: 500;
+  user-select: none;
+}
+
+.import-guide summary:focus-visible {
+  outline: 2px solid var(--ring);
+  outline-offset: 2px;
+  border-radius: 6px;
+}
+
+.import-guide ul {
+  margin: 8px 0 6px;
+  padding-left: 18px;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  line-height: 1.45;
+}
+
+.import-guide code {
+  font-family: ui-monospace, SFMono-Regular, Consolas, monospace;
+  font-size: 11px;
+  color: var(--ink);
+}
+
+.password-list-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+
+.password-search {
+  height: 30px;
+  font-size: var(--fs-xs);
+  width: 220px;
+  max-width: 100%;
+}

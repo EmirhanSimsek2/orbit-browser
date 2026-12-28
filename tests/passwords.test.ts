@@ -7,6 +7,12 @@ import type { BaseWindow as ElectronWindow } from 'electron';
 import { BaseWindow, clipboard, ipcRenderer, safeStorage, stub, type StubWebContents } from './electronStub';
 import { BrowserController } from '../src/main/browserController';
 import { PasswordStore, toLoginOrigin } from '../src/main/passwordStore';
+import {
+  MAX_PASSWORD_CSV_BYTES,
+  parsePasswordsCsv,
+  readPasswordCsvFile,
+} from '../src/main/passwordsImport';
+import { passwordImportText } from '../src/renderer/labels';
 import { NO_HISTORY_FORMAT, SecretClipboard } from '../src/main/secretClipboard';
 import {
   buildVerificationScript,
@@ -639,4 +645,251 @@ test('page preload: fills only usable fields, waits for the real outcome and for
       else delete (globalThis as Record<string, unknown>)[k];
     }
   }
+});
+
+// --- Password CSV import ---
+
+test('password CSV import: parses Chrome, Firefox, Safari, Bitwarden and semicolon CSVs securely', () => {
+  // Chrome / Edge / Brave with BOM, quoted commas/quotes, preserved password spaces, multiline notes, invalid rows & duplicates
+  const chromeCsv =
+    '\uFEFFname,url,username,password,note\r\n' +
+    'GitHub,https://github.com/login, ali@example.com ,"  p,a""ss  ","line 1\r\nline 2"\r\n' +
+    'GitHub dup,https://github.com/settings,ali@example.com,other,\r\n' +
+    'Router,http://192.168.1.1/admin,admin,router123,\r\n' +
+    'Local,http://localhost:3000/login,dev,local123,\r\n' +
+    'Plain HTTP,http://insecure.example/login,bob,secret,\r\n' +
+    'Android,android://hash@com.example.app/,bob,secret,\r\n' +
+    'Empty pass,https://empty.example/,bob,,\r\n' +
+    `Too long,https://long.example/,bob,${'x'.repeat(1025)},\r\n`;
+  const chrome = parsePasswordsCsv(chromeCsv);
+  assert.equal(chrome.recognizedFormat, true);
+  assert.deepEqual(chrome.items, [
+    { origin: 'https://github.com', username: 'ali@example.com', password: '  p,a"ss  ' },
+    { origin: 'http://192.168.1.1', username: 'admin', password: 'router123' },
+    { origin: 'http://localhost:3000', username: 'dev', password: 'local123' },
+  ]);
+  assert.equal(chrome.duplicates, 1);
+  assert.equal(chrome.invalid, 4);
+
+  // Firefox CSV with formActionOrigin fallback and internal chrome:// entry
+  const firefoxCsv =
+    '"url","username","password","httpRealm","formActionOrigin","guid"\n' +
+    '"https://mail.example/signin","ayse","ff-pass","","https://mail.example","g1"\n' +
+    '"","can","fallback-pass","","https://auth.example/post","g2"\n' +
+    '"chrome://FirefoxAccounts","ayse","skip","","","g3"\n';
+  const firefox = parsePasswordsCsv(firefoxCsv);
+  assert.equal(firefox.recognizedFormat, true);
+  assert.deepEqual(firefox.items, [
+    { origin: 'https://mail.example', username: 'ayse', password: 'ff-pass' },
+    { origin: 'https://auth.example', username: 'can', password: 'fallback-pass' },
+  ]);
+  assert.equal(firefox.invalid, 1);
+
+  // Bitwarden CSV: skips non-login types (note, card) and picks valid HTTPS line from multi-URI cell
+  const bitwardenCsv =
+    'folder,favorite,type,name,notes,fields,reprompt,login_uri,login_username,login_password,login_totp\n' +
+    ',0,login,Site,,,0,"http://plain.example\nhttps://vault.example/login",user1,bw-secret,\n' +
+    ',0,note,WiFi,secret note,,0,https://ignored.example,u,p,\n' +
+    ',0,card,Visa,,,0,https://card.example,u,p,\n';
+  const bw = parsePasswordsCsv(bitwardenCsv);
+  assert.equal(bw.recognizedFormat, true);
+  assert.deepEqual(bw.items, [{ origin: 'https://vault.example', username: 'user1', password: 'bw-secret' }]);
+  assert.equal(bw.invalid, 2);
+
+  // Safari & semicolon-delimited (localized Excel) CSV
+  const safari = parsePasswordsCsv('Title,URL,Username,Password,Notes,OTPAuth\nApp,https://app.example,u,s,,\n');
+  assert.deepEqual(safari.items, [{ origin: 'https://app.example', username: 'u', password: 's' }]);
+
+  const semi = parsePasswordsCsv('name;url;username;password\nSite;https://semi.example;veli;s3mi!\n');
+  assert.deepEqual(semi.items, [{ origin: 'https://semi.example', username: 'veli', password: 's3mi!' }]);
+
+  // Unrecognized CSV
+  assert.equal(parsePasswordsCsv('first,last,age\nAli,Yilmaz,30\n').recognizedFormat, false);
+  assert.equal(parsePasswordsCsv('').recognizedFormat, false);
+});
+
+test('readPasswordCsvFile refuses oversized files without reading them', () => {
+  const { dir, cleanup } = tempDir();
+  const origStat = fs.statSync;
+  const file = path.join(dir, 'huge.csv');
+  fs.writeFileSync(file, 'name,url,username,password\n');
+  try {
+    (fs as { statSync: typeof fs.statSync }).statSync = ((p: fs.PathLike, opts?: unknown) => {
+      if (String(p) === file) return { size: MAX_PASSWORD_CSV_BYTES + 1 } as fs.Stats;
+      return (origStat as (a: fs.PathLike, b?: unknown) => fs.Stats)(p, opts);
+    }) as typeof fs.statSync;
+    const res = readPasswordCsvFile(file);
+    assert.equal(res.tooLarge, true);
+    assert.deepEqual(res.items, []);
+  } finally {
+    (fs as { statSync: typeof fs.statSync }).statSync = origStat;
+    cleanup();
+  }
+});
+
+test('PasswordStore.importMany writes atomically, encrypts, respects overwrite & limits, and fails safely when locked', async () => {
+  stub.reset();
+  const { dir, cleanup } = tempDir();
+  try {
+    const store = new PasswordStore(dir);
+    assert.equal(await store.save('https://a.example', 'ali', 'old-secret'), true);
+    const existingId = store.list()[0].id;
+
+    // overwrite: false keeps existing and adds new
+    const r1 = await store.importMany(
+      [
+        { origin: 'https://a.example', username: 'ali', password: 'new-secret' },
+        { origin: 'https://b.example', username: 'veli', password: 'b-secret' },
+        { origin: 'http://public.example', username: 'x', password: 'bad' },
+      ],
+      { overwrite: false }
+    );
+    assert.deepEqual(r1, { ok: true, added: 1, updated: 0, skipped: 2, limitReached: false });
+    assert.equal(await store.reveal(existingId), 'old-secret');
+    assert.equal(store.list().length, 2);
+
+    // Neither passwords.json nor .bak contains plaintext secrets
+    for (const f of [store.filePath, store.backupPath]) {
+      const raw = fs.readFileSync(f, 'utf-8');
+      assert.equal(raw.includes('b-secret'), false);
+      assert.equal(raw.includes('old-secret'), false);
+    }
+
+    // overwrite: true updates password and preserves entry id
+    const r2 = await store.importMany(
+      [{ origin: 'https://a.example', username: 'ali', password: 'new-secret' }],
+      { overwrite: true }
+    );
+    assert.deepEqual(r2, { ok: true, added: 0, updated: 1, skipped: 0, limitReached: false });
+    assert.equal(await store.reveal(existingId), 'new-secret');
+
+    // maxEntries cap
+    const r3 = await store.importMany(
+      [
+        { origin: 'https://c.example', username: 'c', password: 'p1' },
+        { origin: 'https://d.example', username: 'd', password: 'p2' },
+      ],
+      { overwrite: false, maxEntries: 3 }
+    );
+    assert.deepEqual(r3, { ok: true, added: 1, updated: 0, skipped: 1, limitReached: true });
+    assert.equal(store.list().length, 3);
+
+    // Refuses when encryption is unavailable
+    stub.failEncryption = true;
+    const r4 = await store.importMany([{ origin: 'https://e.example', username: 'e', password: 'p3' }]);
+    assert.equal(r4.ok, false);
+    assert.equal(store.list().length, 3);
+    stub.failEncryption = false;
+
+    // Refuses when passwords.json is locked on startup
+    const lockedDir = path.join(dir, 'locked');
+    fs.mkdirSync(path.join(lockedDir, 'passwords.json'), { recursive: true });
+    const lockedStore = new PasswordStore(lockedDir);
+    const r5 = await lockedStore.importMany([{ origin: 'https://e.example', username: 'e', password: 'p3' }]);
+    assert.equal(r5.ok, false);
+  } finally {
+    stub.failEncryption = false;
+    cleanup();
+  }
+});
+
+test('BrowserController.importPasswordsFromCsv confirms, handles conflicts, and refreshes open login fill offers', async () => {
+  const { c, dir, open, offers, cleanup } = setup();
+  try {
+    const csvPath = path.join(dir, 'chrome-passwords.csv');
+    fs.writeFileSync(
+      csvPath,
+      'name,url,username,password,note\n' +
+        'Site,https://site.example/login,ali,chrome-pass-1,\n' +
+        'Other,https://other.example/signin,veli,chrome-pass-2,\n' +
+        'Bad,http://plain.example/,x,y,\n'
+    );
+
+    // Open a login page before importing
+    const { tab, wc } = open('https://site.example/login');
+    report(wc, PAGE_IPC.LOGIN_FORM, 'password', true);
+    assert.deepEqual(offers(), []);
+
+    // Cancelling the confirm dialog imports nothing
+    stub.dialogAnswers = [1]; // İptal
+    const cancelled = await c.importPasswordsFromCsv(csvPath);
+    assert.equal(cancelled.ok, false);
+    assert.equal(cancelled.error, undefined);
+    assert.equal(c.getPasswords().entries.length, 0);
+
+    // Confirming imports both entries and immediately exposes fill offer on the open tab
+    stub.dialogAnswers = [0]; // İçe Aktar
+    const imported = await c.importPasswordsFromCsv(csvPath);
+    assert.deepEqual(imported, { ok: true, added: 2, updated: 0, skipped: 1, limitReached: false });
+    assert.equal(c.getPasswords().entries.length, 2);
+    const [fill] = offers();
+    assert.equal(fill?.kind, 'fill');
+    assert.equal(fill.accounts[0].username, 'ali');
+    assert.equal(await c.fillPassword(tab.id, fill.accounts[0].id), true);
+    assert.deepEqual(wc.sent.at(-1), {
+      channel: PAGE_IPC.FILL,
+      args: [{ origin: 'https://site.example', username: 'ali', password: 'chrome-pass-1' }],
+    });
+
+    // Re-import with 1 conflict + 1 new entry: choose "Yalnızca Yenileri Aktar" (0)
+    const csv2 = path.join(dir, 'chrome-passwords-2.csv');
+    fs.writeFileSync(
+      csv2,
+      'name,url,username,password\n' +
+        'Site,https://site.example/login,ali,updated-pass\n' +
+        'Third,https://third.example/login,can,third-pass\n'
+    );
+    stub.dialogAnswers = [0]; // Yalnızca Yenileri Aktar
+    const onlyNew = await c.importPasswordsFromCsv(csv2);
+    assert.deepEqual(onlyNew, { ok: true, added: 1, updated: 0, skipped: 1, limitReached: false });
+    assert.equal(c.getPasswords().entries.length, 3);
+
+    // Re-import with all existing: choose "Mevcutların Üzerine Yaz" (0)
+    stub.dialogAnswers = [0]; // Mevcutların Üzerine Yaz
+    const overwritten = await c.importPasswordsFromCsv(csv2);
+    assert.deepEqual(overwritten, { ok: true, added: 0, updated: 2, skipped: 0, limitReached: false });
+    const siteEntry = c.getPasswords().entries.find((e) => e.origin === 'https://site.example')!;
+    wc.sent.length = 0;
+    assert.equal(await c.fillPassword(tab.id, siteEntry.id), true);
+    assert.deepEqual(wc.sent.at(-1), {
+      channel: PAGE_IPC.FILL,
+      args: [{ origin: 'https://site.example', username: 'ali', password: 'updated-pass' }],
+    });
+
+    // Unrecognized CSV returns a user-friendly error
+    const badCsv = path.join(dir, 'bad.csv');
+    fs.writeFileSync(badCsv, 'col1,col2\n1,2\n');
+    const badRes = await c.importPasswordsFromCsv(badCsv);
+    assert.equal(badRes.ok, false);
+    assert.ok(badRes.error);
+  } finally {
+    cleanup();
+  }
+});
+
+test('passwordImportText formats Turkish summary messages cleanly', () => {
+  assert.equal(
+    passwordImportText({ ok: true, added: 5, updated: 0, skipped: 0 }),
+    '5 şifre içe aktarıldı.'
+  );
+  assert.equal(
+    passwordImportText({ ok: true, added: 5, updated: 0, skipped: 2 }),
+    '5 şifre içe aktarıldı (2 atlandı).'
+  );
+  assert.equal(
+    passwordImportText({ ok: true, added: 3, updated: 2, skipped: 1 }),
+    '3 şifre eklendi, 2 güncellendi (1 atlandı).'
+  );
+  assert.equal(
+    passwordImportText({ ok: true, added: 0, updated: 4, skipped: 0 }),
+    '4 kayıtlı şifre güncellendi.'
+  );
+  assert.equal(
+    passwordImportText({ ok: true, added: 0, updated: 0, skipped: 3 }),
+    'Yeni şifre eklenmedi (3 atlandı).'
+  );
+  assert.equal(
+    passwordImportText({ ok: true, added: 10, updated: 0, skipped: 5, limitReached: true }),
+    '10 şifre içe aktarıldı, 5 atlandı (maksimum şifre sınırına ulaşıldı).'
+  );
 });

@@ -242,6 +242,15 @@ export type PasswordAnswer = 'save' | 'later' | 'never';
 /** `unavailable`: Windows Hello is not set up, so the user cannot be verified. */
 export type PasswordCopyResult = 'copied' | 'cancelled' | 'unavailable' | 'failed' | 'undecryptable';
 
+export interface PasswordImportResult {
+  ok: boolean;
+  added: number;
+  updated: number;
+  skipped: number;
+  limitReached?: boolean;
+  error?: string;
+}
+
 export interface PersistedBrowserState {
   version: 2;
   updatedAt: number;
@@ -452,6 +461,8 @@ export interface OrbitAPI {
   allowPasswordSite: (origin: string) => Promise<boolean>;
   answerPasswordOffer: (offerId: string, answer: PasswordAnswer) => Promise<void>;
   fillPassword: (tabId: string, entryId: string) => Promise<boolean>;
+  /** Imports saved logins from a browser/password-manager CSV export. */
+  importPasswords: () => Promise<PasswordImportResult>;
 
   // Navigation, Zoom & Find
   navigate: (input: string, tabId?: string) => Promise<void>;

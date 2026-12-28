@@ -84,6 +84,7 @@ export const IPC = {
   ALLOW_PASSWORD_SITE: 'orbit:allow-password-site',
   ANSWER_PASSWORD_OFFER: 'orbit:answer-password-offer',
   FILL_PASSWORD: 'orbit:fill-password',
+  IMPORT_PASSWORDS: 'orbit:import-passwords',
 
   // Navigation, Zoom, Find & Suggestions
   NAVIGATE: 'orbit:navigate',

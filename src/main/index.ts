@@ -595,6 +595,23 @@ function registerIpc(): void {
       controller?.fillPassword(requireString(tabId, 'tabId'), requireString(entryId, 'entryId')) ??
       false
   );
+  handleSecure(IPC.IMPORT_PASSWORDS, async () => {
+    if (!controller || !mainWindow) {
+      return { ok: false, added: 0, updated: 0, skipped: 0, error: 'Hazır değil' };
+    }
+    const res = await dialog.showOpenDialog(mainWindow, {
+      title: 'Şifreleri İçe Aktar (Chrome / Edge / Brave / Firefox CSV)',
+      properties: ['openFile'],
+      filters: [
+        { name: 'Şifre Dosyası (CSV)', extensions: ['csv'] },
+        { name: 'Tüm Dosyalar', extensions: ['*'] },
+      ],
+    });
+    if (res.canceled || !res.filePaths[0]) {
+      return { ok: false, added: 0, updated: 0, skipped: 0 };
+    }
+    return controller.importPasswordsFromCsv(res.filePaths[0]);
+  });
 
   // Navigation, Zoom & Find
   handleSecure(IPC.NAVIGATE, (input: string, tabId?: string) => {
