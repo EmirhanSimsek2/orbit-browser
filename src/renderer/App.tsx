@@ -447,8 +447,13 @@ export const App: React.FC = () => {
     if (!vp) return;
     const rect = vp.getBoundingClientRect();
     let latestRatio = activeSplitPair?.ratio ?? 0.5;
+    let rafId: number | null = null;
 
     const cleanup = () => {
+      if (rafId !== null) {
+        window.cancelAnimationFrame(rafId);
+        rafId = null;
+      }
       window.removeEventListener('mousemove', onMove);
       window.removeEventListener('mouseup', cleanup);
       window.removeEventListener('blur', cleanup);
@@ -462,7 +467,12 @@ export const App: React.FC = () => {
         Math.max(MIN_SPLIT_RATIO, (ev.clientX - rect.left) / rect.width)
       );
       splitRatio.preview(latestRatio);
-      void window.orbit.setSplitRatio(latestRatio);
+      if (rafId === null) {
+        rafId = window.requestAnimationFrame(() => {
+          rafId = null;
+          void window.orbit.setSplitRatio(latestRatio);
+        });
+      }
     };
 
     window.addEventListener('mousemove', onMove);
