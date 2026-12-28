@@ -390,6 +390,40 @@ test('opening the edit form of the last of many passwords scrolls it into view, 
   await until('settings closed', () => ui(`!document.querySelector('.settings-page')`));
 });
 
+test('history and bookmark searches without a result show search-specific empty texts', async () => {
+  const ui = <T>(js: string) => shell.executeJavaScript(js, true) as Promise<T>;
+  const openDrawer = async (label: string) => {
+    const isOpen = () =>
+      ui<boolean>(`Boolean(document.querySelector('[aria-label="${label}"][aria-expanded=true]')) && Boolean(document.querySelector('.downloads-drawer'))`);
+    if (!(await isOpen())) await ui(`document.querySelector('[aria-label="${label}"]').click()`);
+    await until(`${label} opens`, isOpen);
+  };
+  const closeDrawer = async (label: string) => {
+    await ui(`document.querySelector('[aria-label="${label}"]').click()`);
+    await until(`${label} closes`, () => ui(`!document.querySelector('.downloads-drawer')`));
+  };
+
+  await openDrawer('Geçmiş ve son kapanan sekmeler');
+  await ui(`document.querySelector('[aria-label="Geçmişte ara"]').focus()`);
+  shell.focus();
+  await type(shell, 'eslesmeyen-gecmis-xyz');
+  await until('history no-match text', async () =>
+    (await ui<string>(`document.querySelector('.downloads-drawer .download-meta')?.textContent ?? ''`)) ===
+    'Aramayla eşleşen geçmiş kaydı yok.'
+  );
+  await closeDrawer('Geçmiş ve son kapanan sekmeler');
+
+  await openDrawer('Yer imleri');
+  await ui(`document.querySelector('[aria-label="Yer imlerinde ara"]').focus()`);
+  shell.focus();
+  await type(shell, 'eslesmeyen-yer-imi-xyz');
+  await until('bookmarks no-match text', async () =>
+    (await ui<string>(`document.querySelector('.downloads-drawer .download-meta')?.textContent ?? ''`)) ===
+    'Aramayla eşleşen yer imi yok.'
+  );
+  await closeDrawer('Yer imleri');
+});
+
 test('a resized main window is saved in the temporary profile', async () => {
   const win = BrowserWindow.fromWebContents(shell)!;
   const before = win.getBounds();

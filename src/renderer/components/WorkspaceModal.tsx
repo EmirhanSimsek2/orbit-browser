@@ -1005,7 +1005,7 @@ export const WorkspaceModal: React.FC<WorkspaceModalProps> = ({
 
                     <div className="ts-slider-row">
                       <div className="ts-slider-head">
-                        <span>Cam şeffaflığı</span>
+                        <span>Cam opaklığı</span>
                         <span>
                           %{ct.glassOpacity}
                           {ct.glassOpacity < minGlassOpacity && ` (okunabilirlik için %${minGlassOpacity} uygulanıyor)`}
@@ -1013,7 +1013,7 @@ export const WorkspaceModal: React.FC<WorkspaceModalProps> = ({
                       </div>
                       <input
                         type="range"
-                        aria-label="Cam şeffaflığı"
+                        aria-label="Cam opaklığı"
                         min={25}
                         max={95}
                         value={ct.glassOpacity}

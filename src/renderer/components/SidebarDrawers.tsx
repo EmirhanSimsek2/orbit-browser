@@ -384,7 +384,9 @@ export const HistoryDrawer = forwardRef<HTMLDivElement, HistoryDrawerProps>(func
             onChange={(e) => onViewChange({ ...view, query: e.target.value })}
           />
           {historyItems.length === 0 ? (
-            <div className="download-meta">Kayıtlı geçmiş yok.</div>
+            <div className="download-meta">
+              {isSearching ? 'Aramayla eşleşen geçmiş kaydı yok.' : 'Kayıtlı geçmiş yok.'}
+            </div>
           ) : isSearching ? (
             historyItems.map(renderHistoryRow)
           ) : (
@@ -500,7 +502,9 @@ export const BookmarksDrawer = forwardRef<HTMLDivElement, BookmarksDrawerProps>(
         onChange={(e) => onQueryChange(e.target.value)}
       />
       {visibleBookmarks.length === 0 ? (
-        <div className="download-meta">Kayıtlı yer imi yok. Ctrl+D ile ekleyin.</div>
+        <div className="download-meta">
+          {query.trim() ? 'Aramayla eşleşen yer imi yok.' : 'Kayıtlı yer imi yok. Ctrl+D ile ekleyin.'}
+        </div>
       ) : (
         visibleBookmarks.slice(0, listLimit * BOOKMARK_PAGE).map((bm) => (
           <div key={bm.id} className="download-row" style={{ gap: 4 }}>
