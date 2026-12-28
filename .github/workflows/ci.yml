@@ -32,3 +32,7 @@ jobs:
 
       - name: Build bundles
         run: npm run build
+
+      - name: Smoke test in a real Electron
+        timeout-minutes: 5
+        run: npm run test:smoke
