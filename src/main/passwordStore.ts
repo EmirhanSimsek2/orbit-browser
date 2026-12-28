@@ -40,7 +40,7 @@ interface StoredPassword {
   secret: string;
   /** Optional user note, encrypted by safeStorage (DPAPI on Windows), as base64. */
   noteSecret?: string;
-  /** Legacy unencrypted note from earlier builds; migrated to noteSecret on write. */
+  /** Unencrypted note of an earlier build; `encryptLegacyNotes` turns it into noteSecret after loading. */
   note?: string;
   /** Optional TOTP (2FA) secret or otpauth URI, encrypted by safeStorage, as base64. */
   totpSecret?: string;
@@ -142,7 +142,33 @@ export class PasswordStore {
       : this.data.entries.length > 0
         ? 'Kayıtlı şifreler dosyası bozulmuştu; şifreler yedekten geri yüklendi.'
         : 'Kayıtlı şifreler dosyası bozuk olduğu için okunamadı; dosya silinmedi, kenara ayrıldı.';
+    void this.encryptLegacyNotes();
     return true;
+  }
+
+  /** An earlier build kept notes as plain text. On failure they stay readable and the next start tries again. */
+  private async encryptLegacyNotes(): Promise<void> {
+    const legacy = this.data.entries.filter((e) => e.note && !e.noteSecret);
+    if (legacy.length === 0) return;
+    try {
+      if (!(await safeStorage.isAsyncEncryptionAvailable())) return;
+      const encrypted = new Map<string, { note?: string; noteSecret: string }>();
+      for (const { id, note } of legacy) {
+        const noteSecret = (await safeStorage.encryptStringAsync(note ?? '')).toString('base64');
+        encrypted.set(id, { note, noteSecret });
+      }
+      this.commit(({ entries }) => ({
+        entries: entries.map((e) => {
+          const done = encrypted.get(e.id);
+          // A note edited or removed meanwhile must win
+          if (!done || e.noteSecret || e.note !== done.note) return e;
+          const { note: _plain, ...rest } = e;
+          return { ...rest, noteSecret: done.noteSecret };
+        }),
+      }));
+    } catch (err) {
+      console.error('[PasswordStore] Could not encrypt older notes, they stay as they are:', err);
+    }
   }
 
   /** Writes first and changes memory only on success, so the UI never shows an unsaved password as saved. */

@@ -1214,7 +1214,26 @@ test('manual add and edit confirm before overwriting a conflicting login', async
       note: 'Ali kurtarma',
     });
 
-    // Confirming overwrite replaces cleanly
+    // Confirmed add with a blank note and 2FA field replaces only the password
+    for (const blank of [{}, { note: ' ', totp: '' }]) {
+      stub.dialogAnswers = [0]; // Üzerine Yaz
+      const added = await c.savePasswordManual({
+        origin: 'https://vault.example',
+        username: 'ali',
+        password: 'AliPassword!3',
+        ...blank,
+      });
+      assert.equal(added.ok, true);
+      assert.match(stub.dialogs.at(-1)?.detail ?? '', /2FA anahtarı korunur/);
+      assert.deepEqual(await c.revealPassword(ali.id), {
+        status: 'revealed',
+        password: 'AliPassword!3',
+        note: 'Ali kurtarma',
+      });
+      assert.equal((await c.getPasswordTotp(ali.id))?.code, generateTotpCode(totpA)?.code);
+    }
+
+    // Confirming an edit onto another login removes that login, and the dialog says so
     stub.dialogAnswers = [0]; // Üzerine Yaz
     const confirmed = await c.savePasswordManual({
       id: veli.id,
@@ -1225,7 +1244,47 @@ test('manual add and edit confirm before overwriting a conflicting login', async
     assert.equal(c.getPasswords().entries.length, 1);
     assert.equal(c.getPasswords().entries[0].username, 'ali');
     assert.equal((await c.revealPassword(veli.id)).password, 'VeliPassword!2');
+    assert.match(stub.dialogs.at(-1)?.detail ?? '', /birlikte silinir/);
   } finally {
+    cleanup();
+  }
+});
+
+test('plain-text notes of an earlier build are encrypted after loading, in the backup too', async () => {
+  stub.reset();
+  const { dir, cleanup } = tempDir();
+  try {
+    const first = new PasswordStore(dir);
+    await first.save('https://a.example', 'ali', SECRET);
+    await first.save('https://b.example', 'veli', SECRET);
+    const [a, b] = first.list();
+    const files = [first.filePath, first.backupPath];
+    const old = JSON.parse(fs.readFileSync(first.filePath, 'utf-8'));
+    old.entries[0].note = 'kurtarma-kodu-1';
+    old.entries[1].note = 'kurtarma-kodu-2';
+    for (const file of files) fs.writeFileSync(file, JSON.stringify(old));
+    const onDisk = (text: string) => files.map((file) => fs.readFileSync(file, 'utf-8').includes(text));
+
+    // Without encryption nothing is lost: the notes stay readable
+    stub.failEncryption = true;
+    const locked = new PasswordStore(dir);
+    await settle();
+    assert.equal(await locked.revealNote(a.id), 'kurtarma-kodu-1');
+    assert.deepEqual(onDisk('kurtarma-kodu-1'), [true, true]);
+
+    stub.failEncryption = false;
+    const store = new PasswordStore(dir);
+    // A note changed while the old ones are being encrypted wins
+    const edit = store.update(b.id, { origin: b.origin, username: b.username, note: 'yeni-not' });
+    assert.equal((await edit).ok, true);
+    await settle();
+    assert.deepEqual(onDisk('kurtarma-kodu'), [false, false]);
+    assert.equal(await store.revealNote(a.id), 'kurtarma-kodu-1');
+    assert.equal(await store.revealNote(b.id), 'yeni-not');
+    assert.equal(await store.reveal(a.id), SECRET);
+    assert.equal(await new PasswordStore(dir).revealNote(a.id), 'kurtarma-kodu-1');
+  } finally {
+    stub.reset();
     cleanup();
   }
 });

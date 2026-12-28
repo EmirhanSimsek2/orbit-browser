@@ -2421,8 +2421,9 @@ export class BrowserController {
         type: 'warning',
         title: 'Kayıtlı Şifre Çakışması',
         message: `${formatSiteForPrompt(origin)} için "${username || 'Kullanıcı adı yok'}" hesabı zaten kayıtlı.`,
-        detail:
-          'Üzerine yazarsanız mevcut hesabın şifresi, notu ve 2FA anahtarı yenisiyle değiştirilir.',
+        detail: input.id
+          ? 'Üzerine yazarsanız mevcut hesap şifresi, notu ve 2FA anahtarıyla birlikte silinir; yerine düzenlediğiniz kayıt geçer.'
+          : 'Üzerine yazarsanız mevcut hesabın şifresi yenisiyle değiştirilir. Boş bıraktığınız not ve 2FA anahtarı korunur.',
         buttons: ['Üzerine Yaz', 'İptal'],
         defaultId: 1,
         cancelId: 1,
@@ -2458,8 +2459,9 @@ export class BrowserController {
       return { ok: false, error: 'Geçersiz 2FA (TOTP) anahtarı veya otpauth:// adresi.' };
     }
     const saved = await this.passwordStore.save(origin, username, password, {
-      note: input.note !== undefined ? input.note : conflict ? '' : undefined,
-      totp: totp || (conflict ? '' : undefined),
+      // Blank fields keep what the overwritten login has: it may be the only copy of a 2FA secret
+      note: input.note?.trim() || undefined,
+      totp: totp || undefined,
       allowOverwrite: Boolean(conflict),
     });
     if (!saved) {
