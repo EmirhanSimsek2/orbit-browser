@@ -126,7 +126,7 @@ export const PasswordSettings: React.FC<PasswordSettingsProps> = ({
     return () => window.clearTimeout(timer);
   }, [revealed]);
 
-  // Live TOTP countdown while a 2FA code is open
+  // Live TOTP countdown while a 2FA code is open (never prompts Windows Hello; closes once verification expires)
   useEffect(() => {
     if (!activeTotp) return;
     const timer = window.setInterval(() => {
@@ -134,8 +134,8 @@ export const PasswordSettings: React.FC<PasswordSettingsProps> = ({
         if (!prev) return null;
         if (prev.data.remainingSeconds <= 1) {
           void window.orbit
-            .getPasswordTotp(prev.id)
-            .then((next) => setActiveTotp(next ? { id: prev.id, data: next } : null))
+            .getPasswordTotp(prev.id, false)
+            .then((res) => setActiveTotp(res.status === 'ok' && res.totp ? { id: prev.id, data: res.totp } : null))
             .catch(() => setActiveTotp(null));
           return prev;
         }
@@ -287,18 +287,25 @@ export const PasswordSettings: React.FC<PasswordSettingsProps> = ({
       setActiveTotp(null);
       return;
     }
-    void run('2FA kodu üretilemedi.', async () => {
-      const code = await window.orbit.getPasswordTotp(entry.id);
-      if (!code) throw new Error('2FA (TOTP) kodu çözülemedi.');
-      setActiveTotp({ id: entry.id, data: code });
+    void withBusy('2FA kodu üretilemedi.', async () => {
+      const res = await window.orbit.getPasswordTotp(entry.id);
+      if (res.status === 'ok' && res.totp) {
+        setActiveTotp({ id: entry.id, data: res.totp });
+      } else if (res.status === 'undecryptable') {
+        throw new Error('2FA (TOTP) kodu çözülemedi.');
+      } else if (res.status !== 'ok' && res.status !== 'cancelled' && res.status !== 'expired') {
+        const msg = COPY_ERRORS[res.status];
+        if (msg) throw new Error(msg);
+      }
     });
   };
 
   const copyTotp = (entryId: string) =>
-    void run('2FA kodu kopyalanamadı.', async () => {
-      if (await window.orbit.copyPasswordTotp(entryId)) {
-        onToast('2FA kodu panoya kopyalandı.');
-      }
+    void withBusy('2FA kodu kopyalanamadı.', async () => {
+      const result = await window.orbit.copyPasswordTotp(entryId);
+      if (result === 'undecryptable') throw new Error('2FA (TOTP) kodu çözülemedi.');
+      if (COPY_ERRORS[result]) throw new Error(COPY_ERRORS[result]);
+      if (result === 'copied') onToast('2FA kodu panoya kopyalandı; 1 dakika sonra panodan silinir.');
     });
 
   const remove = (entry: PasswordSummary) =>

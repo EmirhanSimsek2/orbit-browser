@@ -19,6 +19,7 @@ import type {
   PasswordImportResult,
   PasswordRevealResult,
   PasswordSummary,
+  PasswordTotpResult,
   PasswordUpsertInput,
   PersistedBrowserState,
   PersistedTab,
@@ -133,6 +134,8 @@ export class BrowserController {
   private passwords: PasswordManager;
   private secretClipboard = new SecretClipboard();
   private verifyingUser = false;
+  /** Per-entry in-memory deadline until which 2FA (TOTP) reads/copies reuse a prior Windows Hello check. */
+  private totpVerifiedUntil = new Map<string, number>();
   private importingPasswords = false;
   private screenShare: ScreenSharePrompt;
   private sessionPolicy: SessionPolicy;
@@ -2424,6 +2427,7 @@ export class BrowserController {
     });
     if (res.response !== 0) return false;
     if (!this.passwordStore.delete(id)) throw new Error('Dosya yazılamadı. Disk alanını ve izinleri kontrol edin.');
+    this.totpVerifiedUntil.delete(id);
     this.scheduleBroadcast();
     return true;
   }
@@ -2576,16 +2580,45 @@ export class BrowserController {
     }
   }
 
-  async getPasswordTotp(id: string): Promise<TotpCodeResult | null> {
-    const secret = await this.passwordStore.revealTotp(id);
-    return secret ? generateTotpCode(secret) : null;
+  private static readonly TOTP_VERIFICATION_TTL_MS = 2 * 60 * 1000;
+
+  private async ensureTotpVerified(
+    id: string,
+    prompt: boolean
+  ): Promise<'verified' | 'cancelled' | 'unavailable' | 'failed' | 'expired'> {
+    const until = this.totpVerifiedUntil.get(id);
+    if (until !== undefined && Date.now() < until) return 'verified';
+    this.totpVerifiedUntil.delete(id);
+    if (!prompt) return 'expired';
+    if (this.verifyingUser) return 'cancelled';
+    this.verifyingUser = true;
+    try {
+      const verification = await this.verifyUser(this.window);
+      if (verification !== 'verified') return verification;
+      this.totpVerifiedUntil.set(id, Date.now() + BrowserController.TOTP_VERIFICATION_TTL_MS);
+      return 'verified';
+    } finally {
+      this.verifyingUser = false;
+    }
   }
 
-  async copyPasswordTotp(id: string): Promise<boolean> {
-    const totp = await this.getPasswordTotp(id);
-    if (!totp) return false;
+  async getPasswordTotp(id: string, prompt = true): Promise<PasswordTotpResult> {
+    const verified = await this.ensureTotpVerified(id, prompt);
+    if (verified !== 'verified') return { status: verified };
+    const secret = await this.passwordStore.revealTotp(id);
+    const totp = secret ? generateTotpCode(secret) : null;
+    if (!totp) return { status: 'undecryptable' };
+    return { status: 'ok', totp };
+  }
+
+  async copyPasswordTotp(id: string): Promise<PasswordCopyResult> {
+    const verified = await this.ensureTotpVerified(id, true);
+    if (verified !== 'verified') return verified === 'expired' ? 'cancelled' : verified;
+    const secret = await this.passwordStore.revealTotp(id);
+    const totp = secret ? generateTotpCode(secret) : null;
+    if (!totp) return 'undecryptable';
     await this.secretClipboard.copy(totp.code);
-    return true;
+    return 'copied';
   }
 
   /** Verifies the user via Windows Hello, confirms plaintext risk, then exports Chrome-compatible CSV. */
@@ -3312,6 +3345,7 @@ export class BrowserController {
     this.history.dispose();
     this.faviconStore.dispose();
     this.passwordStore.dispose();
+    this.totpVerifiedUntil.clear();
     void this.secretClipboard.clear(); // best effort: the app may be gone before it finishes
     this.sessionPolicy.dispose();
     this.viewManager.destroyAll();

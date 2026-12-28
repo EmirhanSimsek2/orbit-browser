@@ -1100,11 +1100,12 @@ test('manual add/edit, notes, TOTP, Windows Hello reveal, and CSV note/TOTP impo
     assert.equal(fs.readFileSync(pwFile, 'utf-8').includes('Yeni not'), false);
 
     // TOTP generation & safe clipboard copy
-    const totp = await c.getPasswordTotp(entry.id);
-    assert.ok(totp && /^\d{6}$/.test(totp.code));
+    const totpRes = await c.getPasswordTotp(entry.id);
+    assert.equal(totpRes.status, 'ok');
+    assert.ok(totpRes.totp && /^\d{6}$/.test(totpRes.totp.code));
     clipboard.clear();
-    assert.equal(await c.copyPasswordTotp(entry.id), true);
-    assert.equal(clipboard.text, totp.code);
+    assert.equal(await c.copyPasswordTotp(entry.id), 'copied');
+    assert.equal(clipboard.text, totpRes.totp.code);
     assert.deepEqual(clipboard.types, ['text/plain', NO_HISTORY_FORMAT]);
 
     // Remove TOTP via empty string (keeps encrypted note intact)
@@ -1196,8 +1197,8 @@ test('manual add and edit confirm before overwriting a conflicting login', async
       password: 'VeliPassword!2',
       note: 'Veli kurtarma',
     });
-    assert.ok(await c.getPasswordTotp(ali.id));
-    assert.ok(await c.getPasswordTotp(veli.id));
+    assert.equal((await c.getPasswordTotp(ali.id)).status, 'ok');
+    assert.equal((await c.getPasswordTotp(veli.id)).status, 'ok');
 
     // Adding ali again without confirming preserves existing ali
     stub.dialogAnswers = [1]; // İptal
@@ -1230,7 +1231,7 @@ test('manual add and edit confirm before overwriting a conflicting login', async
         password: 'AliPassword!3',
         note: 'Ali kurtarma',
       });
-      assert.equal((await c.getPasswordTotp(ali.id))?.code, generateTotpCode(totpA)?.code);
+      assert.equal((await c.getPasswordTotp(ali.id)).totp?.code, generateTotpCode(totpA)?.code);
     }
 
     // Confirming an edit onto another login removes that login, and the dialog says so
@@ -1597,6 +1598,80 @@ test('context menu hides password items on about:blank popups and hides generato
     blankWc.emit('context-menu', {}, { ...baseParams, formControlType: 'input-password' });
     assert.equal(stub.menu.some((i) => i.label === 'Kayıtlı Şifreyi Doldur'), false);
     assert.equal(stub.menu.some((i) => i.label === 'Güçlü Şifre Oluştur ve Doldur'), false);
+  } finally {
+    cleanup();
+  }
+});
+
+test('O4: 2FA codes require verification, fail closed, cache per entry for 2 minutes, and refresh never prompts', async (t) => {
+  let now = 1_700_000_000_000;
+  t.mock.method(Date, 'now', () => now);
+  const { c, cleanup, verification } = setup();
+  try {
+    const secretA = 'JBSWY3DPEHPK3PXP';
+    const secretB = 'GEZDGNBVGY3TQOJQ';
+    assert.equal(
+      (await c.savePasswordManual({ origin: 'https://a.example', username: 'ali', password: 'Strong!Password1', totp: secretA })).ok,
+      true
+    );
+    assert.equal(
+      (await c.savePasswordManual({ origin: 'https://b.example', username: 'veli', password: 'Strong!Password2', totp: secretB })).ok,
+      true
+    );
+    const [a, b] = c.getPasswords().entries;
+    let promptCount = 0;
+    const origVerify = (c as unknown as { verifyUser: (w: unknown) => Promise<VerificationResult> }).verifyUser;
+    (c as unknown as { verifyUser: (w: unknown) => Promise<VerificationResult> }).verifyUser = async (w) => {
+      promptCount++;
+      return origVerify(w);
+    };
+
+    // Cancelled / unavailable fail closed without copying or returning a code
+    clipboard.clear();
+    verification.result = 'cancelled';
+    assert.deepEqual(await c.getPasswordTotp(a.id), { status: 'cancelled' });
+    assert.equal(await c.copyPasswordTotp(a.id), 'cancelled');
+    assert.equal(clipboard.text, '');
+
+    verification.result = 'unavailable';
+    assert.deepEqual(await c.getPasswordTotp(a.id), { status: 'unavailable' });
+    assert.equal(await c.copyPasswordTotp(a.id), 'unavailable');
+    assert.equal(clipboard.text, '');
+    assert.equal(promptCount, 4);
+
+    // Non-prompting refresh before verification never prompts
+    assert.deepEqual(await c.getPasswordTotp(a.id, false), { status: 'expired' });
+    assert.equal(promptCount, 4);
+
+    // Verified once for entry A: cached for 2 minutes for show, refresh, and copy of entry A
+    verification.result = 'verified';
+    const first = await c.getPasswordTotp(a.id);
+    assert.equal(first.status, 'ok');
+    assert.ok(first.totp && /^\d{6}$/.test(first.totp.code));
+    assert.equal(promptCount, 5);
+
+    now += 60_000; // 1 min later: still within 2 min window
+    const refreshed = await c.getPasswordTotp(a.id, false);
+    assert.equal(refreshed.status, 'ok');
+    assert.equal(await c.copyPasswordTotp(a.id), 'copied');
+    assert.equal(clipboard.text, refreshed.totp?.code);
+    assert.equal(promptCount, 5, 'reused within 2 minutes without prompting again');
+
+    // Entry B is not unlocked by entry A's verification
+    assert.deepEqual(await c.getPasswordTotp(b.id, false), { status: 'expired' });
+    assert.equal(promptCount, 5);
+    assert.equal((await c.getPasswordTotp(b.id)).status, 'ok');
+    assert.equal(promptCount, 6);
+
+    // After 2 minutes from entry A's verification, refresh returns expired and never prompts
+    now += 60_001; // 120_001 ms since A verified
+    assert.deepEqual(await c.getPasswordTotp(a.id, false), { status: 'expired' });
+    assert.equal(promptCount, 6);
+
+    // Prompting again after expiry asks Windows Hello again
+    verification.result = 'cancelled';
+    assert.deepEqual(await c.getPasswordTotp(a.id), { status: 'cancelled' });
+    assert.equal(promptCount, 7);
   } finally {
     cleanup();
   }

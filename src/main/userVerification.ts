@@ -38,7 +38,7 @@ $asTask = [System.WindowsRuntimeSystemExtensions].GetMethods() |
   Select-Object -First 1
 $asTask = $asTask.MakeGenericMethod($resultType)
 $factory = [System.Runtime.InteropServices.WindowsRuntime.WindowsRuntimeMarshal]::GetActivationFactory($verifier)
-$message = 'Kayıtlı şifreyi kopyalamak için kimliğinizi doğrulayın.'
+$message = 'Kayıtlı hesap bilgilerine erişmek için kimliğinizi doğrulayın.'
 $operation = [OrbitVerification]::Request($factory, ${windowHandle}, $message, $asTask.GetParameters()[0].ParameterType.GUID)
 $task = $asTask.Invoke($null, @($operation))
 $task.Wait()

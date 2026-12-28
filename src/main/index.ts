@@ -689,8 +689,12 @@ function registerIpc(): void {
   handleSecure(IPC.GENERATE_AND_COPY_PASSWORD, (options?: PasswordGenerateOptions) =>
     controller?.generateAndCopyPassword(options) ?? false
   );
-  handleById(IPC.GET_PASSWORD_TOTP, (id) => controller?.getPasswordTotp(id) ?? null);
-  handleById(IPC.COPY_PASSWORD_TOTP, (id) => controller?.copyPasswordTotp(id) ?? false);
+  handleSecure(IPC.GET_PASSWORD_TOTP, (id: string, prompt?: boolean) =>
+    controller?.getPasswordTotp(requireString(id, 'id'), prompt === undefined ? true : Boolean(prompt)) ?? {
+      status: 'failed' as const,
+    }
+  );
+  handleById(IPC.COPY_PASSWORD_TOTP, (id) => controller?.copyPasswordTotp(id) ?? 'failed');
   handleSecure(IPC.AUDIT_PASSWORDS, (checkBreaches?: boolean) =>
     controller?.auditPasswords(Boolean(checkBreaches)) ?? { ok: false, error: 'Hazır değil' }
   );

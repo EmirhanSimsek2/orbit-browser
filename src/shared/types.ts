@@ -309,6 +309,11 @@ export interface TotpCodeResult {
   period: number;
 }
 
+export interface PasswordTotpResult {
+  status: 'ok' | 'cancelled' | 'unavailable' | 'failed' | 'undecryptable' | 'expired';
+  totp?: TotpCodeResult;
+}
+
 export interface PasswordHealthIssue {
   id: string;
   origin: string;
@@ -576,10 +581,10 @@ export interface OrbitAPI {
   copyGeneratedPassword: (password: string) => Promise<boolean>;
   /** Generates a CSPRNG strong password and copies it to the safe clipboard (60s auto-clear). */
   generateAndCopyPassword: (options?: PasswordGenerateOptions) => Promise<boolean>;
-  /** Returns the current TOTP (2FA) code for a saved login that has a TOTP secret. */
-  getPasswordTotp: (id: string) => Promise<TotpCodeResult | null>;
-  /** Copies the current TOTP (2FA) code to the safe clipboard. */
-  copyPasswordTotp: (id: string) => Promise<boolean>;
+  /** Returns the current TOTP (2FA) code after user verification (or in-memory 2-minute reuse). */
+  getPasswordTotp: (id: string, prompt?: boolean) => Promise<PasswordTotpResult>;
+  /** Copies the current TOTP (2FA) code to the safe clipboard after user verification. */
+  copyPasswordTotp: (id: string) => Promise<PasswordCopyResult>;
   /** Audits saved passwords locally (weak/reused) and optionally checks HIBP k-anonymity breaches. */
   auditPasswords: (checkBreaches?: boolean) => Promise<{ ok: boolean; report?: PasswordHealthReport; error?: string }>;
   /** Opens a quick-fill menu or re-displays fill options for the active tab. */
