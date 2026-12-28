@@ -137,13 +137,48 @@ export class StubWebContents extends EventEmitter {
   private zoom = 1;
   visualZoomLimits: [number, number] = [1, 1];
   visualZoomCalls: Array<[number, number]> = [];
+  historyEntries: Array<{ url: string; title: string }> = [];
+  historyIndex = -1;
+  restoredHistories: Array<{ entries: Array<{ url: string; title: string }>; index: number }> = [];
   navigationHistory = {
-    canGoBack: () => false,
-    canGoForward: () => false,
-    getAllEntries: () => (this.url ? [{ url: this.url, title: this.title }] : []),
-    getActiveIndex: () => (this.url ? 0 : -1),
-    getEntryAtIndex: (i: number) => (i === 0 && this.url ? { url: this.url, title: '' } : null),
-    restore: async () => undefined,
+    canGoBack: () => this.historyIndex > 0,
+    canGoForward: () => this.historyIndex >= 0 && this.historyIndex < this.historyEntries.length - 1,
+    goBack: () => {
+      if (this.historyIndex <= 0) return;
+      this.historyIndex--;
+      const entry = this.historyEntries[this.historyIndex];
+      this.url = entry.url;
+      this.title = entry.title;
+      this.emit('did-navigate', {}, entry.url);
+    },
+    goForward: () => {
+      if (this.historyIndex < 0 || this.historyIndex >= this.historyEntries.length - 1) return;
+      this.historyIndex++;
+      const entry = this.historyEntries[this.historyIndex];
+      this.url = entry.url;
+      this.title = entry.title;
+      this.emit('did-navigate', {}, entry.url);
+    },
+    getAllEntries: () =>
+      this.historyEntries.length > 0
+        ? this.historyEntries.map((e) => ({ ...e }))
+        : this.url
+          ? [{ url: this.url, title: this.title }]
+          : [],
+    getActiveIndex: () => (this.historyEntries.length > 0 ? this.historyIndex : this.url ? 0 : -1),
+    getEntryAtIndex: (i: number) =>
+      this.historyEntries[i] ?? (i === 0 && this.url ? { url: this.url, title: this.title } : null),
+    restore: async (opts: { entries: Array<{ url: string; title: string }>; index: number }) => {
+      this.restoredHistories.push({ entries: opts.entries.map((e) => ({ ...e })), index: opts.index });
+      this.historyEntries = opts.entries.map((e) => ({ ...e }));
+      this.historyIndex = opts.index;
+      const active = this.historyEntries[this.historyIndex];
+      if (active) {
+        this.url = active.url;
+        this.title = active.title;
+        this.emit('did-navigate', {}, active.url);
+      }
+    },
   };
 
   /** Set by WebContentsView. */
@@ -189,6 +224,9 @@ export class StubWebContents extends EventEmitter {
 
   /** Simulate a finished main-frame navigation. */
   commit(url: string): void {
+    this.historyEntries = this.historyEntries.slice(0, this.historyIndex + 1);
+    this.historyEntries.push({ url, title: this.title });
+    this.historyIndex = this.historyEntries.length - 1;
     this.url = url;
     this.emit('did-navigate', {}, url);
   }

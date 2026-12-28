@@ -560,20 +560,32 @@ export class ViewManager {
     this.applyBoundsToAttached();
   }
 
+  private saveNavigationHistory(tabId: string): void {
+    const view = this.views.get(tabId);
+    if (!isLive(view)) return;
+    try {
+      const entries = view.webContents.navigationHistory.getAllEntries();
+      const index = view.webContents.navigationHistory.getActiveIndex();
+      if (entries.length > 0 && index >= 0) {
+        this.savedHistories.set(tabId, { entries, index });
+      }
+    } catch {
+      // ignore
+    }
+  }
+
+  /** True when saved history exists and its active entry matches `expectedUrl` (ignoring credentials). */
+  hasSavedHistoryForUrl(tabId: string, expectedUrl: string): boolean {
+    const saved = this.savedHistories.get(tabId);
+    if (!saved || saved.entries.length === 0) return false;
+    const active = saved.entries[saved.index];
+    if (!active?.url) return false;
+    return stripUrlCredentials(active.url) === stripUrlCredentials(expectedUrl);
+  }
+
   /** Save back/forward history before destroying view so hibernation preserves history! */
   sleepView(tabId: string): void {
-    const view = this.views.get(tabId);
-    if (isLive(view)) {
-      try {
-        const entries = view.webContents.navigationHistory.getAllEntries();
-        const index = view.webContents.navigationHistory.getActiveIndex();
-        if (entries.length > 0 && index >= 0) {
-          this.savedHistories.set(tabId, { entries, index });
-        }
-      } catch {
-        // ignore
-      }
-    }
+    this.saveNavigationHistory(tabId);
     this.destroyView(tabId, false);
   }
 
@@ -1151,6 +1163,7 @@ export class ViewManager {
       if (details.reason === 'clean-exit') return;
       const current = this.callbacks.getTab(tab.id);
       if (!current) return;
+      this.saveNavigationHistory(tab.id);
       this.destroyView(tab.id, false);
       current.loading = false;
       current.sleeping = true;

@@ -2053,3 +2053,45 @@ test('O7: getHistory validates limit, serves more than 60 entries, and groups hi
   const nyGroups = groupHistoryByDay([make('https://ny.example', new Date(2025, 11, 31, 23, 59, 55))], newYear);
   assert.equal(nyGroups[0].label, 'Dün');
 });
+
+test('O8: crashing a tab saves navigation history so reload restores Back, unless the saved active entry does not match tab.url', async () => {
+  const { c, open, cleanup } = setup();
+  try {
+    const { tab, wc } = open('https://first.example/');
+    wc.commit('https://second.example/');
+    assert.equal(c.getState().tabs.find((t) => t.id === tab.id)?.canGoBack, true);
+
+    // Renderer crashes
+    wc.emit('render-process-gone', {}, { reason: 'crashed' });
+    assert.equal(wc.destroyed, true);
+    assert.equal(c.getState().tabs.find((t) => t.id === tab.id)?.error?.kind, 'crashed');
+
+    // Reloading the crashed tab restores the saved navigation history via ensureViewForTab(tab, true)
+    const viewsBefore = stub.views.length;
+    c.reload(tab.id);
+    await tick();
+    assert.equal(stub.views.length, viewsBefore + 1);
+    const restoredWc = stub.views.at(-1)!.webContents;
+    assert.equal(restoredWc.restoredHistories.length, 1);
+    assert.equal(restoredWc.loadedUrls.length, 0);
+    assert.equal(c.getState().tabs.find((t) => t.id === tab.id)?.canGoBack, true);
+
+    // Going back actually lands on the first page
+    c.goBack(tab.id);
+    assert.equal(c.getState().tabs.find((t) => t.id === tab.id)?.url, 'https://first.example/');
+
+    // If a crash's saved active entry does not match tab.url, reload falls back to loadUrlInTab
+    restoredWc.commit('https://third.example/');
+    restoredWc.historyEntries[restoredWc.historyIndex].url = 'https://stale.example/';
+    restoredWc.emit('render-process-gone', {}, { reason: 'oom' });
+    assert.equal(c.getState().tabs.find((t) => t.id === tab.id)?.error?.kind, 'crashed');
+
+    c.reload(tab.id);
+    await tick();
+    const freshWc = stub.views.at(-1)!.webContents;
+    assert.equal(freshWc.restoredHistories.length, 0);
+    assert.deepEqual(freshWc.loadedUrls, ['https://third.example/']);
+  } finally {
+    cleanup();
+  }
+});

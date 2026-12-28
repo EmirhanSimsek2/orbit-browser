@@ -2194,7 +2194,7 @@ export class BrowserController {
   reload(tabId?: string, ignoreCache = false): void {
     const tab = tabId ? this.tabs.find((t) => t.id === tabId) : this.getActiveTab();
     if (!tab || !tab.url) return;
-    const hadError = Boolean(tab.error);
+    const prevErrorKind = tab.error?.kind ?? null;
     tab.error = null;
     tab.explicitlySlept = false;
     const view = this.viewManager.getView(tab.id);
@@ -2204,8 +2204,8 @@ export class BrowserController {
       } else {
         view.webContents.reload();
       }
-    } else if (!hadError) {
-      // Sleeping tab: wake it cleanly so saved back/forward history is preserved
+    } else if (!prevErrorKind || (prevErrorKind === 'crashed' && this.viewManager.hasSavedHistoryForUrl(tab.id, tab.url))) {
+      // Sleeping tab or crashed tab with matching saved history: restore back/forward stack cleanly
       this.viewManager.ensureViewForTab(tab, true);
     } else {
       this.viewManager.loadUrlInTab(tab, tab.url);
