@@ -1,6 +1,7 @@
 import React, { useId, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { CornerDownLeft, Search, Terminal } from 'lucide-react';
 import type { SearchEngineId, SuggestionItem, Workspace } from '../../shared/types';
+import { matchesSearch } from '../../shared/text';
 import { completionText, moveSelection } from '../suggestionNav';
 import { useSuggestions } from '../useSuggestions';
 import { Dialog } from './Dialog';
@@ -12,6 +13,11 @@ export interface PaletteCommand {
   hint?: string;
   keywords?: string;
   run: () => void;
+}
+
+export function filterPaletteCommands(commands: PaletteCommand[], query: string): PaletteCommand[] {
+  if (!query.trim()) return commands;
+  return commands.filter((cmd) => matchesSearch(query, [cmd.label, cmd.keywords, cmd.hint]));
 }
 
 const ENGINE_NAMES: Record<SearchEngineId, string> = {
@@ -51,18 +57,14 @@ export const CommandOmnibar: React.FC<CommandOmnibarProps> = ({
   const inputRef = useRef<HTMLInputElement | null>(null);
 
   const isCommandMode = value.trimStart().startsWith('>');
-  const commandQuery = isCommandMode ? value.trimStart().slice(1).trim().toLocaleLowerCase('tr') : '';
+  const commandQuery = isCommandMode ? value.trimStart().slice(1).trim() : '';
 
   const { items: suggestions, fresh } = useSuggestions(value, workspace.id, !isCommandMode);
 
-  const filteredCommands = useMemo(() => {
-    if (!isCommandMode) return [];
-    if (!commandQuery) return commands;
-    return commands.filter((cmd) => {
-      const hay = `${cmd.label} ${cmd.keywords || ''} ${cmd.hint || ''}`.toLocaleLowerCase('tr');
-      return hay.includes(commandQuery);
-    });
-  }, [isCommandMode, commandQuery, commands]);
+  const filteredCommands = useMemo(
+    () => (isCommandMode ? filterPaletteCommands(commands, commandQuery) : []),
+    [isCommandMode, commandQuery, commands]
+  );
 
   // A command always has a selection (the first match); suggestions have none until the user picks one,
   // so Enter acts on exactly what was typed.

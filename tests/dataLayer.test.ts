@@ -36,6 +36,10 @@ import { MAX_SHORTCUTS } from '../src/shared/themeModel';
 import { resolveActiveSplitPair } from '../src/shared/splitView';
 import { writeFileAtomicSync } from '../src/main/fileUtils';
 import { checkShortcutUrl } from '../src/renderer/shortcutInput';
+import { matchesSearch } from '../src/shared/text';
+import { filterBookmarks } from '../src/renderer/components/SidebarDrawers';
+import { filterPaletteCommands } from '../src/renderer/components/CommandOmnibar';
+import { filterPasswordEntries } from '../src/renderer/components/PasswordSettings';
 
 /** Fresh temp dir, removed after the test. */
 function tempDir(t: TestContext): string {
@@ -257,6 +261,9 @@ test('Search folding: Turkish I variants match each other in history and suggest
   assert.equal(foldForSearch('IŞIK'), foldForSearch('ışık'));
   assert.equal(foldForSearch('İstanbul'), foldForSearch('istanbul'));
   assert.equal(foldForSearch('IBM'), 'ibm');
+  assert.equal(foldForSearch('S\u0327ifre'), 'sifre');
+  assert.equal(foldForSearch('ÂÎÛĞÇÖÜ'), 'aiugcou');
+  assert.equal(matchesSearch('sifre kasa', ['Şifre', 'Kasası']), true);
 
   const store = new HistoryStore(tempDir(t));
   store.recordVisit('ws', 'https://docs.example.com/a', 'Introduction');
@@ -267,6 +274,32 @@ test('Search folding: Turkish I variants match each other in history and suggest
   assert.deepEqual(titles('introduction'), ['Introduction']);
   assert.deepEqual(titles('IBM'), ['Ana sayfa']);
   assert.deepEqual(titles('ışık'), ['IŞIK']);
+
+  // Bookmark drawer, command palette and password list share Turkish-folded every-word matching
+  const bookmarks = [
+    { id: '1', url: 'https://instagram.com', title: 'Instagram', workspaceId: null, createdAt: 1 },
+    { id: '2', url: 'https://vault.example', title: 'Şifre Kasası', folder: 'Güvenlik', workspaceId: 'ws', createdAt: 2 },
+    { id: '3', url: 'https://other.example', title: 'Other', workspaceId: 'other', createdAt: 3 },
+  ];
+  assert.deepEqual(filterBookmarks(bookmarks, 'ws', 'instagram').map((b) => b.id), ['1']);
+  assert.deepEqual(filterBookmarks(bookmarks, 'ws', 'sifre').map((b) => b.id), ['2']);
+  assert.deepEqual(filterBookmarks(bookmarks, 'ws', 'guvenlik kasa').map((b) => b.id), ['2']);
+
+  const commands = [
+    { id: 'ig', label: 'Instagram Aç', run: () => {} },
+    { id: 'pw', label: 'Şifre Yöneticisi', keywords: 'parola', run: () => {} },
+  ];
+  assert.deepEqual(filterPaletteCommands(commands, 'instagram').map((c) => c.id), ['ig']);
+  assert.deepEqual(filterPaletteCommands(commands, 'sifre').map((c) => c.id), ['pw']);
+  assert.deepEqual(filterPaletteCommands(commands, 'yonetici parola').map((c) => c.id), ['pw']);
+
+  const passwords = [
+    { id: 'p1', origin: 'https://Instagram.com', username: 'Ali', createdAt: 1, updatedAt: 1 },
+    { id: 'p2', origin: 'https://example.com', username: 'ŞifreHesabı', createdAt: 2, updatedAt: 2 },
+  ];
+  assert.deepEqual(filterPasswordEntries(passwords, 'instagram').map((p) => p.id), ['p1']);
+  assert.deepEqual(filterPasswordEntries(passwords, 'sifre').map((p) => p.id), ['p2']);
+  assert.deepEqual(filterPasswordEntries(passwords, 'instagram ali').map((p) => p.id), ['p1']);
 
   const workspace = { ...createInitialState().workspaces[0], shortcuts: [] };
   const suggest = (query: string, remoteQueries: string[] = []) =>

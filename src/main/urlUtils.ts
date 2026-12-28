@@ -101,11 +101,7 @@ export function sanitizeStoredTabUrl(raw: unknown, opts: { allowFile?: boolean }
 }
 
 export { bookmarkUrlKey } from '../shared/urlKey';
-
-/** Case-insensitive search form that also treats the Turkish I, İ, ı and i as one letter. */
-export function foldForSearch(s: string): string {
-  return s.normalize('NFC').replace(/[Iİı]/g, 'i').toLowerCase();
-}
+export { foldForSearch } from '../shared/text';
 
 /** Extract clean lowercase hostname from a URL if valid. */
 export function extractHostname(urlStr: string): string | null {

@@ -1,6 +1,7 @@
 import React, { forwardRef, useEffect, useMemo, useState } from 'react';
 import { Bookmark, ExternalLink, FolderOpen, Globe, RotateCcw, RotateCw, Trash2, Upload, X } from 'lucide-react';
 import type { BookmarkItem, ClosedTabItem, DownloadItemState, HistoryItem } from '../../shared/types';
+import { matchesSearch } from '../../shared/text';
 import { bookmarkImportText } from '../labels';
 
 const HISTORY_PAGE = 25;
@@ -348,6 +349,12 @@ interface BookmarksDrawerProps {
   onToast?: (msg: string) => void;
 }
 
+export function filterBookmarks(bookmarks: BookmarkItem[], workspaceId: string, query: string): BookmarkItem[] {
+  return bookmarks.filter(
+    (b) => (b.workspaceId === null || b.workspaceId === workspaceId) && matchesSearch(query, [b.title, b.url, b.folder])
+  );
+}
+
 export const BookmarksDrawer = forwardRef<HTMLDivElement, BookmarksDrawerProps>(function BookmarksDrawer(
   { workspaceId, bookmarks, query, onQueryChange, onOpened, onClose, onToast },
   ref
@@ -358,18 +365,10 @@ export const BookmarksDrawer = forwardRef<HTMLDivElement, BookmarksDrawerProps>(
     setListLimit(1);
   }, [query, workspaceId]);
 
-  const visibleBookmarks = useMemo(() => {
-    const q = query.trim().toLocaleLowerCase('tr');
-    return bookmarks.filter((b) => {
-      if (b.workspaceId !== null && b.workspaceId !== workspaceId) return false;
-      return (
-        !q ||
-        b.title.toLocaleLowerCase('tr').includes(q) ||
-        b.url.toLocaleLowerCase('tr').includes(q) ||
-        Boolean(b.folder?.toLocaleLowerCase('tr').includes(q))
-      );
-    });
-  }, [bookmarks, query, workspaceId]);
+  const visibleBookmarks = useMemo(
+    () => filterBookmarks(bookmarks, workspaceId, query),
+    [bookmarks, query, workspaceId]
+  );
 
   return (
     <DrawerFrame ref={ref} maxHeight={260} onClose={onClose}>

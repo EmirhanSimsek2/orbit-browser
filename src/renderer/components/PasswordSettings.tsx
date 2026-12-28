@@ -22,6 +22,7 @@ import type {
   PasswordSummary,
   TotpCodeResult,
 } from '../../shared/types';
+import { matchesSearch } from '../../shared/text';
 import { passwordImportText } from '../labels';
 import { Switch } from './Switch';
 
@@ -32,6 +33,11 @@ function formatExportToast(res: PasswordExportResult, suffix: string): string {
   if (res.skippedNotes) warnings.push(`${res.skippedNotes} not çözülemedi`);
   const base = `${res.count ?? 0} şifre ${suffix}`;
   return warnings.length > 0 ? `${base} (${warnings.join(', ')}).` : `${base}.`;
+}
+
+export function filterPasswordEntries(entries: PasswordSummary[], query: string): PasswordSummary[] {
+  if (!query.trim()) return entries;
+  return entries.filter((e) => matchesSearch(query, [e.origin, e.username]));
 }
 
 const COPY_ERRORS: Partial<Record<PasswordCopyResult, string>> = {
@@ -381,14 +387,7 @@ export const PasswordSettings: React.FC<PasswordSettingsProps> = ({
   const entries = [...(data?.entries ?? [])].sort(
     (a, b) => a.origin.localeCompare(b.origin) || a.username.localeCompare(b.username, 'tr')
   );
-  const needle = query.trim().toLocaleLowerCase('tr');
-  const visibleEntries = needle
-    ? entries.filter(
-        (e) =>
-          e.origin.toLocaleLowerCase('tr').includes(needle) ||
-          e.username.toLocaleLowerCase('tr').includes(needle)
-      )
-    : entries;
+  const visibleEntries = filterPasswordEntries(entries, query);
 
   return (
     <>
