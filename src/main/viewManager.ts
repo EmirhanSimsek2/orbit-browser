@@ -1,5 +1,6 @@
 import {
   BaseWindow,
+  dialog,
   nativeImage,
   net,
   session,
@@ -905,6 +906,21 @@ export class ViewManager {
         return { action: 'deny' };
       });
       this.attachNavigationGuards(childWin.webContents);
+      childWin.webContents.on('will-prevent-unload', (event) => {
+        if (childWin.isDestroyed()) return;
+        const title = childWin.webContents.getTitle() || 'Bu sayfa';
+        const choice = dialog.showMessageBoxSync(childWin, {
+          type: 'question',
+          title: 'Sayfadan ayrılmak istiyor musunuz?',
+          message: `"${title}" sayfasındaki değişiklikler kaydedilmemiş olabilir.`,
+          detail: 'Ayrılırsanız kaydedilmemiş değişiklikler kaybolur.',
+          buttons: ['Ayrıl', 'Sayfada Kal'],
+          defaultId: 1,
+          cancelId: 1,
+          noLink: true,
+        });
+        if (choice === 0) event.preventDefault();
+      });
       const hasPagePreload = details
         ? Boolean(details.url && details.url !== 'about:blank') &&
           (details.options?.webPreferences ? Boolean(details.options.webPreferences.preload) : true)

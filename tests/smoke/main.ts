@@ -13,6 +13,8 @@ const PAGES: Record<string, string> = {
   '/framed': '<title>framed</title><iframe src="/form" id="f"></iframe>',
   '/opener': `<title>opener</title><form id="f" action="/echo" method="post" target="_blank"><input name="a" value="1"></form>`,
   '/plain': '<title>plain</title><p>Text without any CSS</p>',
+  '/beforeunload':
+    '<title>popup-guard</title><input id="i"><script>window.addEventListener("beforeunload",(e)=>{e.preventDefault();e.returnValue="";});</script>',
 };
 
 const wait = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
@@ -190,6 +192,37 @@ test('an empty window can be sent on by its opener, and a form can post to a new
   const echo = await until('echo page', () => page(origin + '/echo'));
   await until('echo loaded', () => !echo.isLoading());
   assert.match(await echo.executeJavaScript('document.body.innerText'), /^POST a=1 http:\/\/127/);
+});
+
+test('a popup with beforeunload stays open on cancel and closes after Ayrıl', async () => {
+  const { wc } = await open('/opener?o3');
+  await wc.executeJavaScript(
+    'window.g = window.open("about:blank"); g.location = "/beforeunload"; 1',
+    true
+  );
+  const popup = await until('beforeunload popup', () => page(origin + '/beforeunload'));
+  await until('beforeunload popup loaded', () => !popup.isLoading());
+  const win = BrowserWindow.fromWebContents(popup)!;
+
+  // Chromium only triggers beforeunload after user activation on the page
+  win.focus();
+  popup.focus();
+  await popup.executeJavaScript('i.focus()', true);
+  popup.sendInputEvent({ type: 'keyDown', keyCode: 'a' });
+  popup.sendInputEvent({ type: 'char', keyCode: 'a' });
+  popup.sendInputEvent({ type: 'keyUp', keyCode: 'a' });
+  await until('popup input typed', async () => (await popup.executeJavaScript('i.value')) === 'a');
+
+  const before = dialogs.length;
+  win.close();
+  await until('beforeunload dialog shown', () => dialogs.length > before);
+  assert.equal(dialogs.at(-1)?.title, 'Sayfadan ayrılmak istiyor musunuz?');
+  await wait(200);
+  assert.equal(win.isDestroyed(), false, 'popup must stay open when user picks Sayfada Kal');
+
+  dialogAnswers.push(0); // Ayrıl
+  win.close();
+  await until('popup closed after Ayrıl', () => win.isDestroyed());
 });
 
 test('sharing the screen shows the picker, and the choice reaches the page', async () => {

@@ -1950,3 +1950,42 @@ test('O2: changing a tab session with typed text asks first (move, essentials, w
     cleanup();
   }
 });
+
+test('O3: popup window handles will-prevent-unload with stay/leave dialog parented to the popup', () => {
+  const { open, cleanup } = setup();
+  try {
+    const { wc } = open('https://app.example/');
+    const popupWc = new (wc.constructor as new () => StubWebContents)();
+    popupWc.session = wc.session;
+    popupWc.commit('https://auth.example/login');
+    popupWc.title = 'Giriş';
+    popupWc.hasUnsavedChanges = true;
+    const childWin = {
+      webContents: popupWc,
+      setMenuBarVisibility: () => undefined,
+      setTitle: () => undefined,
+      isDestroyed: () => popupWc.destroyed,
+      on: () => undefined,
+      once: () => undefined,
+    };
+    wc.emit('did-create-window', childWin);
+
+    // Default / "Sayfada Kal" keeps the popup open
+    popupWc.close({ waitForBeforeUnload: true });
+    assert.equal(stub.dialogs.length, 1);
+    assert.equal(stub.dialogs[0].parent, childWin);
+    assert.equal(stub.dialogs[0].title, 'Sayfadan ayrılmak istiyor musunuz?');
+    assert.match(stub.dialogs[0].message ?? '', /Giriş/);
+    assert.equal(stub.dialogs[0].defaultId, 1);
+    assert.equal(stub.dialogs[0].cancelId, 1);
+    assert.equal(popupWc.destroyed, false);
+
+    // "Ayrıl" calls event.preventDefault() and lets the popup close
+    stub.dialogAnswers = [0];
+    popupWc.close({ waitForBeforeUnload: true });
+    assert.equal(stub.dialogs.length, 2);
+    assert.equal(popupWc.destroyed, true);
+  } finally {
+    cleanup();
+  }
+});
