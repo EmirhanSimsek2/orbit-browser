@@ -194,37 +194,6 @@ test('an empty window can be sent on by its opener, and a form can post to a new
   assert.match(await echo.executeJavaScript('document.body.innerText'), /^POST a=1 http:\/\/127/);
 });
 
-test('a popup with beforeunload stays open on cancel and closes after Ayrıl', async () => {
-  const { wc } = await open('/opener?o3');
-  await wc.executeJavaScript(
-    'window.g = window.open("about:blank"); g.location = "/beforeunload"; 1',
-    true
-  );
-  const popup = await until('beforeunload popup', () => page(origin + '/beforeunload'));
-  await until('beforeunload popup loaded', () => !popup.isLoading());
-  const win = BrowserWindow.fromWebContents(popup)!;
-
-  // Chromium only triggers beforeunload after user activation on the page
-  win.focus();
-  popup.focus();
-  await popup.executeJavaScript('i.focus()', true);
-  popup.sendInputEvent({ type: 'keyDown', keyCode: 'a' });
-  popup.sendInputEvent({ type: 'char', keyCode: 'a' });
-  popup.sendInputEvent({ type: 'keyUp', keyCode: 'a' });
-  await until('popup input typed', async () => (await popup.executeJavaScript('i.value')) === 'a');
-
-  const before = dialogs.length;
-  win.close();
-  await until('beforeunload dialog shown', () => dialogs.length > before);
-  assert.equal(dialogs.at(-1)?.title, 'Sayfadan ayrılmak istiyor musunuz?');
-  await wait(200);
-  assert.equal(win.isDestroyed(), false, 'popup must stay open when user picks Sayfada Kal');
-
-  dialogAnswers.push(0); // Ayrıl
-  win.close();
-  await until('popup closed after Ayrıl', () => win.isDestroyed());
-});
-
 test('sharing the screen shows the picker, and the choice reaches the page', async () => {
   const { wc, tab } = await open('/plain?share');
   const share = (then: string) =>
@@ -345,6 +314,79 @@ test('closing the window asks while a page holds typed text', async () => {
   await wait(300);
   assert.equal(win.isDestroyed(), false);
   assert.match(dialogs[0]?.title ?? '', /kapatılsın/);
+});
+
+test('a popup with beforeunload stays open on cancel and closes after Ayrıl', async () => {
+  const { wc } = await open('/opener?o3');
+  await wc.executeJavaScript(
+    'window.g = window.open("about:blank"); g.location = "/beforeunload"; 1',
+    true
+  );
+  const popup = await until('beforeunload popup', () => page(origin + '/beforeunload'));
+  await until('beforeunload popup loaded', () => !popup.isLoading());
+  const win = BrowserWindow.fromWebContents(popup)!;
+
+  // Chromium only triggers beforeunload after user activation on the page
+  win.focus();
+  popup.focus();
+  await popup.executeJavaScript('i.focus()', true);
+  popup.sendInputEvent({ type: 'keyDown', keyCode: 'a' });
+  popup.sendInputEvent({ type: 'char', keyCode: 'a' });
+  popup.sendInputEvent({ type: 'keyUp', keyCode: 'a' });
+  await until('popup input typed', async () => (await popup.executeJavaScript('i.value')) === 'a');
+
+  const before = dialogs.length;
+  win.close();
+  await until('beforeunload dialog shown', () => dialogs.length > before);
+  assert.equal(dialogs.at(-1)?.title, 'Sayfadan ayrılmak istiyor musunuz?');
+  await wait(200);
+  assert.equal(win.isDestroyed(), false, 'popup must stay open when user picks Sayfada Kal');
+
+  dialogAnswers.push(0); // Ayrıl
+  win.close();
+  await until('popup closed after Ayrıl', () => win.isDestroyed());
+});
+
+test('opening the edit form of the last of many passwords scrolls it into view, focuses it, and returns focus on close', async () => {
+  const ui = <T>(js: string) => shell.executeJavaScript(js, true) as Promise<T>;
+  for (let i = 0; i < 25; i++) {
+    const num = String(i).padStart(2, '0');
+    const res = await orbit<{ ok: boolean }>(
+      `savePasswordManual({ origin: "https://pw-${num}.example", username: "user-${num}", password: "Strong!Pass${num}" })`
+    );
+    assert.equal(res.ok, true);
+  }
+
+  await ui(`document.querySelector('.sidebar [aria-label="Ayarlar"]').click()`);
+  await until('settings page', () => ui(`Boolean(document.querySelector('.settings-page'))`));
+  await ui(`([...document.querySelectorAll('.st-nav-item')].find((b) => b.textContent.includes('Şifreler'))).click()`);
+  await until('25 password rows', () => ui(`document.querySelectorAll('.pw-entry-row').length >= 25`));
+
+  const lastLabel = 'https://pw-24.example kaydını düzenle';
+  await ui(`document.querySelector('[aria-label="${lastLabel}"]').scrollIntoView({ behavior: 'instant' })`);
+  await ui(`document.querySelector('[aria-label="${lastLabel}"]').click()`);
+  await until('edit form open', () => ui(`Boolean(document.querySelector('form.pw-panel'))`));
+
+  const check = await ui<{ inView: boolean; focused: boolean; value: string }>(`(() => {
+    const form = document.querySelector('form.pw-panel');
+    const input = form.querySelector('input');
+    const rect = form.getBoundingClientRect();
+    const inView = rect.top >= 0 && rect.top < window.innerHeight;
+    return { inView, focused: document.activeElement === input, value: input.value };
+  })()`);
+  assert.equal(check.inView, true, 'edit form must be scrolled into view');
+  assert.equal(check.focused, true, 'first field of edit form must be focused');
+  assert.equal(check.value, 'https://pw-24.example');
+
+  await ui(`([...document.querySelectorAll('form.pw-panel button')].find((b) => b.textContent.trim() === 'İptal')).click()`);
+  await until('edit form closed', () => ui(`!document.querySelector('form.pw-panel')`));
+  await until('focus returned to edit button', () =>
+    ui(`document.activeElement === document.querySelector('[aria-label="${lastLabel}"]')`)
+  );
+
+  shell.sendInputEvent({ type: 'keyDown', keyCode: 'Escape' });
+  shell.sendInputEvent({ type: 'keyUp', keyCode: 'Escape' });
+  await until('settings closed', () => ui(`!document.querySelector('.settings-page')`));
 });
 
 test('a registration of a moved Orbit is repaired at the start, and from the settings', async () => {

@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import {
   Copy,
   Download,
@@ -91,6 +91,11 @@ export const PasswordSettings: React.FC<PasswordSettingsProps> = ({
 
   // Add / Edit form state
   const [editor, setEditor] = useState<EditorState>(EMPTY_EDITOR);
+  const [editorOpenSeq, setEditorOpenSeq] = useState(0);
+  const editorFormRef = useRef<HTMLFormElement | null>(null);
+  const editorOriginInputRef = useRef<HTMLInputElement | null>(null);
+  const editorOpenerRef = useRef<HTMLElement | null>(null);
+  const pendingFocusRestoreRef = useRef(false);
 
   // Short-lived Windows Hello reveal state (auto-hides after 15s)
   const [revealed, setRevealed] = useState<{ id: string; password: string; note?: string } | null>(null);
@@ -171,14 +176,46 @@ export const PasswordSettings: React.FC<PasswordSettingsProps> = ({
     setBusy(false);
   };
 
-  const togglePanel = (next: ToolPanel) => setPanel((prev) => (prev === next ? 'none' : next));
+  // Scroll the add/edit form into view and focus its first field whenever it opens or switches entry
+  useEffect(() => {
+    if (panel !== 'editor' || editorOpenSeq === 0) return;
+    editorFormRef.current?.scrollIntoView({ block: 'nearest', behavior: 'instant' });
+    editorOriginInputRef.current?.focus();
+  }, [panel, editorOpenSeq]);
 
-  const openAddForm = () => {
-    setEditor(EMPTY_EDITOR);
-    setPanel('editor');
+  // Return focus to the opener button after closing or saving once buttons are re-enabled
+  useEffect(() => {
+    if (panel === 'editor' || busy || !pendingFocusRestoreRef.current) return;
+    pendingFocusRestoreRef.current = false;
+    const opener = editorOpenerRef.current;
+    editorOpenerRef.current = null;
+    if (opener?.isConnected) {
+      opener.focus();
+    }
+  }, [panel, busy]);
+
+  const togglePanel = (next: ToolPanel) => {
+    pendingFocusRestoreRef.current = false;
+    editorOpenerRef.current = null;
+    setPanel((prev) => (prev === next ? 'none' : next));
   };
 
-  const openEditForm = (entry: PasswordSummary) => {
+  const closeEditor = () => {
+    pendingFocusRestoreRef.current = true;
+    setPanel('none');
+  };
+
+  const openAddForm = (opener?: HTMLElement | null) => {
+    pendingFocusRestoreRef.current = false;
+    editorOpenerRef.current = opener ?? (document.activeElement instanceof HTMLElement ? document.activeElement : null);
+    setEditor(EMPTY_EDITOR);
+    setPanel('editor');
+    setEditorOpenSeq((n) => n + 1);
+  };
+
+  const openEditForm = (entry: PasswordSummary, opener?: HTMLElement | null) => {
+    pendingFocusRestoreRef.current = false;
+    editorOpenerRef.current = opener ?? (document.activeElement instanceof HTMLElement ? document.activeElement : null);
     const isCurrentlyRevealed = revealed?.id === entry.id;
     setEditor({
       id: entry.id,
@@ -192,6 +229,7 @@ export const PasswordSettings: React.FC<PasswordSettingsProps> = ({
       hasExistingTotp: Boolean(entry.hasTotp),
     });
     setPanel('editor');
+    setEditorOpenSeq((n) => n + 1);
   };
 
   const handleSaveManual = (e: React.FormEvent) => {
@@ -216,6 +254,7 @@ export const PasswordSettings: React.FC<PasswordSettingsProps> = ({
       if (res.cancelled) return;
       if (!res.ok) throw new Error(res.error || 'Şifre kaydedilemedi.');
       onToast(editor.id ? 'Şifre güncellendi.' : 'Şifre kaydedildi.');
+      pendingFocusRestoreRef.current = true;
       setPanel('none');
       setEditor(EMPTY_EDITOR);
       setRevealed(null);
@@ -415,7 +454,7 @@ export const PasswordSettings: React.FC<PasswordSettingsProps> = ({
           type="button"
           className={`btn sm ${panel === 'editor' && !editor.id ? 'primary' : ''}`}
           disabled={busy}
-          onClick={openAddForm}
+          onClick={(e) => openAddForm(e.currentTarget)}
         >
           <Plus size={12} /> Şifre Ekle
         </button>
@@ -444,14 +483,14 @@ export const PasswordSettings: React.FC<PasswordSettingsProps> = ({
 
       {/* Add / Edit Login Form */}
       {panel === 'editor' && (
-        <form className="setting-row pw-panel" onSubmit={handleSaveManual}>
+        <form ref={editorFormRef} className="setting-row pw-panel" onSubmit={handleSaveManual}>
           <div className="pw-panel-head">
             <span className="setting-title">{editor.id ? 'Kayıtlı Şifreyi Düzenle' : 'Yeni Şifre Ekle'}</span>
             <button
               type="button"
               className="micro-btn"
               aria-label="Formu kapat"
-              onClick={() => setPanel('none')}
+              onClick={closeEditor}
             >
               <X size={13} />
             </button>
@@ -460,6 +499,7 @@ export const PasswordSettings: React.FC<PasswordSettingsProps> = ({
             <label className="pw-field">
               <span>Site Adresi (HTTPS veya yerel ağ)</span>
               <input
+                ref={editorOriginInputRef}
                 type="text"
                 className="text-input"
                 required
@@ -549,7 +589,7 @@ export const PasswordSettings: React.FC<PasswordSettingsProps> = ({
             </label>
           </div>
           <div style={{ display: 'flex', gap: 8, justifyContent: 'flex-end' }}>
-            <button type="button" className="btn sm" onClick={() => setPanel('none')}>
+            <button type="button" className="btn sm" onClick={closeEditor}>
               İptal
             </button>
             <button type="submit" className="btn primary sm" disabled={busy}>
@@ -918,7 +958,7 @@ export const PasswordSettings: React.FC<PasswordSettingsProps> = ({
                   disabled={busy}
                   title="Düzenle"
                   aria-label={`${entry.origin} kaydını düzenle`}
-                  onClick={() => openEditForm(entry)}
+                  onClick={(e) => openEditForm(entry, e.currentTarget)}
                 >
                   <Pencil size={12} />
                 </button>
