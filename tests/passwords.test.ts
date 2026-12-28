@@ -1773,3 +1773,44 @@ test('D7: matchingAccounts caches per origin, protects copies, and invalidates o
     cleanup();
   }
 });
+
+test('D10: readPasswordCsvFile decodes Windows-1254 Turkish files and keeps UTF-8 (with or without BOM) intact', () => {
+  const { dir, cleanup } = tempDir();
+  try {
+    // Windows-1254 bytes: ş=0xFE, ğ=0xF0, ı=0xFD
+    const win1254Bytes = Buffer.concat([
+      Buffer.from('url,username,password,note\r\nhttps://banka.example,a', 'ascii'),
+      Buffer.from([0xfe, 0xf0, 0xfd]), // aşğı
+      Buffer.from(',Parola', 'ascii'),
+      Buffer.from([0xfe]), // Parolaş
+      Buffer.from(',not-', 'ascii'),
+      Buffer.from([0xf0, 0xfd]), // not-ğı
+      Buffer.from('\r\n', 'ascii'),
+    ]);
+    const cp1254File = path.join(dir, 'cp1254.csv');
+    fs.writeFileSync(cp1254File, win1254Bytes);
+    const cp1254Res = readPasswordCsvFile(cp1254File);
+    assert.equal(cp1254Res.tooLarge, false);
+    assert.equal(cp1254Res.recognizedFormat, true);
+    assert.deepEqual(cp1254Res.items, [
+      { origin: 'https://banka.example', username: 'aşğı', password: 'Parolaş', note: 'not-ğı' },
+    ]);
+
+    const utf8Text = 'url,username,password,note\r\nhttps://site.example,şğüöçıİ,Şifre123,Özel not\r\n';
+    const utf8NoBom = path.join(dir, 'utf8.csv');
+    const utf8Bom = path.join(dir, 'utf8-bom.csv');
+    fs.writeFileSync(utf8NoBom, Buffer.from(utf8Text, 'utf-8'));
+    fs.writeFileSync(utf8Bom, Buffer.concat([Buffer.from([0xef, 0xbb, 0xbf]), Buffer.from(utf8Text, 'utf-8')]));
+
+    for (const file of [utf8NoBom, utf8Bom]) {
+      const res = readPasswordCsvFile(file);
+      assert.equal(res.tooLarge, false);
+      assert.equal(res.recognizedFormat, true);
+      assert.deepEqual(res.items, [
+        { origin: 'https://site.example', username: 'şğüöçıİ', password: 'Şifre123', note: 'Özel not' },
+      ]);
+    }
+  } finally {
+    cleanup();
+  }
+});

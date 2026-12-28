@@ -267,11 +267,20 @@ export function parsePasswordsCsv(rawContent: string): ParsedPasswordsResult {
   return { items, recognizedFormat: true, invalid, duplicates };
 }
 
+/** Decodes CSV bytes strictly as UTF-8, falling back to Windows-1254 on invalid UTF-8 bytes. */
+function decodePasswordCsvBytes(bytes: Uint8Array): string {
+  try {
+    return new TextDecoder('utf-8', { fatal: true }).decode(bytes);
+  } catch {
+    return new TextDecoder('windows-1254').decode(bytes);
+  }
+}
+
 /** Reads a password CSV file from disk, refusing files larger than `MAX_PASSWORD_CSV_BYTES`. */
 export function readPasswordCsvFile(filePath: string): ReadPasswordCsvResult {
   if (fs.statSync(filePath).size > MAX_PASSWORD_CSV_BYTES) {
     return { tooLarge: true, items: [], recognizedFormat: false, invalid: 0, duplicates: 0 };
   }
-  const raw = fs.readFileSync(filePath, 'utf-8');
+  const raw = decodePasswordCsvBytes(fs.readFileSync(filePath));
   return { tooLarge: false, ...parsePasswordsCsv(raw) };
 }
