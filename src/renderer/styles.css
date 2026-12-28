@@ -1973,6 +1973,414 @@ select:focus-visible,
   display: none;
 }
 
+/* ==========================================================================
+   Settings Page (fills the window below the top strip)
+   ========================================================================== */
+
+.settings-backdrop {
+  position: fixed;
+  inset: var(--chrome-top, 32px) 0 0 0;
+  z-index: 60;
+}
+
+.settings-page {
+  height: 100%;
+  display: grid;
+  grid-template-columns: 244px minmax(0, 1fr);
+  background: var(--bg);
+  border-top: 1px solid var(--line);
+}
+
+.settings-page:focus {
+  outline: none;
+}
+
+.st-nav {
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+  padding: 14px 10px;
+  background: var(--sidebar);
+  border-right: 1px solid var(--line);
+}
+
+.st-nav-head {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 2px 6px 16px;
+}
+
+.st-nav-head h1 {
+  font-size: 19px;
+  font-weight: 620;
+  letter-spacing: -0.35px;
+}
+
+.st-nav-list {
+  flex: 1;
+  min-height: 0;
+  padding: 2px;
+  overflow-y: auto;
+}
+
+.st-nav-list::-webkit-scrollbar {
+  width: 4px;
+}
+
+.st-nav-list::-webkit-scrollbar-thumb {
+  background: var(--line);
+  border-radius: 99px;
+}
+
+.st-nav-group + .st-nav-group {
+  margin-top: 8px;
+  padding-top: 8px;
+  border-top: 1px solid var(--line);
+}
+
+.st-nav-item {
+  display: flex;
+  align-items: center;
+  gap: 11px;
+  width: 100%;
+  min-height: 36px;
+  padding: 7px 11px;
+  border-radius: 11px;
+  color: var(--muted);
+  font-weight: 540;
+  text-align: left;
+  transition: background 0.14s ease, color 0.14s ease;
+}
+
+.st-nav-item svg {
+  flex-shrink: 0;
+}
+
+.st-nav-item:hover {
+  background: color-mix(in srgb, var(--ink) 6%, transparent);
+  color: var(--ink);
+}
+
+.st-nav-item.active {
+  background: var(--light);
+  color: var(--ink);
+}
+
+.st-nav-item.active svg {
+  color: var(--accent);
+}
+
+.st-main {
+  min-width: 0;
+  overflow-y: auto;
+  scrollbar-gutter: stable;
+}
+
+.st-search-bar {
+  position: sticky;
+  top: 0;
+  z-index: 1;
+  padding: 14px 28px 12px;
+  background: var(--bg);
+}
+
+.st-search {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  max-width: 700px;
+  height: 38px;
+  margin: 0 auto;
+  padding: 0 6px 0 14px;
+  border: 1px solid var(--line);
+  border-radius: 999px;
+  background: var(--field-bg);
+  color: var(--muted);
+}
+
+.st-search:focus-within {
+  border-color: var(--ring);
+  box-shadow: 0 0 0 1px var(--ring);
+}
+
+.st-search input {
+  flex: 1;
+  min-width: 0;
+  border: 0;
+  outline: none;
+  background: none;
+  color: var(--ink);
+  user-select: text;
+}
+
+.st-search input::placeholder {
+  color: var(--muted);
+}
+
+.st-content {
+  display: flex;
+  flex-direction: column;
+  gap: 28px;
+  max-width: 756px;
+  margin: 0 auto;
+  padding: 10px 28px 56px;
+}
+
+.st-content .modal-note {
+  margin: 0;
+}
+
+.st-group-head {
+  display: flex;
+  align-items: flex-end;
+  justify-content: space-between;
+  gap: 16px;
+  padding: 0 2px 10px;
+}
+
+.st-group-head h2 {
+  font-size: var(--fs-md);
+  font-weight: 620;
+  letter-spacing: -0.1px;
+}
+
+.st-group-head p {
+  margin-top: 3px;
+  color: var(--muted);
+  font-size: var(--fs-sm);
+  line-height: 1.45;
+}
+
+.st-group-head .select-input {
+  max-width: 200px;
+  flex-shrink: 0;
+}
+
+.st-card {
+  border: 1px solid var(--line);
+  border-radius: 16px;
+  background: var(--paper);
+}
+
+/* The search removes rows; a group without rows goes with them */
+.st-group:not(.st-passwords):not(:has(.st-row)) {
+  display: none;
+}
+
+.st-empty {
+  display: none;
+  padding: 40px 0;
+  color: var(--muted);
+  text-align: center;
+  overflow-wrap: anywhere;
+}
+
+.st-content:not(:has(.st-row)) .st-empty {
+  display: block;
+}
+
+.st-row {
+  padding: 13px 18px;
+}
+
+/* The shortcut list is read, not operated: keep it dense */
+.st-row:has(.st-kbd) {
+  padding-block: 6px;
+}
+
+.st-row + .st-row {
+  border-top: 1px solid var(--line);
+}
+
+.st-row-main {
+  display: flex;
+  align-items: center;
+  gap: 14px;
+  min-height: 30px;
+}
+
+.st-row-icon {
+  display: inline-flex;
+  color: var(--muted);
+}
+
+.st-row-text {
+  flex: 1;
+  min-width: 0;
+}
+
+.st-row-title {
+  display: block;
+  font-weight: 560;
+  overflow-wrap: anywhere;
+}
+
+.st-row-desc {
+  display: block;
+  margin-top: 2px;
+  color: var(--muted);
+  font-size: var(--fs-sm);
+  line-height: 1.45;
+  overflow-wrap: anywhere;
+}
+
+.st-row-control {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 6px;
+  flex-shrink: 0;
+  max-width: 62%;
+}
+
+.st-row-control .select-input {
+  height: 32px;
+  max-width: 220px;
+}
+
+.st-row-below {
+  margin-top: 11px;
+}
+
+.st-chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.st-list {
+  list-style: none;
+}
+
+.st-list li {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-height: 48px;
+  padding: 6px 0;
+  border-top: 1px solid var(--line);
+}
+
+.st-list-text {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.st-list-note {
+  color: var(--muted);
+  font-size: var(--fs-sm);
+}
+
+.st-verdict {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  width: 88px;
+  flex-shrink: 0;
+  font-size: var(--fs-sm);
+}
+
+.st-verdict.is-denied {
+  color: var(--danger-text);
+}
+
+.st-more {
+  width: 100%;
+  margin-top: 4px;
+  padding: 9px;
+  border-radius: 10px;
+  color: var(--muted);
+  font-size: var(--fs-sm);
+  font-weight: 560;
+}
+
+.st-more:hover {
+  background: var(--light);
+  color: var(--ink);
+}
+
+.st-radio {
+  display: flex;
+  align-items: flex-start;
+  gap: 11px;
+  padding: 7px 0;
+  cursor: pointer;
+}
+
+.st-radio input {
+  width: 15px;
+  height: 15px;
+  margin-top: 1px;
+  flex-shrink: 0;
+  accent-color: var(--accent);
+}
+
+.st-kbd {
+  padding: 3px 8px;
+  border: 1px solid var(--line);
+  border-bottom-width: 2px;
+  border-radius: 7px;
+  background: var(--field-bg);
+  color: var(--ink);
+  font-family: inherit;
+  font-size: var(--fs-sm);
+}
+
+.st-value {
+  color: var(--muted);
+  user-select: text;
+}
+
+/* PasswordSettings brings its own rows; here they get the look of the cards around them */
+.st-passwords {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+}
+
+.st-passwords .st-group-head {
+  padding-bottom: 0;
+}
+
+.st-passwords .setting-row {
+  padding: 14px 18px;
+  border-radius: 16px;
+  background: var(--paper);
+}
+
+.st-passwords .setting-desc,
+.st-passwords .pw-check,
+.st-passwords .pw-field {
+  font-size: var(--fs-sm);
+}
+
+.st-passwords .password-list-head {
+  margin-top: 8px;
+}
+
+.st-passwords > .snapshot-list:has(> .snapshot-row) {
+  gap: 0;
+  border: 1px solid var(--line);
+  border-radius: 16px;
+  background: var(--paper);
+}
+
+.st-passwords > .snapshot-list > .snapshot-row {
+  padding: 12px 18px;
+  border: 0;
+  border-radius: 0;
+  background: none;
+}
+
+.st-passwords > .snapshot-list > .snapshot-row + .snapshot-row {
+  border-top: 1px solid var(--line);
+}
+
 /* Shared Form & Button Primitives */
 .field {
   display: flex;

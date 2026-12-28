@@ -27,6 +27,7 @@ import {
 import { asidePath, quarantineCorruptFile, readFileWithRetrySync, writeFileAtomicSync } from './fileUtils';
 import { trimIcon } from '../shared/text';
 import { MAX_SPLIT_RATIO, MIN_SPLIT_RATIO } from '../shared/splitView';
+import { isSameZoom } from '../shared/zoom';
 import {
   bookmarkUrlKey,
   sanitizeStoredTabUrl,
@@ -58,6 +59,8 @@ const MAX_FOLDERS = 1000;
 const MAX_TABS = 5000;
 const MAX_ADBLOCK_ALLOWLIST = 1000;
 const MAX_SITE_ZOOM_FACTORS = 1000;
+const MAX_SPELLCHECK_LANGUAGES = 5;
+const LANGUAGE_CODE_RE = /^[a-z]{2,3}(-[A-Za-z0-9]{2,4})?$/;
 export const MAX_BOOKMARKS = 10000;
 /** Far above any real backup; a wrong file must not freeze the app while it is parsed. */
 const MAX_IMPORT_BYTES = 64 * 1024 * 1024;
@@ -76,6 +79,7 @@ const DEFAULT_MIGRATION_ICONS = ['home', 'briefcase', 'book-open', 'compass', 'l
 const LUCIDE_ICON_SET = new Set<string>(LUCIDE_WORKSPACE_ICONS.map((i) => i.id));
 
 export const DEFAULT_SETTINGS: BrowserSettings = {
+  startupMode: 'restore',
   sidebarWidth: 248,
   sidebarCollapsed: false,
   sidebarAutoHide: false,
@@ -88,6 +92,11 @@ export const DEFAULT_SETTINGS: BrowserSettings = {
   savePasswords: true,
   adBlockAllowlist: [],
   siteZoomFactors: {},
+  defaultZoom: 1.0,
+  askDownloadLocation: true,
+  downloadDirectory: null,
+  spellcheckEnabled: true,
+  spellcheckLanguages: [],
 };
 
 export function createId(prefix: string): string {
@@ -271,6 +280,7 @@ export function sanitizeSettings(raw: unknown): BrowserSettings {
       ...DEFAULT_SETTINGS,
       adBlockAllowlist: [],
       siteZoomFactors: {},
+      spellcheckLanguages: [],
     };
   }
   const s = raw as Record<string, unknown>;
@@ -290,6 +300,10 @@ export function sanitizeSettings(raw: unknown): BrowserSettings {
       ).slice(0, MAX_ADBLOCK_ALLOWLIST)
     : [];
 
+  const defaultZoom =
+    typeof s.defaultZoom === 'number'
+      ? Math.round(clampNum(s.defaultZoom, 0.5, 3.0, DEFAULT_SETTINGS.defaultZoom) * 100) / 100
+      : DEFAULT_SETTINGS.defaultZoom;
   const siteZoomFactors: Record<string, number> = {};
   if (s.siteZoomFactors && typeof s.siteZoomFactors === 'object' && !Array.isArray(s.siteZoomFactors)) {
     const entries = Object.entries(s.siteZoomFactors as Record<string, unknown>).slice(
@@ -300,13 +314,20 @@ export function sanitizeSettings(raw: unknown): BrowserSettings {
       const cleanHost = host.trim().toLowerCase();
       if (!cleanHost || cleanHost.length > 253 || /\s/.test(cleanHost)) continue;
       const n = clampNum(factor, 0.5, 3.0, 1.0);
-      if (Math.abs(n - 1.0) >= 0.01) {
+      if (!isSameZoom(n, defaultZoom)) {
         siteZoomFactors[cleanHost] = Math.round(n * 100) / 100;
       }
     }
   }
 
+  const spellcheckLanguages: string[] = Array.isArray(s.spellcheckLanguages)
+    ? Array.from(
+        new Set(s.spellcheckLanguages.filter((l): l is string => typeof l === 'string' && LANGUAGE_CODE_RE.test(l)))
+      ).slice(0, MAX_SPELLCHECK_LANGUAGES)
+    : [];
+
   return {
+    startupMode: s.startupMode === 'new-tab' ? 'new-tab' : 'restore',
     sidebarWidth: Math.round(clampNum(s.sidebarWidth, 200, 420, DEFAULT_SETTINGS.sidebarWidth)),
     sidebarCollapsed: typeof s.sidebarCollapsed === 'boolean' ? s.sidebarCollapsed : DEFAULT_SETTINGS.sidebarCollapsed,
     sidebarAutoHide: typeof s.sidebarAutoHide === 'boolean' ? s.sidebarAutoHide : DEFAULT_SETTINGS.sidebarAutoHide,
@@ -327,6 +348,16 @@ export function sanitizeSettings(raw: unknown): BrowserSettings {
     savePasswords: typeof s.savePasswords === 'boolean' ? s.savePasswords : DEFAULT_SETTINGS.savePasswords,
     adBlockAllowlist,
     siteZoomFactors,
+    defaultZoom,
+    askDownloadLocation:
+      typeof s.askDownloadLocation === 'boolean' ? s.askDownloadLocation : DEFAULT_SETTINGS.askDownloadLocation,
+    downloadDirectory:
+      typeof s.downloadDirectory === 'string' && s.downloadDirectory.length <= 1024 && path.isAbsolute(s.downloadDirectory)
+        ? s.downloadDirectory
+        : null,
+    spellcheckEnabled:
+      typeof s.spellcheckEnabled === 'boolean' ? s.spellcheckEnabled : DEFAULT_SETTINGS.spellcheckEnabled,
+    spellcheckLanguages,
   };
 }
 

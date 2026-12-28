@@ -850,8 +850,8 @@ const SidebarImpl: React.FC<SidebarProps> = ({
           </button>
           <button
             className="micro-btn"
-            aria-label="Yedekleme ve ayarlar"
-            title="Yedekleme & Ayarlar"
+            aria-label="Ayarlar"
+            title="Ayarlar"
             onClick={onOpenSettings}
           >
             <Settings size={14} />

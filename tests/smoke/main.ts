@@ -2,6 +2,7 @@
 import { dialogAnswers, dialogs, registerMovedCopy, registryValues } from './setup';
 import '../../src/main/index';
 import assert from 'node:assert/strict';
+import fs from 'node:fs';
 import http from 'node:http';
 import type { AddressInfo } from 'node:net';
 import { app, BrowserWindow, webContents, type WebContents } from 'electron';
@@ -259,6 +260,46 @@ test('the sidebar works with the keyboard: arrow keys, folder rename, deleting o
   }
 });
 
+test('the settings page opens, switches sections, finds settings and applies them', async () => {
+  const ui = <T>(js: string) => shell.executeJavaScript(js, true) as Promise<T>;
+  const titles = () => ui<string[]>(`[...document.querySelectorAll('.settings-page .st-row-title')].map((e) => e.textContent)`);
+  await ui(`document.querySelector('.sidebar [aria-label="Ayarlar"]').click()`);
+  await until('settings page', () => ui(`Boolean(document.querySelector('.settings-page'))`));
+
+  const sections = await ui<number>(`document.querySelectorAll('.st-nav-item').length`);
+  for (let i = 0; i < sections; i++) {
+    const label = await ui<string>(`(() => { const b = document.querySelectorAll('.st-nav-item')[${i}]; b.click(); return b.textContent; })()`);
+    await until(`section ${label}`, () => ui(`document.querySelectorAll('.st-nav-item')[${i}].ariaSelected === 'true' && document.querySelectorAll('.st-group').length > 0`));
+    assert.equal(await ui(`document.querySelector('.settings-page [role=alert]')?.textContent ?? ''`), '', label);
+  }
+
+  await ui(`document.querySelector('.st-search input').focus()`);
+  shell.focus();
+  await type(shell, 'indirme');
+  await until('download settings', async () => (await titles()).includes('Konum'));
+  assert.equal((await titles()).includes('Renk modu'), false);
+  await ui(`document.querySelector('[aria-label="Her dosyanın nereye kaydedileceğini sor"]').click()`);
+  await until('setting applied', async () => !(await state()).settings.askDownloadLocation);
+
+  for (const open of [true, false]) {
+    shell.sendInputEvent({ type: 'keyDown', keyCode: 'Escape' });
+    shell.sendInputEvent({ type: 'keyUp', keyCode: 'Escape' });
+    await until('Escape', async () => (await ui(`Boolean(document.querySelector('.settings-page'))`)) === open && (await ui(`!document.querySelector('.st-search input')?.value`)));
+  }
+});
+
+test('a download goes to the chosen folder without a question, never over an existing file', async () => {
+  await orbit('updateSettings({ askDownloadLocation: false })');
+  const { wc } = await open('/plain?download');
+  const save = () => wc.executeJavaScript(`{ const a = document.createElement('a'); a.href = '/file'; a.download = ''; document.body.append(a); a.click(); }`, true);
+  const finished = async () => (await state()).downloads.filter((d) => d.state === 'completed');
+  await save();
+  await until('first download', async () => (await finished()).length === 1);
+  await save();
+  await until('second download', async () => (await finished()).length === 2);
+  assert.deepEqual(fs.readdirSync(app.getPath('downloads')).sort(), ['rapor (1).txt', 'rapor.txt']);
+});
+
 test('closing the window asks while a page holds typed text', async () => {
   const win = BrowserWindow.fromWebContents(shell)!;
   win.close();
@@ -290,6 +331,11 @@ async function run(): Promise<number> {
         res.writeHead(200, { 'content-type': 'text/html' });
         res.end(`<title>echo</title>${req.method} ${sent} ${req.headers.referer ?? ''}`);
       });
+      return;
+    }
+    if (pathname === '/file') {
+      res.writeHead(200, { 'content-type': 'text/plain', 'content-disposition': 'attachment; filename="rapor.txt"' });
+      res.end('rapor');
       return;
     }
     const body = PAGES[pathname];

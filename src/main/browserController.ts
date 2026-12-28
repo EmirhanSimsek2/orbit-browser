@@ -25,6 +25,7 @@ import type {
   SavedThemeTemplate,
   ScreenShareAnswer,
   ScreenShareRequest,
+  SitePermission,
   SuggestionItem,
   Tab,
   TabFolder,
@@ -50,8 +51,9 @@ import {
 } from '../shared/splitView';
 import { trimIcon } from '../shared/text';
 import { describeMediaGrants } from '../shared/mediaGrants';
+import { isSameZoom, ZOOM_STEPS, zoomForHost } from '../shared/zoom';
 import { isFiniteNumber } from './ipcSecurity';
-import { createId, MAX_BOOKMARKS, sanitizeSettings, StorageEngine } from './storage';
+import { createId, DEFAULT_SETTINGS, MAX_BOOKMARKS, sanitizeSettings, StorageEngine } from './storage';
 import { SessionPolicy } from './sessionPolicy';
 import { ScreenSharePrompt } from './screenShare';
 import { type PageRequest, ViewManager, VISUAL_ZOOM_MAX, VISUAL_ZOOM_MIN } from './viewManager';
@@ -102,11 +104,9 @@ import {
 import { mergeBookmarksWithLimit } from './bookmarksImport';
 import { isAllowedLaunchUrl } from './launchArgs';
 
-const ZOOM_STEPS = [0.5, 0.67, 0.75, 0.8, 0.9, 1.0, 1.1, 1.25, 1.5, 1.75, 2.0, 2.5, 3.0];
-
 function hydrateRuntimeTab(t: PersistedTab, wake: boolean, settings: BrowserSettings): Tab {
   const host = t.url ? extractHostname(t.url) : null;
-  const zoomFactor = host ? (settings.siteZoomFactors[host] ?? 1.0) : 1.0;
+  const zoomFactor = zoomForHost(settings, host);
   return {
     ...t,
     sleeping: !wake,
@@ -272,9 +272,9 @@ export class BrowserController {
         const tab = this.tabs.find((t) => t.id === tabId);
         const ws = tab ? this.workspaces.find((w) => w.id === tab.workspaceId) : undefined;
         if (ws?.ephemeral) {
-          return this.ephemeralZoomFactors.get(ws.id)?.get(host) ?? 1.0;
+          return this.ephemeralZoomFactors.get(ws.id)?.get(host) ?? this.settings.defaultZoom;
         }
-        return this.settings.siteZoomFactors[host] ?? 1.0;
+        return zoomForHost(this.settings, host);
       },
       onZoomChanged: (tabId, direction) => void this.setZoom(direction, tabId),
       onAttachedViewsChanged: () => this.syncShellVisualZoom(),
@@ -628,8 +628,11 @@ export class BrowserController {
     this.activeWorkspaceId = next.activeWorkspaceId;
     this.themeTemplates = next.themeTemplates;
     const adblockWasOn = this.settings.adBlockerEnabled;
-    this.settings = next.settings;
+    // Where files go belongs to this computer: a file from elsewhere must not choose a folder or stop the question
+    const { downloadDirectory, askDownloadLocation } = this.settings;
+    this.settings = { ...next.settings, downloadDirectory, askDownloadLocation };
     if (!adblockWasOn) this.sessionPolicy.updateAdblockLists();
+    this.sessionPolicy.applySpellcheck();
     this.closedTabStack = (next.closedTabs ?? []).map((c) => ({
       ...c,
       pinned: Boolean(c.pinned),
@@ -648,6 +651,7 @@ export class BrowserController {
       return runtime;
     });
     this.tabs = [...restoredTabs, ...keptTabs];
+    this.applyZoomSettings();
 
     this.storage.saveStateImmediate(this.toPersistedState());
     this.syncActiveView();
@@ -786,7 +790,7 @@ export class BrowserController {
       canGoForward: false,
       muted: false,
       audible: false,
-      zoomFactor: host ? (this.settings.siteZoomFactors[host] ?? 1.0) : 1.0,
+      zoomFactor: zoomForHost(this.settings, host),
       error: null,
       lastActiveAt: now,
     };
@@ -1244,6 +1248,25 @@ export class BrowserController {
         ? 'Oturum ve çerezler temizlendi.'
         : 'Oturum verilerinin tamamı silinemedi. Lütfen yeniden deneyin.'
     );
+  }
+
+  getSitePermissions(workspaceId: string): SitePermission[] {
+    const ws = this.workspaces.find((w) => w.id === workspaceId);
+    return ws ? this.sessionPolicy.listPermissions(this.getWorkspacePartition(ws)) : [];
+  }
+
+  removeSitePermission(workspaceId: string, permissionId: string): void {
+    const ws = this.workspaces.find((w) => w.id === workspaceId);
+    if (!ws) return;
+    const partition = this.getWorkspacePartition(ws);
+    const origin = this.sessionPolicy.removePermission(partition, permissionId);
+    if (!origin) return;
+    // As in clearWorkspacePermissions: only a reload stops a running camera or microphone
+    for (const tab of this.tabs) {
+      if (this.getTabPartition(tab.id) === partition && tab.mediaGrants?.some((g) => g.origin === origin)) {
+        this.reload(tab.id);
+      }
+    }
   }
 
   clearWorkspacePermissions(workspaceId: string): void {
@@ -2154,14 +2177,14 @@ export class BrowserController {
     if (!tab || !tab.url) return 1.0;
 
     const current = tab.zoomFactor || 1.0;
-    let next = 1.0;
+    const host = extractHostname(tab.url);
+    const home = host ? this.settings.defaultZoom : 1.0;
+    let next = home;
     if (action === 'in') {
       next = ZOOM_STEPS.find((z) => z > current + 0.01) ?? ZOOM_STEPS[ZOOM_STEPS.length - 1];
     } else if (action === 'out') {
       const lower = [...ZOOM_STEPS].reverse().find((z) => z < current - 0.01);
       next = lower ?? ZOOM_STEPS[0];
-    } else {
-      next = 1.0;
     }
 
     if (action === 'reset') {
@@ -2171,7 +2194,6 @@ export class BrowserController {
     }
 
     tab.zoomFactor = next;
-    const host = extractHostname(tab.url);
     const ws = this.workspaces.find((w) => w.id === tab.workspaceId);
     if (ws?.ephemeral) {
       if (host) {
@@ -2180,7 +2202,7 @@ export class BrowserController {
           map = new Map<string, number>();
           this.ephemeralZoomFactors.set(ws.id, map);
         }
-        if (Math.abs(next - 1.0) < 0.01) {
+        if (isSameZoom(next, home)) {
           map.delete(host);
           if (map.size === 0) this.ephemeralZoomFactors.delete(ws.id);
         } else {
@@ -2198,7 +2220,7 @@ export class BrowserController {
       }
     } else if (host) {
       const nextMap = { ...this.settings.siteZoomFactors };
-      if (Math.abs(next - 1.0) < 0.01) {
+      if (isSameZoom(next, home)) {
         delete nextMap[host];
       } else {
         nextMap[host] = next;
@@ -2888,15 +2910,70 @@ export class BrowserController {
   // --- Settings, Adblock Allowlist & Metrics ---
 
   updateSettings(patch: Partial<BrowserSettings>): BrowserSettings {
-    const adblockWasOn = this.settings.adBlockerEnabled;
-    this.settings = sanitizeSettings({
-      ...this.settings,
-      ...patch,
-    });
-    if (!adblockWasOn) this.sessionPolicy.updateAdblockLists();
+    const allowed = { ...patch };
+    // The shell may go back to the default folder, but only the native picker can name another one
+    if (allowed.downloadDirectory !== null) delete allowed.downloadDirectory;
+    return this.applySettings({ ...this.settings, ...allowed });
+  }
+
+  /** `dir` comes from the native folder picker. */
+  setDownloadDirectory(dir: string): void {
+    this.applySettings({ ...this.settings, downloadDirectory: dir });
+  }
+
+  getDownloadDirectory(): string {
+    return this.sessionPolicy.getDownloadDirectory();
+  }
+
+  private applySettings(next: BrowserSettings): BrowserSettings {
+    const before = this.settings;
+    this.settings = sanitizeSettings(next);
+    if (!before.adBlockerEnabled) this.sessionPolicy.updateAdblockLists();
+    if (
+      before.spellcheckEnabled !== this.settings.spellcheckEnabled ||
+      before.spellcheckLanguages.join() !== this.settings.spellcheckLanguages.join()
+    ) {
+      this.sessionPolicy.applySpellcheck();
+    }
+    if (next.defaultZoom !== before.defaultZoom || next.siteZoomFactors !== before.siteZoomFactors) {
+      this.applyZoomSettings();
+    }
     this.persist(true);
     this.broadcastImmediate();
     return this.settings;
+  }
+
+  /** Brings open pages to the zoom that the settings give them now. */
+  private applyZoomSettings(): void {
+    for (const tab of this.tabs) {
+      const host = tab.url ? extractHostname(tab.url) : null;
+      if (!host) continue;
+      const ws = this.workspaces.find((w) => w.id === tab.workspaceId);
+      const zoom = ws?.ephemeral
+        ? (this.ephemeralZoomFactors.get(ws.id)?.get(host) ?? this.settings.defaultZoom)
+        : zoomForHost(this.settings, host);
+      if (isSameZoom(tab.zoomFactor, zoom)) continue;
+      tab.zoomFactor = zoom;
+      this.viewManager.getView(tab.id)?.webContents.setZoomFactor(zoom);
+    }
+  }
+
+  async confirmAndResetSettings(): Promise<boolean> {
+    const res = await dialog.showMessageBox(this.window, {
+      type: 'question',
+      title: 'Ayarları Sıfırla',
+      message: 'Ayarlar varsayılan değerlerine döndürülsün mü?',
+      detail:
+        'Alanlar, temalar, sekmeler, yer imleri, geçmiş, şifreler ve site izinleri değişmez. Reklam engelleyici istisnaları ve sitelere özel yakınlaştırmalar da korunur.',
+      buttons: ['Sıfırla', 'İptal'],
+      defaultId: 1,
+      cancelId: 1,
+      noLink: true,
+    });
+    if (res.response !== 0) return false;
+    const { adBlockAllowlist, siteZoomFactors } = this.settings;
+    this.applySettings({ ...DEFAULT_SETTINGS, adBlockAllowlist, siteZoomFactors });
+    return true;
   }
 
   toggleAdblockSite(rawHost: string): boolean {

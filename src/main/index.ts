@@ -35,6 +35,7 @@ import {
 import { normalizeFilePathForCompare } from './fileUtils';
 import { ErrorLog } from './errorLog';
 import { extractLaunchUrls } from './launchArgs';
+import { withStartupPage } from './startupPage';
 import {
   getDefaultBrowserStatus,
   registerAndOpenDefaultBrowserSettings,
@@ -144,7 +145,9 @@ function createWindow(): void {
     },
     () => controller?.notifyStateChanged()
   );
-  const initialState = storage.loadState();
+  const savedState = storage.loadState();
+  // A link that started Orbit is the page to show
+  const initialState = pendingLaunchUrls.length > 0 ? savedState : withStartupPage(savedState);
 
   const rendererPath = path.join(__dirname, '../renderer/index.html');
   allowedRendererPath = normalizeFilePathForCompare(rendererPath);
@@ -743,6 +746,32 @@ function registerIpc(): void {
   handleSecure(IPC.UPDATE_SETTINGS, (patch: Partial<BrowserSettings>) =>
     controller?.updateSettings(patch)
   );
+  handleSecure(IPC.RESET_SETTINGS, () => controller?.confirmAndResetSettings() ?? false);
+  handleSecure(IPC.CHOOSE_DOWNLOAD_DIRECTORY, async () => {
+    if (!controller || !mainWindow) return false;
+    const res = await dialog.showOpenDialog(mainWindow, {
+      title: 'İndirme Klasörünü Seç',
+      defaultPath: controller.getDownloadDirectory(),
+      properties: ['openDirectory', 'createDirectory'],
+    });
+    if (res.canceled || !res.filePaths[0]) return false;
+    controller.setDownloadDirectory(res.filePaths[0]);
+    return true;
+  });
+  handleSecure(IPC.GET_APP_INFO, () => ({
+    version: app.getVersion(),
+    electron: process.versions.electron,
+    chromium: process.versions.chrome,
+    downloadsPath: app.getPath('downloads'),
+    spellcheckLanguages: session.defaultSession.availableSpellCheckerLanguages,
+  }));
+  handleById(IPC.GET_SITE_PERMISSIONS, (workspaceId) => controller?.getSitePermissions(workspaceId) ?? []);
+  handleSecure(IPC.REMOVE_SITE_PERMISSION, (workspaceId: string, permissionId: string) => {
+    controller?.removeSitePermission(
+      requireString(workspaceId, 'workspaceId'),
+      requireString(permissionId, 'permissionId')
+    );
+  });
   handleSecure(IPC.TOGGLE_ADBLOCK_SITE, (hostname: string) =>
     controller?.toggleAdblockSite(requireString(hostname, 'hostname')) ?? false
   );

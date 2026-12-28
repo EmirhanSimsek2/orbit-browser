@@ -25,6 +25,7 @@ State has **one owner**: the Electron main process. The React renderer is a pure
 - `mediaGrants.ts` — Turkish text for the devices a page was given.
 - `text.ts` — `trimIcon`, cuts a workspace icon without splitting an emoji.
 - `splitView.ts` — `resolveActiveSplitPair` and the split ratio limits for both processes.
+- `zoom.ts` — Zoom steps and `zoomForHost`: the zoom of a site, or the default one.
 
 ### `src/main/`
 - `index.ts` — App bootstrap, `requestSingleInstanceLock()`, clean Chrome `userAgentFallback`, locked `mainWindow`, `Menu.setApplicationMenu(null)`, Windows `session-end` / `before-quit` flush, and IPC registration through `handleSecure`.
@@ -52,6 +53,8 @@ State has **one owner**: the Electron main process. The React renderer is a pure
 - `faviconService.ts` — Favicon fetch, decode and validation (size limits, raster only), `FaviconCache`, persistent `FaviconStore`, `BookmarkHydrationCache`.
 - `tabPolicy.ts` — Pure policies: Chrome user agent, auto-sleep eligibility, trusted OAuth popups, workspace data clearing, runnable file types, media permission keys.
 - `menuFactory.ts` — Native Electron context menus (page editing + spellcheck suggestions + images/links, tab actions, workspace actions).
+- `downloadPath.ts` — Safe file name and a free path for downloads that are saved without asking.
+- `startupPage.ts` — `withStartupPage`: starts on a new tab page when the user chose so; every saved tab stays.
 - `launchArgs.ts` — Extracts and validates external launch URLs / browser-safe files from `process.argv` and `second-instance`.
 - `defaultBrowser.ts` — Windows `HKCU` Default Apps registration (`StartMenuInternet`, `RegisteredApplications`, `OrbitBrowserURL` / `OrbitBrowserHTML`) and status check, which compares the registered open commands with this copy's own. After the UI has loaded, an existing registration whose program or app folder is gone, or an old command form of this copy, is renewed in the background; a first registration, another working copy and `UserChoice*` are never touched. All registry access goes through `windowsRegistry`, which the smoke test replaces.
 
@@ -67,9 +70,10 @@ State has **one owner**: the Electron main process. The React renderer is a pure
 - `hooks.ts` — Shared hooks, including `useActionRunner` (error text of failed dialog actions).
 - `tabListKeys.ts` — Arrow keys, Home and End in every `role="tablist"`; a list has one Tab stop.
 - `labels.ts` — Host names and other texts that several components show.
+- `settingsSearch.ts` — Turkish-insensitive matching of the settings search.
 - `shortcutInput.ts` — Checks the address of a new shortcut card.
 - `styles.css` — Ritim 7-palette light/dark tokens, glass/studio rules, type scale, reduced-motion overrides.
-- `components/` — `Sidebar.tsx`, `SidebarDrawers.tsx` (downloads, history, bookmarks), `FolderRow.tsx`, `ScreenShareDialog.tsx`, `CommandOmnibar.tsx`, `NewTabPage.tsx`, `WorkspaceModal.tsx`, `BackupSettingsModal.tsx`, `WorkspaceIcon.tsx`, `TabRow.tsx`, `TopNotices.tsx` (save errors, `PasswordNotice.tsx`), `PasswordSettings.tsx`, `ErrorBoundary.tsx`, and `Dialog.tsx`, the shared modal shell (focus trap, Escape): every new overlay must use it.
+- `components/` — `Sidebar.tsx`, `SidebarDrawers.tsx` (downloads, history, bookmarks), `FolderRow.tsx`, `ScreenShareDialog.tsx`, `CommandOmnibar.tsx`, `NewTabPage.tsx`, `WorkspaceModal.tsx`, `settings/` (`SettingsPage.tsx`: section menu and search, one file per group of sections, shared rows in `parts.tsx`), `WorkspaceIcon.tsx`, `TabRow.tsx`, `TopNotices.tsx` (save errors, `PasswordNotice.tsx`), `PasswordSettings.tsx`, `ErrorBoundary.tsx`, and `Dialog.tsx`, the shared modal shell (focus trap, Escape): every new overlay must use it.
 
 ### `tests/` & `scripts/`
 - `tests/orbit.test.ts` — Test entry (`npm test` bundles this file, so it must import the others).
@@ -81,6 +85,7 @@ State has **one owner**: the Electron main process. The React renderer is a pure
 - `tests/controllerSetup.ts` — `setup()`: a controller on the stub and a temporary profile.
 - `tests/edgeCases.test.ts` — Small rules of menus, shortcuts, downloads, filter lists, imports and broken files.
 - `tests/passwords.test.ts` — Login field detection, the encrypted password file, save/fill questions and origin checks.
+- `tests/settings.test.ts` — Settings sanitizing, startup page, download folder, default zoom, reset and settings search.
 - `tests/ipcSecurity.test.ts` — IPC sender check and argument guards.
 - `tests/launchArgs.test.ts` — CLI launch URL extraction, Windows default-browser registry entries, and `openExternalLaunchUrls`.
 - `tests/defaultBrowser.test.ts` — Check and repair of the Windows registration on an in-memory registry.
@@ -114,6 +119,7 @@ State has **one owner**: the Electron main process. The React renderer is a pure
 - Copying, revealing, or exporting saved passwords always asks `verifyWindowsUser` first and fails closed: only `verified` proceeds, also when Windows Hello is not set up. Nothing but the window handle may be put into its script.
 - Passwords are kept for `https:` and, on this computer or the local network, `http:` (`toLoginOrigin`). OAuth popup windows run with `preload/page.ts` (`sandbox: true`, `contextIsolation: true`) and support fill, generate, and save handoff to their opener tab. Known limits: login forms in cross-origin iframes are neither saved nor filled. DPAPI does not protect against other programs of the same Windows user.
 - Opening a downloaded file that Windows can run (`isRunnableFile`) always asks first, with "İptal" as the default.
+- The download folder is chosen only in the native folder picker (`chooseDownloadDirectory`); `updateSettings` accepts nothing but `null` for it, and imports and restores keep this computer's folder and "ask where to save" setting. While asking is off, a page may save 10 files in 30 s without a question; after that the save dialog appears again.
 - Camera/microphone grants are recorded per page (`Tab.mediaGrants`). Electron does not report live capture, so the UI says "erişim verildi", never "kullanılıyor".
 
 ### 2. Storage & Durability

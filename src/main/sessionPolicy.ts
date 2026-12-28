@@ -12,9 +12,10 @@ import {
 } from 'electron';
 import fs from 'node:fs';
 import path from 'node:path';
-import type { BrowserSettings, DownloadItemState, MediaGrant } from '../shared/types';
+import type { BrowserSettings, DownloadItemState, MediaGrant, SitePermission } from '../shared/types';
 import { AdblockEngine } from './adblockEngine';
 import { ScreenSharePrompt } from './screenShare';
+import { freeDownloadPath, isDirectory, toSafeFilename } from './downloadPath';
 import { asidePath, readFileWithRetrySync, writeFileAtomicSync } from './fileUtils';
 import {
   buildChromeUserAgent,
@@ -23,6 +24,7 @@ import {
   migratePermissionEntries,
   resolveMediaPermissionKeys,
   rewriteUserAgentHeader,
+  SlidingWindowLimiter,
 } from './tabPolicy';
 import {
   extractHostname,
@@ -54,6 +56,13 @@ const PROMPTABLE_PERMISSIONS: Record<string, string> = {
   midiSysex: 'MIDI SysEx Cihazları',
 };
 
+/** Names for the settings page, where camera and microphone are separate decisions. */
+const PERMISSION_LABELS: Record<string, string> = {
+  ...PROMPTABLE_PERMISSIONS,
+  'media:video': 'Kamera',
+  'media:audio': 'Mikrofon',
+};
+
 type PermissionDecision = 'allow' | 'deny';
 
 const MEDIA_GRANT_KINDS = { 'media:video': 'camera', 'media:audio': 'microphone' } as const;
@@ -77,6 +86,10 @@ const ADBLOCK_CHECK_INTERVAL_MS = 6 * 60 * 60 * 1000;
 
 const ADBLOCK_RETRY_DELAYS_MS = [60_000, 5 * 60_000, 15 * 60_000, 60 * 60_000];
 
+/** Downloads saved without a question; a page that starts more of them gets the save dialog again. */
+const MAX_SILENT_DOWNLOADS = 10;
+const SILENT_DOWNLOADS_WINDOW_MS = 30_000;
+
 const isPrivatePartition = (partition: string): boolean => !partition.startsWith('persist:');
 
 export class SessionPolicy {
@@ -98,6 +111,7 @@ export class SessionPolicy {
   >();
   /** Private sessions whose workspace is gone; a page that is still closing may start a download. */
   private closedPartitions = new Set<string>();
+  private silentDownloads = new SlidingWindowLimiter(MAX_SILENT_DOWNLOADS, SILENT_DOWNLOADS_WINDOW_MS);
   private externalPromptInFlight = false;
   private externalDeniedUntil = new Map<string, number>();
   private permissionPrompts = new Map<string, Promise<boolean>>();
@@ -265,6 +279,36 @@ export class SessionPolicy {
     if (this.mediaGrants.delete(webContentsId)) this.onMediaGrantsChanged(webContentsId);
   }
 
+  /** Remembered answers of one session, sorted by site. */
+  listPermissions(partition: string): SitePermission[] {
+    const prefix = `${partition}|`;
+    const list: SitePermission[] = [];
+    for (const [id, decision] of this.permissionMemory) {
+      if (!id.startsWith(prefix)) continue;
+      const parts = id.slice(prefix.length).split('|');
+      const permission = parts.pop() ?? '';
+      const origin = parts.pop();
+      if (!origin) continue;
+      list.push({
+        id,
+        origin,
+        topOrigin: parts.pop(),
+        label: PERMISSION_LABELS[permission] ?? permission,
+        allowed: decision === 'allow',
+      });
+    }
+    return list.sort((a, b) => a.origin.localeCompare(b.origin) || a.label.localeCompare(b.label, 'tr'));
+  }
+
+  /** Returns the site whose answer was forgotten, or null when this session has no such answer. */
+  removePermission(partition: string, id: string): string | null {
+    const entry = this.listPermissions(partition).find((p) => p.id === id);
+    if (!entry) return null;
+    this.permissionMemory.delete(id);
+    if (partition.startsWith('persist:')) this.savePermissions();
+    return entry.origin;
+  }
+
   clearPartitionPermissions(partition: string): void {
     const prefix = `${partition}|`;
     for (const key of Array.from(this.permissionDismissedUntil.keys())) {
@@ -279,6 +323,52 @@ export class SessionPolicy {
     }
     if (changed) {
       this.savePermissions();
+    }
+  }
+
+  /** Brings the spell checker of every open session in line with the settings. */
+  applySpellcheck(): void {
+    for (const partition of this.configuredPartitions) this.applySpellcheckTo(partition);
+  }
+
+  private applySpellcheckTo(partition: string): void {
+    const ses = session.fromPartition(partition);
+    const { spellcheckEnabled, spellcheckLanguages } = this.getSettings();
+    try {
+      ses.setSpellCheckerEnabled(spellcheckEnabled);
+      // Electron throws on a language it does not know, and remembers the last list after a restart
+      const available = ses.availableSpellCheckerLanguages;
+      const chosen = spellcheckLanguages.filter((l) => available.includes(l));
+      const locale = app.getLocale();
+      const systemLanguage = available.find((l) => l === locale) ?? available.find((l) => l.split('-')[0] === locale.split('-')[0]);
+      const languages = chosen.length > 0 ? chosen : systemLanguage ? [systemLanguage] : [];
+      if (spellcheckEnabled && languages.length > 0 && languages.join() !== ses.getSpellCheckerLanguages().join()) {
+        ses.setSpellCheckerLanguages(languages);
+      }
+    } catch (err) {
+      console.error('[SessionPolicy] Could not set up the spell checker:', err);
+    }
+  }
+
+  /** The chosen folder while it exists (it may be on a removed drive), else the Windows downloads folder. */
+  getDownloadDirectory(): string {
+    const chosen = this.getSettings().downloadDirectory;
+    return chosen && isDirectory(chosen) ? chosen : app.getPath('downloads');
+  }
+
+  /** Without a call to `item` Electron asks where to save, and starts in the folder that was used last. */
+  private chooseSavePath(partition: string, item: DownloadItem): void {
+    const { askDownloadLocation, downloadDirectory } = this.getSettings();
+    const dir = this.getDownloadDirectory();
+    if (!askDownloadLocation && this.silentDownloads.tryAcquire(partition)) {
+      const inUse = new Set(
+        Array.from(this.downloads.values(), (d) => (d.item ? d.state.savePath.toLowerCase() : ''))
+      );
+      item.setSavePath(
+        freeDownloadPath(dir, item.getFilename(), (file) => inUse.has(file.toLowerCase()) || fs.existsSync(file))
+      );
+    } else if (downloadDirectory) {
+      item.setSaveDialogOptions({ defaultPath: path.join(dir, toSafeFilename(item.getFilename())) });
     }
   }
 
@@ -391,6 +481,7 @@ export class SessionPolicy {
 
     const ses = session.fromPartition(partition);
     ses.setUserAgent(CHROME_USER_AGENT);
+    this.applySpellcheckTo(partition);
 
     // 1. EasyList + EasyPrivacy Network Ad & Tracker Blocker (with fallback domain list)
     const blockable = { urls: ['http://*/*', 'https://*/*', 'ws://*/*', 'wss://*/*'] };
@@ -573,6 +664,7 @@ export class SessionPolicy {
         event.preventDefault();
         return;
       }
+      this.chooseSavePath(partition, item);
       const id = `dl-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 6)}`;
       const dlState: DownloadItemState = {
         id,

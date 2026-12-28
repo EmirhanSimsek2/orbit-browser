@@ -41,7 +41,7 @@ import { MediaAccessButton } from './components/TabRow';
 import { TopNotices } from './components/TopNotices';
 import { NewTabPage } from './components/NewTabPage';
 import { WorkspaceModal } from './components/WorkspaceModal';
-import { BackupSettingsModal, type SettingsTabId } from './components/BackupSettingsModal';
+import { SettingsPage, type SettingsSectionId } from './components/settings/SettingsPage';
 import { hostLabel, passwordImportText } from './labels';
 import { CommandOmnibar, type PaletteCommand } from './components/CommandOmnibar';
 
@@ -58,8 +58,8 @@ export const App: React.FC = () => {
   const [wsModal, setWsModal] = useState<{ mode: 'create' | 'edit'; workspace?: Workspace } | null>(
     null
   );
-  const [settingsTab, setSettingsTab] = useState<SettingsTabId | null>(null);
-  const settingsOpen = settingsTab !== null;
+  const [settingsSection, setSettingsSection] = useState<SettingsSectionId | null>(null);
+  const settingsOpen = settingsSection !== null;
   const [omnibar, setOmnibar] = useState<{
     open: boolean;
     mode: 'navigate' | 'new-tab';
@@ -143,8 +143,8 @@ export const App: React.FC = () => {
     setWsModal({ mode, workspace });
   }, []);
 
-  const openSettingsModal = useCallback((tab: SettingsTabId = 'backup') => setSettingsTab(tab), []);
-  const handleOpenSettings = useCallback(() => setSettingsTab('backup'), []);
+  const openSettings = useCallback((section: SettingsSectionId) => setSettingsSection(section), []);
+  const handleOpenSettings = useCallback(() => setSettingsSection('appearance'), []);
 
   const cancelAutoHideClose = useCallback(() => {
     if (autoHideTimerRef.current) window.clearTimeout(autoHideTimerRef.current);
@@ -642,15 +642,27 @@ export const App: React.FC = () => {
       },
       {
         id: 'cmd-settings',
-        label: 'Yedekleme ve Ayarları aç',
-        keywords: 'ayarlar settings yedek',
-        run: () => openSettingsModal('backup'),
+        label: 'Ayarları aç',
+        keywords: 'ayarlar settings tercihler seçenekler',
+        run: () => openSettings('appearance'),
+      },
+      {
+        id: 'cmd-backups',
+        label: 'Yedekleri aç',
+        keywords: 'yedek backup geri yükle içe dışa aktar ayarlar',
+        run: () => openSettings('backup'),
+      },
+      {
+        id: 'cmd-shortcuts',
+        label: 'Klavye kısayollarını göster',
+        keywords: 'kısayol klavye shortcuts tuş yardım ayarlar',
+        run: () => openSettings('shortcuts'),
       },
       {
         id: 'cmd-passwords',
         label: 'Şifreleri yönet',
         keywords: 'şifre parola passwords kasa',
-        run: () => openSettingsModal('passwords'),
+        run: () => openSettings('passwords'),
       },
       {
         id: 'cmd-passwords-import',
@@ -721,7 +733,7 @@ export const App: React.FC = () => {
     handleToggleSplit,
     handleSleepInactive,
     openWsModal,
-    openSettingsModal,
+    openSettings,
     openOmnibarWith,
     openFind,
     openDrawer,
@@ -833,6 +845,7 @@ export const App: React.FC = () => {
 
   const effectiveSidebarWidth = sidebarWidth.local ?? state.settings.sidebarWidth;
   const zoomPercent = Math.round((activeTab?.zoomFactor || 1.0) * 100);
+  const homeZoomPercent = /^https?:/.test(activeTab?.url ?? '') ? Math.round(state.settings.defaultZoom * 100) : 100;
   const showChrome = !state.isHtmlFullscreen;
   const sidebarHiddenByAutoHide = state.settings.sidebarAutoHide && !autoHideRevealed;
   const showTopDomainPill = state.settings.sidebarCollapsed || sidebarHiddenByAutoHide;
@@ -962,7 +975,7 @@ export const App: React.FC = () => {
           </div>
 
           <div className="win-strip-right no-drag">
-            {activeTab?.url && zoomPercent !== 100 && (
+            {activeTab?.url && zoomPercent !== homeZoomPercent && (
               <button
                 className="zoom-pill"
                 aria-label={`Yakınlaştırma yüzde ${zoomPercent}, sıfırla`}
@@ -1172,11 +1185,19 @@ export const App: React.FC = () => {
         />
       )}
 
-      {settingsTab && (
-        <BackupSettingsModal
+      {settingsSection && (
+        <SettingsPage
           settings={state.settings}
-          initialTab={settingsTab}
-          onClose={() => setSettingsTab(null)}
+          workspaces={state.workspaces}
+          activeWorkspace={activeWorkspace}
+          memory={memory}
+          initialSection={settingsSection}
+          onOpenThemeStudio={() => {
+            setSettingsSection(null);
+            openWsModal('edit', activeWorkspace);
+          }}
+          onSleepInactive={handleSleepInactive}
+          onClose={() => setSettingsSection(null)}
           onToast={showToast}
         />
       )}

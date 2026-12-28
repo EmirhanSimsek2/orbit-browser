@@ -188,6 +188,12 @@ const api: OrbitAPI = {
 
   updateSettings: (patch: Partial<BrowserSettings>) =>
     ipcRenderer.invoke(IPC.UPDATE_SETTINGS, patch),
+  resetSettings: () => ipcRenderer.invoke(IPC.RESET_SETTINGS),
+  chooseDownloadDirectory: () => ipcRenderer.invoke(IPC.CHOOSE_DOWNLOAD_DIRECTORY),
+  getAppInfo: () => ipcRenderer.invoke(IPC.GET_APP_INFO),
+  getSitePermissions: (workspaceId) => ipcRenderer.invoke(IPC.GET_SITE_PERMISSIONS, workspaceId),
+  removeSitePermission: (workspaceId, permissionId) =>
+    ipcRenderer.invoke(IPC.REMOVE_SITE_PERMISSION, workspaceId, permissionId),
   toggleAdblockSite: (hostname: string) =>
     ipcRenderer.invoke(IPC.TOGGLE_ADBLOCK_SITE, hostname),
   getMemoryStats: () => ipcRenderer.invoke(IPC.GET_MEMORY_STATS),

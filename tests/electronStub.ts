@@ -57,6 +57,8 @@ export const stub = {
   displayMediaHandlers: new Map<string, DisplayMediaHandler>(),
   openedPaths: [] as string[],
   startedDownloads: [] as string[],
+  /** Spell checker of each session. */
+  spellcheck: new Map<string, { enabled: boolean; languages: string[] }>(),
   clearedAuthCaches: [] as string[],
   /** Makes clearing a session's cache fail. */
   failClearCache: false,
@@ -87,6 +89,7 @@ export const stub = {
     this.displayMediaHandlers.clear();
     this.openedPaths = [];
     this.startedDownloads = [];
+    this.spellcheck.clear();
     this.clearedAuthCaches = [];
     this.failClearCache = false;
     this.failEncryption = false;
@@ -255,6 +258,12 @@ export const session = {
           onBeforeSendHeaders: (_filter: unknown, listener: BeforeSendHeadersListener) =>
             void stub.beforeSendHeaders.set(partition, listener),
         },
+        availableSpellCheckerLanguages: ['de', 'en-US', 'tr'],
+        getSpellCheckerLanguages: () => stub.spellcheck.get(partition)?.languages ?? [],
+        setSpellCheckerEnabled: (enabled: boolean) =>
+          void stub.spellcheck.set(partition, { languages: [], ...stub.spellcheck.get(partition), enabled }),
+        setSpellCheckerLanguages: (languages: string[]) =>
+          void stub.spellcheck.set(partition, { enabled: true, ...stub.spellcheck.get(partition), languages }),
         downloadURL: (url: string) => void stub.startedDownloads.push(url),
         clearStorageData: async () => {
           stub.clearedPartitions.push(partition);
@@ -275,6 +284,7 @@ export const session = {
 export const app = {
   userAgentFallback: 'Mozilla/5.0 orbit-browser/0.1.0 Chrome/150.0.0.0 Electron/45.8.0 Safari/537.36',
   getPath: () => stub.userData,
+  getLocale: () => 'tr',
   getAppMetrics: () => [],
 };
 

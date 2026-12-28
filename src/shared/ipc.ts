@@ -121,6 +121,11 @@ export const IPC = {
 
   // Settings, Adblock allowlist & Memory
   UPDATE_SETTINGS: 'orbit:update-settings',
+  RESET_SETTINGS: 'orbit:reset-settings',
+  CHOOSE_DOWNLOAD_DIRECTORY: 'orbit:choose-download-directory',
+  GET_APP_INFO: 'orbit:get-app-info',
+  GET_SITE_PERMISSIONS: 'orbit:get-site-permissions',
+  REMOVE_SITE_PERMISSION: 'orbit:remove-site-permission',
   TOGGLE_ADBLOCK_SITE: 'orbit:toggle-adblock-site',
   GET_MEMORY_STATS: 'orbit:get-memory-stats',
   GET_DEFAULT_BROWSER_STATUS: 'orbit:get-default-browser-status',

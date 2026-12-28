@@ -204,7 +204,10 @@ export interface ClosedTabItem {
   closedAt: number;
 }
 
+export type StartupMode = 'restore' | 'new-tab';
+
 export interface BrowserSettings {
+  startupMode: StartupMode;
   sidebarWidth: number;
   sidebarCollapsed: boolean;
   sidebarAutoHide: boolean;
@@ -216,7 +219,29 @@ export interface BrowserSettings {
   leaveCtrlKToPages: boolean; // web editors use Ctrl+K for links; Ctrl+Shift+P opens the palette anyway
   savePasswords: boolean; // offer to save the logins typed into pages
   adBlockAllowlist: string[]; // hostnames where adblock is paused
-  siteZoomFactors: Record<string, number>; // hostname -> zoomFactor
+  siteZoomFactors: Record<string, number>; // hostname -> zoomFactor, only where it differs from defaultZoom
+  defaultZoom: number; // 0.5 .. 3
+  askDownloadLocation: boolean;
+  downloadDirectory: string | null; // null => the Windows downloads folder; set only through the native picker
+  spellcheckEnabled: boolean;
+  spellcheckLanguages: string[]; // empty => the language of Windows
+}
+
+/** A remembered answer to a site's permission request. */
+export interface SitePermission {
+  id: string;
+  origin: string;
+  topOrigin?: string; // page around it, when a frame of another site asked
+  label: string;
+  allowed: boolean;
+}
+
+export interface AppInfo {
+  version: string;
+  electron: string;
+  chromium: string;
+  downloadsPath: string;
+  spellcheckLanguages: string[]; // what the spell checker can use
 }
 
 /** A saved login as the UI sees it: the password itself never leaves the main process this way. */
@@ -590,6 +615,14 @@ export interface OrbitAPI {
 
   // Settings, Adblock & Memory
   updateSettings: (patch: Partial<BrowserSettings>) => Promise<BrowserSettings>;
+  /** Asks first; resolves true only when the settings were reset. */
+  resetSettings: () => Promise<boolean>;
+  /** Opens the native folder picker; false when the user cancelled. */
+  chooseDownloadDirectory: () => Promise<boolean>;
+  getAppInfo: () => Promise<AppInfo>;
+  getSitePermissions: (workspaceId: string) => Promise<SitePermission[]>;
+  /** Forgets one remembered answer, so the site has to ask again. */
+  removeSitePermission: (workspaceId: string, permissionId: string) => Promise<void>;
   toggleAdblockSite: (hostname: string) => Promise<boolean>;
   getMemoryStats: () => Promise<MemoryStats>;
   getDefaultBrowserStatus: () => Promise<DefaultBrowserStatus>;
