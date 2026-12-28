@@ -145,11 +145,24 @@ const api: OrbitAPI = {
   getPasswords: () => ipcRenderer.invoke(IPC.GET_PASSWORDS),
   deletePassword: (id) => ipcRenderer.invoke(IPC.DELETE_PASSWORD, id),
   copyPassword: (id) => ipcRenderer.invoke(IPC.COPY_PASSWORD, id),
+  revealPassword: (id) => ipcRenderer.invoke(IPC.REVEAL_PASSWORD, id),
+  savePasswordManual: (input) => ipcRenderer.invoke(IPC.SAVE_PASSWORD_MANUAL, input),
   allowPasswordSite: (origin) => ipcRenderer.invoke(IPC.ALLOW_PASSWORD_SITE, origin),
   answerPasswordOffer: (offerId, answer) =>
     ipcRenderer.invoke(IPC.ANSWER_PASSWORD_OFFER, offerId, answer),
   fillPassword: (tabId, entryId) => ipcRenderer.invoke(IPC.FILL_PASSWORD, tabId, entryId),
   importPasswords: () => ipcRenderer.invoke(IPC.IMPORT_PASSWORDS),
+  exportPasswordsCsv: () => ipcRenderer.invoke(IPC.EXPORT_PASSWORDS_CSV),
+  exportPasswordsEncrypted: (passphrase) =>
+    ipcRenderer.invoke(IPC.EXPORT_PASSWORDS_ENCRYPTED, passphrase),
+  importPasswordsEncrypted: (passphrase) =>
+    ipcRenderer.invoke(IPC.IMPORT_PASSWORDS_ENCRYPTED, passphrase),
+  generatePassword: (options) => ipcRenderer.invoke(IPC.GENERATE_PASSWORD, options),
+  generateAndCopyPassword: (options) => ipcRenderer.invoke(IPC.GENERATE_AND_COPY_PASSWORD, options),
+  getPasswordTotp: (id) => ipcRenderer.invoke(IPC.GET_PASSWORD_TOTP, id),
+  copyPasswordTotp: (id) => ipcRenderer.invoke(IPC.COPY_PASSWORD_TOTP, id),
+  auditPasswords: (checkBreaches) => ipcRenderer.invoke(IPC.AUDIT_PASSWORDS, checkBreaches),
+  showActiveTabPasswords: () => ipcRenderer.invoke(IPC.SHOW_ACTIVE_TAB_PASSWORDS),
 
   navigate: (input, tabId) => ipcRenderer.invoke(IPC.NAVIGATE, input, tabId),
   goBack: (tabId) => ipcRenderer.invoke(IPC.GO_BACK, tabId),

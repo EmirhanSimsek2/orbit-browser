@@ -113,3 +113,18 @@ export function findFillTargets(fields: FieldInfo[]): { username: number; passwo
   if (username < 0) username = findLastIndex(before, (f) => canFill(f) && isTextField(f));
   return { username, password };
 }
+
+/**
+ * Indexes of fillable password fields for inserting a generated password.
+ * Prefers `new-password` fields (including confirm-password pairs), falling back to the first fillable password field.
+ */
+export function findGenerateTargets(fields: FieldInfo[]): number[] {
+  const canFillPassword = (f: FieldInfo) => f.visible && f.fillable && isPasswordField(f);
+  const newPw = fields
+    .map((f, i) => (canFillPassword(f) && tokens(f).includes('new-password') ? i : -1))
+    .filter((i) => i >= 0);
+  if (newPw.length > 0) return newPw;
+  const allPw = fields.map((f, i) => (canFillPassword(f) ? i : -1)).filter((i) => i >= 0);
+  if (allPw.length <= 2) return allPw;
+  return [allPw[0]];
+}

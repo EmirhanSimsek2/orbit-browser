@@ -13,8 +13,13 @@ import type {
   MemoryStats,
   PasswordAnswer,
   PasswordCopyResult,
+  PasswordExportResult,
+  PasswordGenerateOptions,
+  PasswordHealthReport,
   PasswordImportResult,
+  PasswordRevealResult,
   PasswordSummary,
+  PasswordUpsertInput,
   PersistedBrowserState,
   PersistedTab,
   SavedThemeTemplate,
@@ -23,6 +28,7 @@ import type {
   SuggestionItem,
   Tab,
   TabFolder,
+  TotpCodeResult,
   UpdateWorkspaceInput,
   ViewportBounds,
   Workspace,
@@ -62,8 +68,21 @@ import {
 } from './urlUtils';
 import { HistoryStore } from './historyStore';
 import { PasswordManager } from './passwordManager';
-import { PasswordStore } from './passwordStore';
-import { readPasswordCsvFile } from './passwordsImport';
+import { PasswordStore, toLoginOrigin } from './passwordStore';
+import { readPasswordCsvFile, type ImportedPassword } from './passwordsImport';
+import {
+  auditPasswords,
+  decryptPasswordBackup,
+  encryptPasswordBackup,
+  generateStrongPassword,
+  generateTotpCode,
+  MAX_ENCRYPTED_BACKUP_BYTES,
+  MIN_BACKUP_PASSPHRASE_LENGTH,
+  normalizeTotpInput,
+  serializePasswordsCsv,
+  type HibpFetcher,
+} from './passwordExtras';
+import { writeFileAtomicSync } from './fileUtils';
 import { SecretClipboard } from './secretClipboard';
 import { verifyWindowsUser } from './userVerification';
 import {
@@ -339,8 +358,10 @@ export class BrowserController {
         return scope ? this.faviconStore.get(scope, extractHostname(url)) : undefined;
       },
       onPageCreated: (tabId, wc) => this.passwords.attach(tabId, wc),
+      onPopupCreated: (popupId, ownerTabId, wc) => this.passwords.attach(popupId, wc, ownerTabId),
       getSavedAccounts: (tabId) => this.passwords.getAccounts(tabId),
       onFillAccount: (tabId, entryId) => void this.fillPassword(tabId, entryId),
+      onGeneratePassword: (pageId) => this.generateAndFillPassword(pageId),
     });
 
     this.startHibernationWatcher();
@@ -360,6 +381,7 @@ export class BrowserController {
       settings: this.getVisibleSettings(),
       downloads: this.sessionPolicy.getDownloads(this.getWorkspacePartition(this.getActiveWorkspace())),
       passwordOffers: this.passwords.getOffers(this.getProtectedVisibleTabIds()),
+      activeTabPasswordCount: this.getActiveTabPasswordCount(),
       isHtmlFullscreen: this.viewManager.isHtmlFullscreen(),
       fullscreenHintHost: this.viewManager.getFullscreenHintHost(),
       lastSaveError: this.storage.getLastSaveError(),
@@ -2354,6 +2376,308 @@ export class BrowserController {
     return this.passwordStore.setNever(origin, false);
   }
 
+  private getActiveTabPasswordCount(): number {
+    const activeTab = this.getActiveTab();
+    return activeTab ? this.passwords.getAccounts(activeTab.id).length : 0;
+  }
+
+  /** Asks for Windows Hello before returning a plaintext password for short-lived display in Settings. */
+  async revealPassword(id: string): Promise<PasswordRevealResult> {
+    if (this.verifyingUser) return { status: 'cancelled' };
+    this.verifyingUser = true;
+    try {
+      const verification = await this.verifyUser(this.window);
+      if (verification !== 'verified') return { status: verification };
+      const password = await this.passwordStore.reveal(id);
+      if (password === null) return { status: 'undecryptable' };
+      return { status: 'revealed', password };
+    } finally {
+      this.verifyingUser = false;
+    }
+  }
+
+  /** Adds a new saved login manually or edits an existing entry. */
+  async savePasswordManual(input: PasswordUpsertInput): Promise<{ ok: boolean; error?: string }> {
+    const rawOrigin = input.origin.trim();
+    const candidateUrl = /^[a-z][a-z0-9+.-]*:\/\//i.test(rawOrigin) ? rawOrigin : `https://${rawOrigin}`;
+    const origin = toLoginOrigin(candidateUrl);
+    if (!origin) {
+      return {
+        ok: false,
+        error: 'Geçersiz adres (yalnızca HTTPS veya yerel ağ adresleri desteklenir).',
+      };
+    }
+
+    if (input.id) {
+      const res = await this.passwordStore.update(input.id, {
+        origin,
+        username: input.username,
+        password: input.password || undefined,
+        note: input.note,
+        totp: input.totp,
+      });
+      if (res.ok) this.scheduleBroadcast();
+      return res;
+    }
+
+    const password = input.password ?? '';
+    if (!password) {
+      return { ok: false, error: 'Şifre alanı boş bırakılamaz.' };
+    }
+    const totp = input.totp?.trim();
+    if (totp && !normalizeTotpInput(totp)) {
+      return { ok: false, error: 'Geçersiz 2FA (TOTP) anahtarı veya otpauth:// adresi.' };
+    }
+    const saved = await this.passwordStore.save(origin, input.username.trim(), password, {
+      note: input.note,
+      totp: totp || undefined,
+    });
+    if (!saved) {
+      return { ok: false, error: 'Şifre kaydedilemedi. Disk alanını ve izinleri kontrol edin.' };
+    }
+    this.scheduleBroadcast();
+    return { ok: true };
+  }
+
+  generatePassword(options?: PasswordGenerateOptions): string {
+    return generateStrongPassword(options);
+  }
+
+  async generateAndCopyPassword(options?: PasswordGenerateOptions): Promise<boolean> {
+    const password = generateStrongPassword(options);
+    await this.secretClipboard.copy(password);
+    return true;
+  }
+
+  generateAndFillPassword(pageId: string): void {
+    const password = generateStrongPassword();
+    if (this.passwords.fillGenerated(pageId, password)) {
+      void this.secretClipboard.copy(password).catch(() => {});
+      this.onToast('Güçlü şifre oluşturuldu, alana dolduruldu ve 1 dakikalığına panoya kopyalandı.');
+    }
+  }
+
+  async getPasswordTotp(id: string): Promise<TotpCodeResult | null> {
+    const secret = await this.passwordStore.revealTotp(id);
+    return secret ? generateTotpCode(secret) : null;
+  }
+
+  async copyPasswordTotp(id: string): Promise<boolean> {
+    const totp = await this.getPasswordTotp(id);
+    if (!totp) return false;
+    await this.secretClipboard.copy(totp.code);
+    return true;
+  }
+
+  /** Verifies the user via Windows Hello, confirms plaintext risk, then exports Chrome-compatible CSV. */
+  async exportPasswordsToCsv(filePath: string): Promise<PasswordExportResult> {
+    if (this.verifyingUser) return { ok: false, cancelled: true };
+    this.verifyingUser = true;
+    try {
+      const verification = await this.verifyUser(this.window);
+      if (verification === 'cancelled') return { ok: false, cancelled: true };
+      if (verification === 'unavailable') {
+        return {
+          ok: false,
+          error:
+            'Windows Hello kurulu değil. Dışa aktarma için Windows Ayarları > Hesaplar > Oturum açma seçeneklerinden bir PIN ekleyin.',
+        };
+      }
+      if (verification !== 'verified') {
+        return { ok: false, error: 'Windows doğrulaması yapılamadı.' };
+      }
+    } finally {
+      this.verifyingUser = false;
+    }
+
+    const entries = await this.passwordStore.revealAll();
+    if (entries.length === 0) {
+      return { ok: false, error: 'Dışa aktarılacak kayıtlı şifre yok.' };
+    }
+
+    const confirm = await dialog.showMessageBox(this.window, {
+      type: 'warning',
+      title: 'Şifreleri CSV Olarak Dışa Aktar',
+      message: `${entries.length} şifre düz metin CSV olarak dışa aktarılsın mı?`,
+      detail:
+        'Bu dosyadaki şifreler şifrelenmemiş olacaktır. Dosyayı yalnızca güvenli bir yerde tutun ve işiniz bitince silin.',
+      buttons: ['Dışa Aktar', 'İptal'],
+      defaultId: 1,
+      cancelId: 1,
+      noLink: true,
+    });
+    if (confirm.response !== 0) return { ok: false, cancelled: true };
+
+    try {
+      writeFileAtomicSync(filePath, serializePasswordsCsv(entries));
+      return { ok: true, count: entries.length };
+    } catch (err) {
+      console.error('[PasswordExport] Failed to write CSV:', err);
+      return { ok: false, error: 'CSV dosyası yazılamadı. Klasör iznini ve disk alanını kontrol edin.' };
+    }
+  }
+
+  /** Verifies Windows Hello, then writes a portable AES-256-GCM + scrypt encrypted backup. */
+  async exportPasswordsToEncryptedFile(
+    filePath: string,
+    passphrase: string
+  ): Promise<PasswordExportResult> {
+    if (passphrase.length < MIN_BACKUP_PASSPHRASE_LENGTH) {
+      return {
+        ok: false,
+        error: `Yedek parolası en az ${MIN_BACKUP_PASSPHRASE_LENGTH} karakter olmalıdır.`,
+      };
+    }
+    if (this.verifyingUser) return { ok: false, cancelled: true };
+    this.verifyingUser = true;
+    try {
+      const verification = await this.verifyUser(this.window);
+      if (verification === 'cancelled') return { ok: false, cancelled: true };
+      if (verification === 'unavailable') {
+        return {
+          ok: false,
+          error:
+            'Windows Hello kurulu değil. Dışa aktarma için Windows Ayarları > Hesaplar > Oturum açma seçeneklerinden bir PIN ekleyin.',
+        };
+      }
+      if (verification !== 'verified') {
+        return { ok: false, error: 'Windows doğrulaması yapılamadı.' };
+      }
+    } finally {
+      this.verifyingUser = false;
+    }
+
+    const entries = await this.passwordStore.revealAll();
+    if (entries.length === 0) {
+      return { ok: false, error: 'Dışa aktarılacak kayıtlı şifre yok.' };
+    }
+
+    try {
+      const encrypted = await encryptPasswordBackup(entries, passphrase);
+      writeFileAtomicSync(filePath, encrypted);
+      return { ok: true, count: entries.length };
+    } catch (err) {
+      console.error('[PasswordExport] Failed to write encrypted backup:', err);
+      return { ok: false, error: 'Şifreli yedek dosyası yazılamadı.' };
+    }
+  }
+
+  /** Audits saved logins locally (weak + reused), plus optional HIBP k-anonymity check. */
+  async auditPasswords(
+    checkBreaches = false,
+    hibpFetcher?: HibpFetcher
+  ): Promise<{ ok: boolean; report?: PasswordHealthReport; error?: string }> {
+    try {
+      const entries = await this.passwordStore.revealAll();
+      const report = await auditPasswords(entries, { checkBreaches, hibpFetcher });
+      return { ok: true, report };
+    } catch (err) {
+      console.error('[PasswordAudit] Audit failed:', err);
+      return { ok: false, error: 'Şifre sağlığı taraması tamamlanamadı.' };
+    }
+  }
+
+  /** Re-displays the fill offer banner for the active tab if it has matching saved logins. */
+  showActiveTabPasswords(): void {
+    const activeTab = this.getActiveTab();
+    if (!activeTab) return;
+    if (!this.passwords.reopenFillOffer(activeTab.id)) {
+      this.onToast('Bu site için kayıtlı şifre bulunamadı.');
+    }
+  }
+
+  /** Shared confirmation + conflict-resolution flow for CSV and encrypted password imports. */
+  private async confirmAndImportPasswords(
+    items: readonly ImportedPassword[],
+    preSkipped: number,
+    remindDeletePlaintext: boolean
+  ): Promise<PasswordImportResult> {
+    const existingKeys = new Set(
+      this.passwordStore.list().map((e) => `${e.origin}\0${e.username}`)
+    );
+    let conflictCount = 0;
+    for (const item of items) {
+      if (existingKeys.has(`${item.origin}\0${item.username}`)) conflictCount++;
+    }
+    const newCount = items.length - conflictCount;
+
+    const detailLines = [
+      'Şifreler bu Windows hesabına bağlı olarak şifrelenip kaydedilir.',
+    ];
+    if (preSkipped > 0) {
+      detailLines.push(
+        `${preSkipped} satır (desteklenmeyen adres, boş şifre veya yineleme) atlanacak.`
+      );
+    }
+    if (remindDeletePlaintext) {
+      detailLines.push(
+        'Aktarım tamamlandıktan sonra şifresiz CSV dosyasını bilgisayarınızdan silmeniz önerilir.'
+      );
+    }
+    const detail = detailLines.join('\n');
+
+    let overwrite = false;
+    if (conflictCount === 0) {
+      const res = await dialog.showMessageBox(this.window, {
+        type: 'question',
+        title: 'Şifreleri İçe Aktar',
+        message: `${newCount} şifre Orbit'e içe aktarılsın mı?`,
+        detail,
+        buttons: ['İçe Aktar', 'İptal'],
+        defaultId: 1,
+        cancelId: 1,
+        noLink: true,
+      });
+      if (res.response !== 0) return { ok: false, added: 0, updated: 0, skipped: 0 };
+    } else if (newCount > 0) {
+      const res = await dialog.showMessageBox(this.window, {
+        type: 'question',
+        title: 'Şifreleri İçe Aktar',
+        message: `${newCount} yeni şifre ve zaten kayıtlı ${conflictCount} hesap bulundu.`,
+        detail,
+        buttons: ['Yalnızca Yenileri Aktar', 'Üzerine Yaz ve Aktar', 'İptal'],
+        defaultId: 2,
+        cancelId: 2,
+        noLink: true,
+      });
+      if (res.response === 1) overwrite = true;
+      else if (res.response !== 0) return { ok: false, added: 0, updated: 0, skipped: 0 };
+    } else {
+      const res = await dialog.showMessageBox(this.window, {
+        type: 'question',
+        title: 'Şifreleri İçe Aktar',
+        message: `Dosyadaki ${conflictCount} hesap zaten Orbit'te kayıtlı.`,
+        detail,
+        buttons: ['Mevcutların Üzerine Yaz', 'İptal'],
+        defaultId: 1,
+        cancelId: 1,
+        noLink: true,
+      });
+      if (res.response !== 0) return { ok: false, added: 0, updated: 0, skipped: 0 };
+      overwrite = true;
+    }
+
+    const write = await this.passwordStore.importMany(items, { overwrite });
+    if (!write.ok) {
+      return {
+        ok: false,
+        added: 0,
+        updated: 0,
+        skipped: 0,
+        error: write.error ?? 'Şifreler kaydedilemedi.',
+      };
+    }
+
+    this.scheduleBroadcast();
+    return {
+      ok: true,
+      added: write.added,
+      updated: write.updated,
+      skipped: write.skipped + preSkipped,
+      limitReached: write.limitReached,
+    };
+  }
+
   /**
    * Imports saved logins from a browser/password-manager CSV file after asking the user to confirm.
    * Only HTTPS and local/LAN HTTP origins are accepted, encrypted via DPAPI in one atomic write.
@@ -2410,89 +2734,54 @@ export class BrowserController {
         };
       }
 
-      const existingKeys = new Set(
-        this.passwordStore.list().map((e) => `${e.origin}\0${e.username}`)
+      return await this.confirmAndImportPasswords(
+        parsed.items,
+        parsed.invalid + parsed.duplicates,
+        true
       );
-      let conflictCount = 0;
-      for (const item of parsed.items) {
-        if (existingKeys.has(`${item.origin}\0${item.username}`)) conflictCount++;
-      }
-      const newCount = parsed.items.length - conflictCount;
-      const preSkipped = parsed.invalid + parsed.duplicates;
+    } finally {
+      this.importingPasswords = false;
+    }
+  }
 
-      const detailLines = [
-        'Şifreler bu Windows hesabına bağlı olarak şifrelenip kaydedilir.',
-      ];
-      if (preSkipped > 0) {
-        detailLines.push(
-          `${preSkipped} satır (desteklenmeyen adres, boş şifre veya yineleme) atlanacak.`
-        );
-      }
-      detailLines.push(
-        'Aktarım tamamlandıktan sonra şifresiz CSV dosyasını bilgisayarınızdan silmeniz önerilir.'
-      );
-      const detail = detailLines.join('\n');
-
-      let overwrite = false;
-      if (conflictCount === 0) {
-        const res = await dialog.showMessageBox(this.window, {
-          type: 'question',
-          title: 'Şifreleri İçe Aktar',
-          message: `${newCount} şifre Orbit'e içe aktarılsın mı?`,
-          detail,
-          buttons: ['İçe Aktar', 'İptal'],
-          defaultId: 1,
-          cancelId: 1,
-          noLink: true,
-        });
-        if (res.response !== 0) return { ok: false, added: 0, updated: 0, skipped: 0 };
-      } else if (newCount > 0) {
-        const res = await dialog.showMessageBox(this.window, {
-          type: 'question',
-          title: 'Şifreleri İçe Aktar',
-          message: `${newCount} yeni şifre ve zaten kayıtlı ${conflictCount} hesap bulundu.`,
-          detail,
-          buttons: ['Yalnızca Yenileri Aktar', 'Üzerine Yaz ve Aktar', 'İptal'],
-          defaultId: 2,
-          cancelId: 2,
-          noLink: true,
-        });
-        if (res.response === 1) overwrite = true;
-        else if (res.response !== 0) return { ok: false, added: 0, updated: 0, skipped: 0 };
-      } else {
-        const res = await dialog.showMessageBox(this.window, {
-          type: 'question',
-          title: 'Şifreleri İçe Aktar',
-          message: `Dosyadaki ${conflictCount} hesap zaten Orbit'te kayıtlı.`,
-          detail,
-          buttons: ['Mevcutların Üzerine Yaz', 'İptal'],
-          defaultId: 1,
-          cancelId: 1,
-          noLink: true,
-        });
-        if (res.response !== 0) return { ok: false, added: 0, updated: 0, skipped: 0 };
-        overwrite = true;
+  /** Decrypts a passphrase-protected `.orbitpw` backup and imports its entries after confirmation. */
+  async importPasswordsFromEncryptedFile(
+    filePath: string,
+    passphrase: string
+  ): Promise<PasswordImportResult> {
+    if (this.importingPasswords) {
+      return { ok: false, added: 0, updated: 0, skipped: 0 };
+    }
+    this.importingPasswords = true;
+    try {
+      let raw: string;
+      try {
+        if (fs.statSync(filePath).size > MAX_ENCRYPTED_BACKUP_BYTES) {
+          return { ok: false, added: 0, updated: 0, skipped: 0, error: 'Yedek dosyası çok büyük (en fazla 16 MB).' };
+        }
+        raw = fs.readFileSync(filePath, 'utf-8');
+      } catch (err) {
+        console.error('[PasswordImport] Could not read encrypted backup:', err);
+        return { ok: false, added: 0, updated: 0, skipped: 0, error: 'Şifreli yedek dosyası okunamadı.' };
       }
 
-      const write = await this.passwordStore.importMany(parsed.items, { overwrite });
-      if (!write.ok) {
+      const decrypted = await decryptPasswordBackup(raw, passphrase);
+      if (!decrypted.ok) {
         return {
           ok: false,
           added: 0,
           updated: 0,
           skipped: 0,
-          error: write.error ?? 'Şifreler kaydedilemedi.',
+          error:
+            decrypted.reason === 'wrong-passphrase'
+              ? 'Yedek parolası hatalı veya dosya değiştirilmiş.'
+              : 'Geçerli bir şifreli Orbit şifre yedeği değil.',
         };
       }
-
-      this.scheduleBroadcast();
-      return {
-        ok: true,
-        added: write.added,
-        updated: write.updated,
-        skipped: write.skipped + preSkipped,
-        limitReached: write.limitReached,
-      };
+      if (decrypted.entries.length === 0) {
+        return { ok: false, added: 0, updated: 0, skipped: 0, error: 'Yedek dosyasında geçerli şifre bulunamadı.' };
+      }
+      return await this.confirmAndImportPasswords(decrypted.entries, 0, false);
     } finally {
       this.importingPasswords = false;
     }

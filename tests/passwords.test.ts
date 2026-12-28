@@ -8,6 +8,17 @@ import { BaseWindow, clipboard, ipcRenderer, safeStorage, stub, type StubWebCont
 import { BrowserController } from '../src/main/browserController';
 import { PasswordStore, toLoginOrigin } from '../src/main/passwordStore';
 import {
+  auditPasswords,
+  decryptPasswordBackup,
+  encryptPasswordBackup,
+  evaluatePasswordStrength,
+  generateStrongPassword,
+  generateTotpCode,
+  matchOriginKind,
+  normalizeTotpInput,
+  serializePasswordsCsv,
+} from '../src/main/passwordExtras';
+import {
   MAX_PASSWORD_CSV_BYTES,
   parsePasswordsCsv,
   readPasswordCsvFile,
@@ -21,7 +32,14 @@ import {
 } from '../src/main/userVerification';
 import { createInitialState, sanitizeSettings, StorageEngine } from '../src/main/storage';
 import { PAGE_IPC } from '../src/shared/ipc';
-import { type FieldInfo, findFillTargets, isPasswordToggleControl, readLogin, readUsernameStep } from '../src/shared/loginForm';
+import {
+  type FieldInfo,
+  findFillTargets,
+  findGenerateTargets,
+  isPasswordToggleControl,
+  readLogin,
+  readUsernameStep,
+} from '../src/shared/loginForm';
 
 const SECRET = 'çok-gizli-Parola1';
 const settle = () => new Promise((resolve) => setTimeout(resolve, 5));
@@ -293,7 +311,7 @@ test('nothing is offered in a private workspace, when switched off, or for a "ne
   }
 });
 
-test('a password goes only to the origin it belongs to, and iframes cannot report logins', async () => {
+test('a password goes only to its origin or HTTPS eTLD+1 subdomain, and iframes cannot report logins', async () => {
   const { c, open, offers, logIn, cleanup } = setup();
   try {
     const { wc } = open('https://site.example/login');
@@ -301,13 +319,26 @@ test('a password goes only to the origin it belongs to, and iframes cannot repor
     await c.answerPasswordOffer(offers()[0].id, 'save');
     const { id } = c.getPasswords().entries[0];
 
-    for (const url of ['https://evil.example/', 'https://www.site.example/', 'http://site.example/']) {
+    // Cross-domain and plain HTTP remain strictly blocked
+    for (const url of ['https://evil.example/', 'http://site.example/']) {
       const other = open(url);
       report(other.wc, PAGE_IPC.LOGIN_FORM, 'password', true);
       assert.deepEqual(offers(), [], url);
       assert.equal(await c.fillPassword(other.tab.id, id), false, url);
       assert.deepEqual(other.wc.sent, []);
     }
+
+    // Same HTTPS eTLD+1 subdomain is offered with an explicit subdomain badge and fills with target origin
+    const sub = open('https://www.site.example/signin');
+    report(sub.wc, PAGE_IPC.LOGIN_FORM, 'password', true);
+    const [subOffer] = offers();
+    assert.equal(subOffer?.kind, 'fill');
+    assert.equal(subOffer.accounts[0].isSubdomain, true);
+    assert.equal(subOffer.accounts[0].origin, 'https://site.example');
+    assert.equal(await c.fillPassword(sub.tab.id, id), true);
+    assert.deepEqual(sub.wc.sent, [
+      { channel: PAGE_IPC.FILL, args: [{ origin: 'https://www.site.example', username: 'ali', password: SECRET }] },
+    ]);
 
     const host = open('https://news.example/');
     const senderFrame = { url: 'https://ads.example/', origin: 'https://ads.example', parent: {} };
@@ -664,7 +695,7 @@ test('password CSV import: parses Chrome, Firefox, Safari, Bitwarden and semicol
   const chrome = parsePasswordsCsv(chromeCsv);
   assert.equal(chrome.recognizedFormat, true);
   assert.deepEqual(chrome.items, [
-    { origin: 'https://github.com', username: 'ali@example.com', password: '  p,a"ss  ' },
+    { origin: 'https://github.com', username: 'ali@example.com', password: '  p,a"ss  ', note: 'line 1\r\nline 2' },
     { origin: 'http://192.168.1.1', username: 'admin', password: 'router123' },
     { origin: 'http://localhost:3000', username: 'dev', password: 'local123' },
   ]);
@@ -892,4 +923,272 @@ test('passwordImportText formats Turkish summary messages cleanly', () => {
     passwordImportText({ ok: true, added: 10, updated: 0, skipped: 5, limitReached: true }),
     '10 şifre içe aktarıldı, 5 atlandı (maksimum şifre sınırına ulaşıldı).'
   );
+});
+
+// --- Full Password Manager Suite tests ---
+
+test('eTLD+1 subdomain matching respects HTTPS and public suffix boundaries', () => {
+  assert.equal(matchOriginKind('https://site.example', 'https://site.example'), 'exact');
+  assert.equal(matchOriginKind('https://login.site.example', 'https://app.site.example'), 'subdomain');
+  assert.equal(matchOriginKind('https://a.github.io', 'https://b.github.io'), null);
+  assert.equal(matchOriginKind('https://site.example', 'http://site.example'), null);
+  assert.equal(matchOriginKind('http://a.localhost', 'http://b.localhost'), null);
+  assert.equal(matchOriginKind('http://192.168.1.1', 'http://192.168.1.2'), null);
+});
+
+test('CSPRNG password generator and findGenerateTargets obey rules', () => {
+  const pw = generateStrongPassword({ length: 24, uppercase: true, lowercase: true, digits: true, symbols: true });
+  assert.equal(pw.length, 24);
+  assert.match(pw, /[A-Z]/);
+  assert.match(pw, /[a-z]/);
+  assert.match(pw, /[0-9]/);
+  assert.match(pw, /[!@#$%^&*\-_=+?]/);
+  assert.equal(generateStrongPassword({ length: 2 }).length, 8);
+  assert.equal(generateStrongPassword({ length: 200 }).length, 64);
+  assert.equal(
+    generateStrongPassword({ length: 12, uppercase: false, lowercase: false, digits: false, symbols: false }).length,
+    12
+  );
+
+  // Prefers new-password fields (including confirmation input)
+  assert.deepEqual(
+    findGenerateTargets([
+      field('password', '', { autocomplete: 'current-password' }),
+      field('password', '', { autocomplete: 'new-password' }),
+      field('password', '', { autocomplete: 'new-password' }),
+    ]),
+    [1, 2]
+  );
+  assert.deepEqual(findGenerateTargets([field('text'), field('password')]), [1]);
+});
+
+test('RFC 6238 TOTP parsing and code generation match official test vectors', () => {
+  // RFC 6238 ASCII "12345678901234567890" -> Base32 GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQ
+  const secret = 'GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQ';
+  assert.equal(normalizeTotpInput(secret), secret);
+  assert.equal(
+    normalizeTotpInput(`otpauth://totp/Orbit:ali?secret=${secret}&digits=8&period=30&algorithm=SHA1`),
+    `otpauth://totp/?secret=${secret}&algorithm=SHA1&digits=8&period=30`
+  );
+  assert.equal(normalizeTotpInput('otpauth://hotp/x?secret=' + secret), null);
+  assert.equal(normalizeTotpInput('not!base32'), null);
+
+  // At T = 59s: 8-digit SHA-1 vector is 94287082, 6-digit is 287082, remaining = 1s
+  const r6 = generateTotpCode(secret, 59_000);
+  assert.deepEqual(r6, { code: '287082', remainingSeconds: 1, period: 30 });
+  const r8 = generateTotpCode(`otpauth://totp/?secret=${secret}&digits=8&period=30&algorithm=SHA1`, 59_000);
+  assert.deepEqual(r8, { code: '94287082', remainingSeconds: 1, period: 30 });
+});
+
+test('manual add/edit, notes, TOTP, Windows Hello reveal, and CSV note/TOTP import work securely', async () => {
+  const { c, dir, verification, cleanup } = setup();
+  try {
+    const secret = 'GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQ';
+    // Add manually with bare domain, note, and TOTP
+    assert.equal(
+      (await c.savePasswordManual({
+        origin: 'vault.example',
+        username: 'ali',
+        password: 'VeryStrong!Password99',
+        note: 'Ana hesap',
+        totp: secret,
+      })).ok,
+      true
+    );
+    // Rejects public HTTP
+    assert.equal(
+      (await c.savePasswordManual({ origin: 'http://public.example', username: 'a', password: 'p' })).ok,
+      false
+    );
+
+    const [entry] = c.getPasswords().entries;
+    assert.equal(entry.origin, 'https://vault.example');
+    assert.equal(entry.note, 'Ana hesap');
+    assert.equal(entry.hasTotp, true);
+
+    // Reveal requires Windows Hello
+    verification.result = 'cancelled';
+    assert.deepEqual(await c.revealPassword(entry.id), { status: 'cancelled' });
+    verification.result = 'verified';
+    assert.deepEqual(await c.revealPassword(entry.id), { status: 'revealed', password: 'VeryStrong!Password99' });
+
+    // Edit note without changing password or TOTP
+    assert.equal(
+      (await c.savePasswordManual({ id: entry.id, origin: 'https://vault.example', username: 'ali2', note: 'Yeni not' })).ok,
+      true
+    );
+    assert.deepEqual(await c.revealPassword(entry.id), { status: 'revealed', password: 'VeryStrong!Password99' });
+    assert.equal(c.getPasswords().entries[0].username, 'ali2');
+    assert.equal(c.getPasswords().entries[0].note, 'Yeni not');
+    assert.equal(c.getPasswords().entries[0].hasTotp, true);
+
+    // TOTP generation & safe clipboard copy
+    const totp = await c.getPasswordTotp(entry.id);
+    assert.ok(totp && /^\d{6}$/.test(totp.code));
+    clipboard.clear();
+    assert.equal(await c.copyPasswordTotp(entry.id), true);
+    assert.equal(clipboard.text, totp.code);
+    assert.deepEqual(clipboard.types, ['text/plain', NO_HISTORY_FORMAT]);
+
+    // Remove TOTP via empty string
+    assert.equal(
+      (await c.savePasswordManual({ id: entry.id, origin: 'https://vault.example', username: 'ali2', totp: '' })).ok,
+      true
+    );
+    assert.equal(c.getPasswords().entries[0].hasTotp, undefined);
+
+    // CSV export (Windows Hello + confirm) & roundtrip import with note + TOTP
+    assert.equal(
+      (await c.savePasswordManual({
+        origin: 'https://twofa.example',
+        username: 'veli',
+        password: 'AnotherStrong#Password1',
+        note: '2FA hesabi',
+        totp: secret,
+      })).ok,
+      true
+    );
+    const csvOut = path.join(dir, 'exported.csv');
+    stub.dialogAnswers = [0]; // Dışa Aktar
+    const exp = await c.exportPasswordsToCsv(csvOut);
+    assert.deepEqual(exp, { ok: true, count: 2 });
+    const reparsed = parsePasswordsCsv(fs.readFileSync(csvOut, 'utf-8'));
+    const twofa = reparsed.items.find((i) => i.origin === 'https://twofa.example');
+    assert.equal(twofa?.note, '2FA hesabi');
+    assert.equal(twofa?.totp, secret);
+  } finally {
+    clipboard.clear();
+    cleanup();
+  }
+});
+
+test('AES-256-GCM encrypted password backup roundtrips and rejects wrong passphrase or tampering', async () => {
+  const entries = [
+    { origin: 'https://a.example', username: 'ali', password: 'Strong!Password1', note: 'n1', totp: 'GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQ' },
+  ];
+  const blob = await encryptPasswordBackup(entries, 'gizli-yedek-parola');
+  assert.equal(blob.includes('Strong!Password1'), false);
+
+  const ok = await decryptPasswordBackup(blob, 'gizli-yedek-parola');
+  assert.equal(ok.ok, true);
+  if (ok.ok) assert.deepEqual(ok.entries, entries);
+
+  const wrong = await decryptPasswordBackup(blob, 'yanlis-parola');
+  assert.deepEqual(wrong, { ok: false, reason: 'wrong-passphrase' });
+
+  const parsed = JSON.parse(blob);
+  parsed.tag = Buffer.alloc(16, 0).toString('base64');
+  assert.deepEqual(await decryptPasswordBackup(JSON.stringify(parsed), 'gizli-yedek-parola'), {
+    ok: false,
+    reason: 'wrong-passphrase',
+  });
+  assert.deepEqual(await decryptPasswordBackup('{"format":"other"}', 'gizli-yedek-parola'), {
+    ok: false,
+    reason: 'invalid-format',
+  });
+
+  // End-to-end controller encrypted export + import
+  const { c, dir, verification, cleanup } = setup();
+  try {
+    verification.result = 'verified';
+    await c.savePasswordManual({ origin: 'https://b.example', username: 'can', password: 'My$ecretPassword22' });
+    const encFile = path.join(dir, 'backup.orbitpw');
+    const exp = await c.exportPasswordsToEncryptedFile(encFile, 'parola-1234');
+    assert.deepEqual(exp, { ok: true, count: 1 });
+    assert.equal(fs.readFileSync(encFile, 'utf-8').includes('My$ecretPassword22'), false);
+
+    // Delete entry then restore from encrypted backup
+    stub.dialogAnswers = [0]; // Sil
+    await c.confirmAndDeletePassword(c.getPasswords().entries[0].id);
+    assert.equal(c.getPasswords().entries.length, 0);
+
+    stub.dialogAnswers = [0]; // İçe Aktar
+    const imp = await c.importPasswordsFromEncryptedFile(encFile, 'parola-1234');
+    assert.deepEqual(imp, { ok: true, added: 1, updated: 0, skipped: 0, limitReached: false });
+    assert.equal(c.getPasswords().entries.length, 1);
+  } finally {
+    cleanup();
+  }
+});
+
+test('local password health audit and opt-in HIBP k-anonymity check preserve privacy', async () => {
+  assert.equal(evaluatePasswordStrength('123456'), 'weak');
+  assert.equal(evaluatePasswordStrength('password123'), 'weak');
+  assert.equal(evaluatePasswordStrength('X9!kL2#mQ8$vR4@p'), 'strong');
+
+  const requestedUrls: string[] = [];
+  const requestedHeaders: Array<Record<string, string> | undefined> = [];
+  // SHA-1("password123") = CBFDAC6008F9CAB4083784CBD1874F76618D2A97
+  const mockFetcher = async (url: string, init?: { headers?: Record<string, string> }) => {
+    requestedUrls.push(url);
+    requestedHeaders.push(init?.headers);
+    if (url.endsWith('/CBFDA')) {
+      return { ok: true, text: async () => 'C6008F9CAB4083784CBD1874F76618D2A97:42150\r\n00000000000000000000000000000000000:0' };
+    }
+    return { ok: true, text: async () => '' };
+  };
+
+  const report = await auditPasswords(
+    [
+      { id: '1', origin: 'https://a.example', username: 'u1', password: 'password123' },
+      { id: '2', origin: 'https://b.example', username: 'u2', password: 'password123' },
+      { id: '3', origin: 'https://c.example', username: 'u3', password: 'X9!kL2#mQ8$vR4@p' },
+    ],
+    { checkBreaches: true, hibpFetcher: mockFetcher }
+  );
+
+  assert.equal(report.total, 3);
+  assert.equal(report.weakCount, 2);
+  assert.equal(report.reusedCount, 2);
+  assert.equal(report.breachedCount, 2);
+  assert.equal(report.issues.length, 2);
+  assert.equal(report.issues[0].pwnedCount, 42150);
+  // Only 5-char SHA-1 prefixes were ever sent, with Add-Padding: true
+  assert.ok(requestedUrls.every((u) => /^https:\/\/api\.pwnedpasswords\.com\/range\/[0-9A-F]{5}$/.test(u)));
+  assert.ok(requestedHeaders.every((h) => h?.['Add-Padding'] === 'true'));
+  assert.equal(JSON.stringify(report).includes('password123'), false);
+});
+
+test('quick-access password count, reopen fill offer, and OAuth popup login handoff work', async () => {
+  const { c, open, offers, cleanup } = setup();
+  try {
+    await c.savePasswordManual({ origin: 'https://sso.example', username: 'ali', password: SECRET });
+    const { tab, wc } = open('https://sso.example/login');
+    assert.equal(c.getState().activeTabPasswordCount, 1);
+
+    report(wc, PAGE_IPC.LOGIN_FORM, 'password', true);
+    assert.equal(offers().length, 1);
+    await c.answerPasswordOffer(offers()[0].id, 'later');
+    assert.deepEqual(offers(), []);
+
+    // Quick-access key button reopens the fill offer
+    c.showActiveTabPasswords();
+    assert.equal(offers().length, 1);
+    assert.equal(offers()[0].kind, 'fill');
+
+    // Simulated OAuth popup spawned by the active tab
+    const popupWc = new (wc.constructor as new () => StubWebContents)();
+    popupWc.session = wc.session;
+    popupWc.commit('https://auth.partner.example/login');
+    const childWin = Object.assign(new BaseWindow(), {
+      webContents: popupWc,
+      setMenuBarVisibility: () => undefined,
+      setTitle: () => undefined,
+    });
+    wc.emit('did-create-window', childWin);
+
+    // Submitting a new login in the popup and closing the popup hands the save offer to the opener tab
+    report(popupWc, PAGE_IPC.LOGIN_ATTEMPT, 'oauth-user', 'OAuth$ecret99');
+    popupWc.close();
+    await settle();
+    const saveOffer = offers().find((o) => o.kind === 'save');
+    assert.ok(saveOffer);
+    assert.equal(saveOffer.site, 'auth.partner.example');
+    assert.equal(saveOffer.accounts[0].username, 'oauth-user');
+    await c.answerPasswordOffer(saveOffer.id, 'save');
+    assert.equal(c.getPasswords().entries.some((e) => e.origin === 'https://auth.partner.example'), true);
+    assert.ok(tab.id);
+  } finally {
+    cleanup();
+  }
 });

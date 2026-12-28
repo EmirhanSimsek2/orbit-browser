@@ -27,8 +27,11 @@ import { bookmarkImportText } from '../labels';
 import { handleTabListKeys } from '../tabListKeys';
 import { Switch } from './Switch';
 
+export type SettingsTabId = 'backup' | 'performance' | 'passwords';
+
 interface BackupSettingsModalProps {
   settings: BrowserSettings;
+  initialTab?: SettingsTabId;
   onClose: () => void;
   onToast: (msg: string) => void;
 }
@@ -64,10 +67,11 @@ function defaultBrowserText({ registration, isDefault }: DefaultBrowserStatus): 
 
 export const BackupSettingsModal: React.FC<BackupSettingsModalProps> = ({
   settings,
+  initialTab = 'backup',
   onClose,
   onToast,
 }) => {
-  const [tab, setTab] = useState<'backup' | 'performance' | 'passwords'>('backup');
+  const [tab, setTab] = useState<SettingsTabId>(initialTab);
   const [snapshots, setSnapshots] = useState<SnapshotMeta[] | null>(null); // null until the list is read
   const [detectedBrowsers, setDetectedBrowsers] = useState<
     Array<{ id: 'chrome' | 'edge' | 'brave'; label: string }>

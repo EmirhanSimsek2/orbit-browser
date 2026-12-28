@@ -5,7 +5,7 @@ import {
   type MenuItemConstructorOptions,
   type WebContents,
 } from 'electron';
-import type { Tab, TabFolder, Workspace } from '../shared/types';
+import type { PasswordAccountOption, Tab, TabFolder, Workspace } from '../shared/types';
 import { isAllowedExternalScheme, sanitizePageUrl } from './urlUtils';
 
 /** Windows reads `&` in a menu label as "underline the next letter". */
@@ -16,8 +16,9 @@ export function showWebPageContextMenu(
   params: ContextMenuParams,
   openUrlInTab: (url: string, activate: boolean) => void,
   openExternalUrl: (url: string) => void,
-  savedAccounts: Array<{ id: string; username: string }> = [],
-  fillAccount: (entryId: string) => void = () => undefined
+  savedAccounts: PasswordAccountOption[] = [],
+  fillAccount: (entryId: string) => void = () => undefined,
+  generatePassword?: () => void
 ): void {
   const items: MenuItemConstructorOptions[] = [];
 
@@ -85,18 +86,29 @@ export function showWebPageContextMenu(
     }
   }
 
-  // 4. Saved logins of this site
-  if (savedAccounts.length > 0) {
-    items.push(
-      {
+  // 4. Saved logins & password generator (top-frame editable fields only)
+  if (savedAccounts.length > 0 || generatePassword) {
+    if (savedAccounts.length > 0) {
+      items.push({
         label: 'Kayıtlı Şifreyi Doldur',
-        submenu: savedAccounts.map(({ id, username }) => ({
-          label: menuText(username || 'Kullanıcı adı yok'),
-          click: () => fillAccount(id),
-        })),
-      },
-      { type: 'separator' }
-    );
+        submenu: savedAccounts.map(({ id, username, origin, isSubdomain }) => {
+          const base = username || 'Kullanıcı adı yok';
+          const label =
+            isSubdomain && origin ? `${base} (${origin.replace(/^https:\/\//, '')})` : base;
+          return {
+            label: menuText(label),
+            click: () => fillAccount(id),
+          };
+        }),
+      });
+    }
+    if (generatePassword) {
+      items.push({
+        label: 'Güçlü Şifre Oluştur ve Doldur',
+        click: () => generatePassword(),
+      });
+    }
+    items.push({ type: 'separator' });
   }
 
   // 5. Editing actions (Cut / Copy / Paste / Select All)

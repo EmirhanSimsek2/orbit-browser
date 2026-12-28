@@ -14,6 +14,8 @@ import type {
   BrowserSettings,
   CreateWorkspaceInput,
   PasswordAnswer,
+  PasswordGenerateOptions,
+  PasswordUpsertInput,
   ScreenShareAnswer,
   UpdateWorkspaceInput,
   ViewportBounds,
@@ -578,6 +580,25 @@ function registerIpc(): void {
     IPC.COPY_PASSWORD,
     (id) => controller?.copyPassword(id) ?? 'failed'
   );
+  handleById(
+    IPC.REVEAL_PASSWORD,
+    (id) => controller?.revealPassword(id) ?? { status: 'failed' as const }
+  );
+  handleSecure(IPC.SAVE_PASSWORD_MANUAL, (input: PasswordUpsertInput) => {
+    if (!input || typeof input !== 'object') {
+      throw new TypeError('Invalid IPC argument: input');
+    }
+    return (
+      controller?.savePasswordManual({
+        id: input.id === undefined ? undefined : requireString(input.id, 'id'),
+        origin: requireString(input.origin, 'origin'),
+        username: requireString(input.username, 'username'),
+        password: input.password === undefined ? undefined : requireString(input.password, 'password'),
+        note: input.note === undefined ? undefined : requireString(input.note, 'note'),
+        totp: input.totp === undefined ? undefined : requireString(input.totp, 'totp'),
+      }) ?? { ok: false, error: 'Hazır değil' }
+    );
+  });
   handleSecure(
     IPC.ALLOW_PASSWORD_SITE,
     (origin: string) => controller?.allowPasswordSite(requireString(origin, 'origin')) ?? false
@@ -611,6 +632,63 @@ function registerIpc(): void {
       return { ok: false, added: 0, updated: 0, skipped: 0 };
     }
     return controller.importPasswordsFromCsv(res.filePaths[0]);
+  });
+  handleSecure(IPC.EXPORT_PASSWORDS_CSV, async () => {
+    if (!controller || !mainWindow) return { ok: false, error: 'Hazır değil' };
+    const d = new Date();
+    const defaultName = `orbit-passwords-${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}.csv`;
+    const res = await dialog.showSaveDialog(mainWindow, {
+      title: 'Şifreleri CSV Olarak Dışa Aktar',
+      defaultPath: defaultName,
+      filters: [{ name: 'CSV Dosyası', extensions: ['csv'] }],
+    });
+    if (res.canceled || !res.filePath) return { ok: false, cancelled: true };
+    return controller.exportPasswordsToCsv(res.filePath);
+  });
+  handleSecure(IPC.EXPORT_PASSWORDS_ENCRYPTED, async (passphrase: string) => {
+    if (!controller || !mainWindow) return { ok: false, error: 'Hazır değil' };
+    const pass = requireString(passphrase, 'passphrase');
+    const d = new Date();
+    const defaultName = `orbit-passwords-${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}.orbitpw`;
+    const res = await dialog.showSaveDialog(mainWindow, {
+      title: 'Şifreli Şifre Yedeği Kaydet',
+      defaultPath: defaultName,
+      filters: [{ name: 'Orbit Şifreli Yedek', extensions: ['orbitpw'] }],
+    });
+    if (res.canceled || !res.filePath) return { ok: false, cancelled: true };
+    return controller.exportPasswordsToEncryptedFile(res.filePath, pass);
+  });
+  handleSecure(IPC.IMPORT_PASSWORDS_ENCRYPTED, async (passphrase: string) => {
+    if (!controller || !mainWindow) {
+      return { ok: false, added: 0, updated: 0, skipped: 0, error: 'Hazır değil' };
+    }
+    const pass = requireString(passphrase, 'passphrase');
+    const res = await dialog.showOpenDialog(mainWindow, {
+      title: 'Şifreli Orbit Şifre Yedeğini İçe Aktar',
+      properties: ['openFile'],
+      filters: [
+        { name: 'Orbit Şifreli Yedek', extensions: ['orbitpw', 'json'] },
+        { name: 'Tüm Dosyalar', extensions: ['*'] },
+      ],
+    });
+    if (res.canceled || !res.filePaths[0]) {
+      return { ok: false, added: 0, updated: 0, skipped: 0 };
+    }
+    return controller.importPasswordsFromEncryptedFile(res.filePaths[0], pass);
+  });
+  handleSecure(IPC.GENERATE_PASSWORD, (options?: PasswordGenerateOptions) =>
+    controller?.generatePassword(options) ?? ''
+  );
+  handleSecure(IPC.GENERATE_AND_COPY_PASSWORD, (options?: PasswordGenerateOptions) =>
+    controller?.generateAndCopyPassword(options) ?? false
+  );
+  handleById(IPC.GET_PASSWORD_TOTP, (id) => controller?.getPasswordTotp(id) ?? null);
+  handleById(IPC.COPY_PASSWORD_TOTP, (id) => controller?.copyPasswordTotp(id) ?? false);
+  handleSecure(IPC.AUDIT_PASSWORDS, (checkBreaches?: boolean) =>
+    controller?.auditPasswords(Boolean(checkBreaches)) ?? { ok: false, error: 'Hazır değil' }
+  );
+  handleSecure(IPC.SHOW_ACTIVE_TAB_PASSWORDS, () => {
+    controller?.showActiveTabPasswords();
   });
 
   // Navigation, Zoom & Find

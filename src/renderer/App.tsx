@@ -41,8 +41,8 @@ import { MediaAccessButton } from './components/TabRow';
 import { TopNotices } from './components/TopNotices';
 import { NewTabPage } from './components/NewTabPage';
 import { WorkspaceModal } from './components/WorkspaceModal';
-import { BackupSettingsModal } from './components/BackupSettingsModal';
-import { hostLabel } from './labels';
+import { BackupSettingsModal, type SettingsTabId } from './components/BackupSettingsModal';
+import { hostLabel, passwordImportText } from './labels';
 import { CommandOmnibar, type PaletteCommand } from './components/CommandOmnibar';
 
 export const App: React.FC = () => {
@@ -58,7 +58,8 @@ export const App: React.FC = () => {
   const [wsModal, setWsModal] = useState<{ mode: 'create' | 'edit'; workspace?: Workspace } | null>(
     null
   );
-  const [settingsOpen, setSettingsOpen] = useState(false);
+  const [settingsTab, setSettingsTab] = useState<SettingsTabId | null>(null);
+  const settingsOpen = settingsTab !== null;
   const [omnibar, setOmnibar] = useState<{
     open: boolean;
     mode: 'navigate' | 'new-tab';
@@ -142,7 +143,8 @@ export const App: React.FC = () => {
     setWsModal({ mode, workspace });
   }, []);
 
-  const openSettingsModal = useCallback(() => setSettingsOpen(true), []);
+  const openSettingsModal = useCallback((tab: SettingsTabId = 'backup') => setSettingsTab(tab), []);
+  const handleOpenSettings = useCallback(() => setSettingsTab('backup'), []);
 
   const cancelAutoHideClose = useCallback(() => {
     if (autoHideTimerRef.current) window.clearTimeout(autoHideTimerRef.current);
@@ -642,8 +644,44 @@ export const App: React.FC = () => {
         id: 'cmd-settings',
         label: 'Yedekleme ve Ayarları aç',
         keywords: 'ayarlar settings yedek',
-        run: () => openSettingsModal(),
+        run: () => openSettingsModal('backup'),
       },
+      {
+        id: 'cmd-passwords',
+        label: 'Şifreleri yönet',
+        keywords: 'şifre parola passwords kasa',
+        run: () => openSettingsModal('passwords'),
+      },
+      {
+        id: 'cmd-passwords-import',
+        label: 'Şifreleri CSV dosyasından içe aktar',
+        keywords: 'şifre parola aktar import csv chrome edge firefox',
+        run: async () => {
+          const res = await window.orbit.importPasswords();
+          if (res.ok) showToast(passwordImportText(res));
+          else if (res.error) showToast(res.error);
+        },
+      },
+      {
+        id: 'cmd-password-generate',
+        label: 'Güçlü şifre oluştur ve panoya kopyala',
+        keywords: 'şifre üret oluştur parola generate random',
+        run: async () => {
+          if (await window.orbit.generateAndCopyPassword()) {
+            showToast('Güçlü şifre oluşturuldu; 1 dakika sonra panodan silinir.');
+          }
+        },
+      },
+      ...(state.activeTabPasswordCount > 0
+        ? [
+            {
+              id: 'cmd-password-fill-active',
+              label: `Bu site için kayıtlı şifreyi doldur (${state.activeTabPasswordCount})`,
+              keywords: 'şifre doldur fill giriş login',
+              run: () => void window.orbit.showActiveTabPasswords(),
+            },
+          ]
+        : []),
       {
         id: 'cmd-find',
         label: 'Sayfada ara',
@@ -1009,6 +1047,7 @@ export const App: React.FC = () => {
               collapsed={state.settings.sidebarCollapsed && !state.settings.sidebarAutoHide}
               adBlockerEnabled={state.settings.adBlockerEnabled}
               adBlockAllowlist={state.settings.adBlockAllowlist}
+              activeTabPasswordCount={state.activeTabPasswordCount}
               downloads={state.downloads}
               memory={memory}
               toast={toastInStrip ? null : toast}
@@ -1026,7 +1065,7 @@ export const App: React.FC = () => {
               onSelectWorkspace={handleSelectWorkspace}
               onOpenNewWorkspace={handleOpenNewWorkspace}
               onEditWorkspace={handleEditWorkspace}
-              onOpenSettings={openSettingsModal}
+              onOpenSettings={handleOpenSettings}
               onSleepInactive={handleSleepInactive}
               onToggleAdblockForCurrentSite={handleToggleAdblockForCurrentSite}
               onStartResize={handleStartResize}
@@ -1133,10 +1172,11 @@ export const App: React.FC = () => {
         />
       )}
 
-      {settingsOpen && (
+      {settingsTab && (
         <BackupSettingsModal
           settings={state.settings}
-          onClose={() => setSettingsOpen(false)}
+          initialTab={settingsTab}
+          onClose={() => setSettingsTab(null)}
           onToast={showToast}
         />
       )}

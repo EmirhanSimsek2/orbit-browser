@@ -1,5 +1,6 @@
 import fs from 'node:fs';
 import { toLoginOrigin } from './passwordStore';
+import { MAX_NOTE_LENGTH, normalizeTotpInput } from './passwordExtras';
 
 /** Larger files are refused before reading; real password CSV exports stay far below this. */
 export const MAX_PASSWORD_CSV_BYTES = 16 * 1024 * 1024;
@@ -10,6 +11,8 @@ export interface ImportedPassword {
   origin: string;
   username: string;
   password: string;
+  note?: string;
+  totp?: string;
 }
 
 export interface ParsedPasswordsResult {
@@ -62,6 +65,8 @@ const PASSWORD_ALIASES = [
 ] as const;
 
 const TYPE_ALIASES = ['type', 'itemtype', 'entrytype'] as const;
+const NOTE_ALIASES = ['note', 'notes', 'extra', 'comment', 'comments'] as const;
+const TOTP_ALIASES = ['otpauth', 'logintotp', 'totp', 'otp', '2fa', 'totpsecret'] as const;
 
 const ALLOWED_ROW_TYPES = new Set(['login', 'password', 'web', 'website', 'webaccount', 'account']);
 
@@ -197,6 +202,8 @@ export function parsePasswordsCsv(rawContent: string): ParsedPasswordsResult {
   const usernameCol = findColumn(headers, USERNAME_ALIASES);
   const passwordCol = findColumn(headers, PASSWORD_ALIASES);
   const typeCol = findColumn(headers, TYPE_ALIASES);
+  const noteCol = findColumn(headers, NOTE_ALIASES);
+  const totpCol = findColumn(headers, TOTP_ALIASES);
   const formActionIdx = headers.indexOf('formactionorigin');
   const fallbackUrlCol = formActionIdx >= 0 && formActionIdx !== urlCol ? formActionIdx : -1;
 
@@ -244,7 +251,17 @@ export function parsePasswordsCsv(rawContent: string): ParsedPasswordsResult {
       continue;
     }
     seen.add(key);
-    items.push({ origin, username, password });
+    const rawNote = noteCol >= 0 ? (row[noteCol] ?? '').trim() : '';
+    const note = rawNote ? rawNote.slice(0, MAX_NOTE_LENGTH) : undefined;
+    const rawTotp = totpCol >= 0 ? (row[totpCol] ?? '').trim() : '';
+    const totp = rawTotp ? normalizeTotpInput(rawTotp) ?? undefined : undefined;
+    items.push({
+      origin,
+      username,
+      password,
+      ...(note ? { note } : {}),
+      ...(totp ? { totp } : {}),
+    });
   }
 
   return { items, recognizedFormat: true, invalid, duplicates };

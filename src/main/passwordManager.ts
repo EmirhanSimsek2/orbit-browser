@@ -1,7 +1,8 @@
 import type { IpcMainEvent, WebContents } from 'electron';
 import { PAGE_IPC } from '../shared/ipc';
-import type { PasswordAnswer, PasswordOffer } from '../shared/types';
+import type { PasswordAccountOption, PasswordAnswer, PasswordOffer } from '../shared/types';
 import { isTopFrameOf } from './ipcSecurity';
+import { matchOriginKind } from './passwordExtras';
 import { type PasswordStore, toLoginOrigin } from './passwordStore';
 import { createId } from './storage';
 
@@ -22,6 +23,8 @@ interface Login {
 
 interface PageLogins {
   tabId: string;
+  /** For an OAuth popup, the tab that opened it so offers appear above that tab. */
+  ownerTabId: string;
   wc: WebContents;
   /** Submitted, but not known to be right yet. */
   pending: (Login & { leftPage: boolean; timer: NodeJS.Timeout }) | null;
@@ -32,8 +35,9 @@ interface PageLogins {
 }
 
 /**
- * Follows the logins of every page: asks to save a submitted one and fills a saved one when the user
- * says so. Pages only report; they never get a password unless the user picks it for that very origin.
+ * Follows the logins of every page (and OAuth popups): asks to save a submitted one and fills a
+ * saved one when the user says so. Pages only report; they never get a password unless the user
+ * picks it for that origin (or same HTTPS eTLD+1 subdomain).
  */
 export class PasswordManager {
   private pages = new Map<string, PageLogins>();
@@ -47,8 +51,16 @@ export class PasswordManager {
     }
   ) {}
 
-  attach(tabId: string, wc: WebContents): void {
-    const page: PageLogins = { tabId, wc, pending: null, saveOffer: null, form: null, filled: 'none' };
+  attach(tabId: string, wc: WebContents, ownerTabId?: string): void {
+    const page: PageLogins = {
+      tabId,
+      ownerTabId: ownerTabId ?? tabId,
+      wc,
+      pending: null,
+      saveOffer: null,
+      form: null,
+      filled: 'none',
+    };
     this.pages.set(tabId, page);
 
     const listen = (channel: string, handler: (origin: string | null, ...args: unknown[]) => void) =>
@@ -99,6 +111,18 @@ export class PasswordManager {
       if (isMainFrame) wc.send(PAGE_IPC.CHECK_FORM);
     });
     wc.once('destroyed', () => {
+      // OAuth popups often close right after sign-in: hand off their offer or pending login to the opener tab
+      const owner = page.ownerTabId !== page.tabId ? this.pages.get(page.ownerTabId) : undefined;
+      if (owner && !owner.saveOffer) {
+        if (page.saveOffer) {
+          owner.saveOffer = page.saveOffer;
+          page.saveOffer = null;
+        } else if (page.pending) {
+          owner.pending = page.pending;
+          page.pending = null;
+          void this.offerToSave(owner);
+        }
+      }
       this.dropPending(page);
       this.dropSaveOffer(page);
       if (this.pages.get(tabId) === page) this.pages.delete(tabId);
@@ -143,23 +167,53 @@ export class PasswordManager {
     this.callbacks.onOffersChanged();
   }
 
+  /** Exact origin matches first, then HTTPS same-eTLD+1 subdomain matches (clearly tagged). */
+  private matchingAccounts(pageOrigin: string): PasswordAccountOption[] {
+    const exact: PasswordAccountOption[] = [];
+    const sub: PasswordAccountOption[] = [];
+    for (const entry of this.store.list()) {
+      const match = matchOriginKind(entry.origin, pageOrigin);
+      if (match === 'exact') {
+        exact.push({ id: entry.id, username: entry.username, origin: entry.origin });
+      } else if (match === 'subdomain') {
+        sub.push({ id: entry.id, username: entry.username, origin: entry.origin, isSubdomain: true });
+      }
+    }
+    return [...exact, ...sub];
+  }
+
   /** What to ask above the pages on screen. Never contains a password. */
   getOffers(visibleTabIds: ReadonlySet<string>): PasswordOffer[] {
     const offers: PasswordOffer[] = [];
     for (const page of this.pages.values()) {
-      if (!visibleTabIds.has(page.tabId)) continue;
+      if (!visibleTabIds.has(page.ownerTabId)) continue;
       const { tabId, saveOffer, form, filled } = page;
       if (saveOffer) {
         const { id, kind, origin, username } = saveOffer;
         offers.push({ id, tabId, kind, site: siteName(origin), accounts: [{ id: '', username }] });
       } else if (form && (filled === 'none' || (filled === 'username' && form.hasPassword))) {
-        const accounts = this.store.list(form.origin).map(({ id, username }) => ({ id, username }));
+        const accounts = this.matchingAccounts(form.origin);
         if (accounts.length > 0) {
           offers.push({ id: fillOfferId(tabId), tabId, kind: 'fill', site: siteName(form.origin), accounts });
         }
       }
     }
     return offers;
+  }
+
+  /** Brings back the fill offer for a tab if it has matching saved logins. */
+  reopenFillOffer(tabId: string): boolean {
+    const page = this.pages.get(tabId);
+    const origin = this.currentOrigin(tabId);
+    if (!page || !origin) return false;
+    const accounts = this.matchingAccounts(origin);
+    if (accounts.length === 0) return false;
+    page.filled = 'none';
+    if (!page.form) {
+      page.form = { origin, hasPassword: true };
+    }
+    this.callbacks.onOffersChanged();
+    return true;
   }
 
   async answer(offerId: string, answer: PasswordAnswer): Promise<void> {
@@ -185,10 +239,10 @@ export class PasswordManager {
     this.callbacks.onOffersChanged();
   }
 
-  /** Logins that may be filled into the page now open in this tab. */
-  getAccounts(tabId: string): Array<{ id: string; username: string }> {
+  /** Logins that may be filled into the page now open in this tab or popup. */
+  getAccounts(tabId: string): PasswordAccountOption[] {
     const origin = this.currentOrigin(tabId);
-    return origin ? this.store.list(origin).map(({ id, username }) => ({ id, username })) : [];
+    return origin ? this.matchingAccounts(origin) : [];
   }
 
   private currentOrigin(tabId: string): string | null {
@@ -200,17 +254,27 @@ export class PasswordManager {
   async fill(tabId: string, entryId: string): Promise<boolean> {
     const page = this.pages.get(tabId);
     const entry = this.store.list().find((e) => e.id === entryId);
-    if (!page || !entry || this.currentOrigin(tabId) !== entry.origin) return false;
+    const targetOrigin = this.currentOrigin(tabId);
+    if (!page || !entry || !targetOrigin || !matchOriginKind(entry.origin, targetOrigin)) return false;
     const password = await this.store.reveal(entryId);
     if (password === null) {
       this.callbacks.onToast('Bu şifre çözülemedi. Elle girip yeniden kaydedin.');
       return false;
     }
-    // The page may have changed while decrypting; the preload checks the origin once more
-    if (this.pages.get(tabId) !== page || this.currentOrigin(tabId) !== entry.origin) return false;
-    page.wc.send(PAGE_IPC.FILL, { origin: entry.origin, username: entry.username, password });
+    // The page may have changed while decrypting; the preload checks targetOrigin once more
+    if (this.pages.get(tabId) !== page || this.currentOrigin(tabId) !== targetOrigin) return false;
+    page.wc.send(PAGE_IPC.FILL, { origin: targetOrigin, username: entry.username, password });
     page.filled = page.form && !page.form.hasPassword ? 'username' : 'all';
     this.callbacks.onOffersChanged();
+    return true;
+  }
+
+  /** Fills a freshly generated password into the page's new-password or active input. */
+  fillGenerated(tabId: string, password: string): boolean {
+    const page = this.pages.get(tabId);
+    const targetOrigin = this.currentOrigin(tabId);
+    if (!page || !targetOrigin || !password) return false;
+    page.wc.send(PAGE_IPC.FILL_GENERATED, { origin: targetOrigin, password });
     return true;
   }
 }

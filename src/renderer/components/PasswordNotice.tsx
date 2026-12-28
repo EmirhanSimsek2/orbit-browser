@@ -30,17 +30,26 @@ export const PasswordNotice: React.FC<PasswordNoticeProps> = ({ offer, onToast }
             <strong>{offer.site}</strong> için kayıtlı giriş var.
             {hidden > 0 && ` ${hidden} hesap daha: giriş alanına sağ tıklayın.`}
           </span>
-          {offer.accounts.slice(0, MAX_ACCOUNT_BUTTONS).map((account) => (
-            <button
-              key={account.id}
-              type="button"
-              className="btn sm account-btn"
-              title={account.username}
-              onClick={() => fill(account.id)}
-            >
-              <span>{account.username || 'Giriş bilgisini'}</span> doldur
-            </button>
-          ))}
+          {offer.accounts.slice(0, MAX_ACCOUNT_BUTTONS).map((account) => {
+            const subHost =
+              account.isSubdomain && account.origin ? account.origin.replace(/^https:\/\//, '') : null;
+            const title = subHost ? `${account.username || 'Giriş'} · ${subHost}` : account.username;
+            return (
+              <button
+                key={account.id}
+                type="button"
+                className="btn sm account-btn"
+                title={title}
+                onClick={() => fill(account.id)}
+              >
+                <span>
+                  {account.username || 'Giriş bilgisini'}
+                  {subHost ? ` (${subHost})` : ''}
+                </span>{' '}
+                doldur
+              </button>
+            );
+          })}
         </>
       ) : (
         <>

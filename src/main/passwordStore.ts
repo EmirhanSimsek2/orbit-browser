@@ -5,6 +5,11 @@ import type { PasswordSummary } from '../shared/types';
 import { quarantineCorruptFile, readFileWithRetrySync, writeFileAtomicSync } from './fileUtils';
 import { createId } from './storage';
 import { isPrivateHost } from './urlUtils';
+import {
+  type ExportablePassword,
+  MAX_NOTE_LENGTH,
+  normalizeTotpInput,
+} from './passwordExtras';
 
 /** Hard cap on saved logins so a huge import cannot exhaust DPAPI or disk space. */
 export const MAX_SAVED_PASSWORDS = 10_000;
@@ -20,9 +25,17 @@ export interface PasswordBatchImportResult {
   error?: string;
 }
 
-interface StoredPassword extends PasswordSummary {
+interface StoredPassword {
+  id: string;
+  origin: string;
+  username: string;
   /** The password, encrypted by safeStorage (DPAPI on Windows), as base64. */
   secret: string;
+  /** Optional short user note (plain metadata, never holds the password). */
+  note?: string;
+  /** Optional TOTP (2FA) secret or otpauth URI, encrypted by safeStorage, as base64. */
+  totpSecret?: string;
+  updatedAt: number;
 }
 
 interface PasswordFile {
@@ -55,7 +68,15 @@ function parsePasswordFile(raw: string): PasswordFile | null {
       version: 1,
       entries: data.entries
         .filter((e) => e && str(e.id) && str(e.username) && str(e.secret) && str(e.origin) && toLoginOrigin(e.origin) === e.origin)
-        .map(({ id, origin, username, secret, updatedAt }) => ({ id, origin, username, secret, updatedAt: num(updatedAt) })),
+        .map(({ id, origin, username, secret, note, totpSecret, updatedAt }) => ({
+          id,
+          origin,
+          username,
+          secret,
+          ...(str(note) && note.trim() ? { note: note.trim().slice(0, MAX_NOTE_LENGTH) } : {}),
+          ...(str(totpSecret) && totpSecret ? { totpSecret } : {}),
+          updatedAt: num(updatedAt),
+        })),
       neverOrigins: (Array.isArray(data.neverOrigins) ? data.neverOrigins : []).filter(str),
     };
   } catch {
@@ -142,7 +163,49 @@ export class PasswordStore {
     this.load([]);
     return this.data.entries
       .filter((e) => !origin || e.origin === origin)
-      .map(({ id, origin: o, username, updatedAt }) => ({ id, origin: o, username, updatedAt }));
+      .map(({ id, origin: o, username, note, totpSecret, updatedAt }) => ({
+        id,
+        origin: o,
+        username,
+        ...(note ? { note } : {}),
+        ...(totpSecret ? { hasTotp: true } : {}),
+        updatedAt,
+      }));
+  }
+
+  /** Null when the entry is gone, has no TOTP secret, or Windows cannot decrypt it. */
+  async revealTotp(id: string): Promise<string | null> {
+    const entry = this.data.entries.find((e) => e.id === id);
+    if (!entry?.totpSecret) return null;
+    try {
+      const { result } = await safeStorage.decryptStringAsync(
+        Buffer.from(entry.totpSecret, 'base64')
+      );
+      return result;
+    } catch (err) {
+      console.error('[PasswordStore] Could not decrypt a TOTP secret:', err);
+      return null;
+    }
+  }
+
+  /** Decrypts every readable entry for export or health auditing. Undecryptable entries are skipped. */
+  async revealAll(): Promise<Array<ExportablePassword & { id: string }>> {
+    this.load([]);
+    const out: Array<ExportablePassword & { id: string }> = [];
+    for (const entry of this.data.entries) {
+      const password = await this.reveal(entry.id);
+      if (password === null) continue;
+      const totp = entry.totpSecret ? (await this.revealTotp(entry.id)) ?? undefined : undefined;
+      out.push({
+        id: entry.id,
+        origin: entry.origin,
+        username: entry.username,
+        password,
+        ...(entry.note ? { note: entry.note } : {}),
+        ...(totp ? { totp } : {}),
+      });
+    }
+    return out;
   }
 
   /** Null when the entry is gone or Windows cannot decrypt it (e.g. the profile came from another PC). */
@@ -177,20 +240,130 @@ export class PasswordStore {
   }
 
   /** Adds a login, or replaces the password of the same username on the same origin. */
-  async save(origin: string, username: string, password: string): Promise<boolean> {
+  async save(
+    origin: string,
+    username: string,
+    password: string,
+    extras?: { note?: string; totp?: string }
+  ): Promise<boolean> {
+    const validOrigin = toLoginOrigin(origin);
+    if (!validOrigin || !password || password.length > MAX_PASSWORD_LENGTH || username.length > MAX_USERNAME_LENGTH) {
+      return false;
+    }
     let secret: string;
+    let totpSecret: string | undefined;
     try {
       if (!(await safeStorage.isAsyncEncryptionAvailable())) return false;
       secret = (await safeStorage.encryptStringAsync(password)).toString('base64');
+      if (extras?.totp) {
+        const normalizedTotp = normalizeTotpInput(extras.totp);
+        if (!normalizedTotp) return false;
+        totpSecret = (await safeStorage.encryptStringAsync(normalizedTotp)).toString('base64');
+      }
     } catch (err) {
       console.error('[PasswordStore] Could not encrypt a password:', err);
       return false;
     }
+    const cleanNote = extras?.note?.trim().slice(0, MAX_NOTE_LENGTH) || undefined;
     return this.commit(({ entries }) => {
-      const known = entries.find((e) => e.origin === origin && e.username === username);
-      const entry = { id: known?.id ?? createId('pw'), origin, username, secret, updatedAt: Date.now() };
+      const known = entries.find((e) => e.origin === validOrigin && e.username === username);
+      const entry: StoredPassword = {
+        id: known?.id ?? createId('pw'),
+        origin: validOrigin,
+        username,
+        secret,
+        ...(cleanNote !== undefined ? { note: cleanNote } : known?.note ? { note: known.note } : {}),
+        ...(totpSecret !== undefined
+          ? { totpSecret }
+          : known?.totpSecret
+            ? { totpSecret: known.totpSecret }
+            : {}),
+        updatedAt: Date.now(),
+      };
       return { entries: known ? entries.map((e) => (e === known ? entry : e)) : [...entries, entry] };
     });
+  }
+
+  /** Edits an existing saved login by id. Keeps existing password/TOTP when omitted. */
+  async update(
+    id: string,
+    patch: { origin: string; username: string; password?: string; note?: string; totp?: string }
+  ): Promise<{ ok: boolean; error?: string }> {
+    if (!this.load([])) {
+      return { ok: false, error: 'Kayıtlı şifreler dosyası şu anda açılamıyor.' };
+    }
+    const existing = this.data.entries.find((e) => e.id === id);
+    if (!existing) return { ok: false, error: 'Düzenlenecek şifre bulunamadı.' };
+
+    const validOrigin = toLoginOrigin(patch.origin);
+    if (!validOrigin) {
+      return { ok: false, error: 'Geçersiz adres (yalnızca HTTPS veya yerel ağ adresleri desteklenir).' };
+    }
+    const username = patch.username.trim();
+    if (username.length > MAX_USERNAME_LENGTH) {
+      return { ok: false, error: 'Kullanıcı adı çok uzun.' };
+    }
+    if (patch.password !== undefined && patch.password.length > MAX_PASSWORD_LENGTH) {
+      return { ok: false, error: 'Şifre çok uzun.' };
+    }
+
+    let nextSecret = existing.secret;
+    let nextTotpSecret = existing.totpSecret;
+    const needsEncrypt = Boolean(patch.password) || Boolean(patch.totp && patch.totp.trim());
+
+    if (needsEncrypt) {
+      try {
+        if (!(await safeStorage.isAsyncEncryptionAvailable())) {
+          return { ok: false, error: 'Windows şifreleme hizmeti kullanılamıyor.' };
+        }
+        if (patch.password) {
+          nextSecret = (await safeStorage.encryptStringAsync(patch.password)).toString('base64');
+        }
+        if (patch.totp !== undefined) {
+          const trimmedTotp = patch.totp.trim();
+          if (!trimmedTotp) {
+            nextTotpSecret = undefined;
+          } else {
+            const normalized = normalizeTotpInput(trimmedTotp);
+            if (!normalized) {
+              return { ok: false, error: 'Geçersiz 2FA (TOTP) anahtarı veya otpauth:// adresi.' };
+            }
+            nextTotpSecret = (await safeStorage.encryptStringAsync(normalized)).toString('base64');
+          }
+        }
+      } catch (err) {
+        console.error('[PasswordStore] Could not encrypt updated password:', err);
+        return { ok: false, error: 'Şifre şifrelenemedi.' };
+      }
+    } else if (patch.totp !== undefined && !patch.totp.trim()) {
+      nextTotpSecret = undefined;
+    }
+
+    const nextNote =
+      patch.note !== undefined ? patch.note.trim().slice(0, MAX_NOTE_LENGTH) || undefined : existing.note;
+
+    const committed = this.commit(({ entries }) => {
+      const target = entries.find((e) => e.id === id);
+      if (!target) return {};
+      const updated: StoredPassword = {
+        id: target.id,
+        origin: validOrigin,
+        username,
+        secret: nextSecret,
+        ...(nextNote ? { note: nextNote } : {}),
+        ...(nextTotpSecret ? { totpSecret: nextTotpSecret } : {}),
+        updatedAt: Date.now(),
+      };
+      // If editing changes (origin, username) onto another existing entry, replace that duplicate cleanly
+      return {
+        entries: entries
+          .filter((e) => e.id === id || !(e.origin === validOrigin && e.username === username))
+          .map((e) => (e.id === id ? updated : e)),
+      };
+    });
+    return committed
+      ? { ok: true }
+      : { ok: false, error: 'Şifre kaydedilemedi. Disk alanını ve izinleri kontrol edin.' };
   }
 
   delete(id: string): boolean {
@@ -202,7 +375,7 @@ export class PasswordStore {
    * Respects file-lock safety and merges cleanly against any concurrent save/delete.
    */
   async importMany(
-    items: ReadonlyArray<{ origin: string; username: string; password: string }>,
+    items: ReadonlyArray<{ origin: string; username: string; password: string; note?: string; totp?: string }>,
     options?: { overwrite?: boolean; maxEntries?: number }
   ): Promise<PasswordBatchImportResult> {
     if (!this.load([])) {
@@ -235,7 +408,14 @@ export class PasswordStore {
     const maxEntries = options?.maxEntries ?? MAX_SAVED_PASSWORDS;
     const existingKeys = new Set(this.data.entries.map((e) => `${e.origin}\0${e.username}`));
     const seen = new Set<string>();
-    const toEncrypt: Array<{ key: string; origin: string; username: string; password: string }> = [];
+    const toEncrypt: Array<{
+      key: string;
+      origin: string;
+      username: string;
+      password: string;
+      note?: string;
+      totp?: string;
+    }> = [];
     let preSkipped = 0;
     let plannedAdds = 0;
     let limitReached = false;
@@ -270,18 +450,44 @@ export class PasswordStore {
         continue;
       }
       if (!exists) plannedAdds++;
-      toEncrypt.push({ key, origin, username: item.username, password: item.password });
+      const cleanNote = item.note?.trim().slice(0, MAX_NOTE_LENGTH) || undefined;
+      const cleanTotp = item.totp ? normalizeTotpInput(item.totp) ?? undefined : undefined;
+      toEncrypt.push({
+        key,
+        origin,
+        username: item.username,
+        password: item.password,
+        note: cleanNote,
+        totp: cleanTotp,
+      });
     }
 
     if (toEncrypt.length === 0) {
       return { ok: true, added: 0, updated: 0, skipped: preSkipped, limitReached };
     }
 
-    const encrypted: Array<{ key: string; origin: string; username: string; secret: string }> = [];
+    const encrypted: Array<{
+      key: string;
+      origin: string;
+      username: string;
+      secret: string;
+      note?: string;
+      totpSecret?: string;
+    }> = [];
     try {
       for (const item of toEncrypt) {
         const secret = (await safeStorage.encryptStringAsync(item.password)).toString('base64');
-        encrypted.push({ key: item.key, origin: item.origin, username: item.username, secret });
+        const totpSecret = item.totp
+          ? (await safeStorage.encryptStringAsync(item.totp)).toString('base64')
+          : undefined;
+        encrypted.push({
+          key: item.key,
+          origin: item.origin,
+          username: item.username,
+          secret,
+          note: item.note,
+          totpSecret,
+        });
       }
     } catch (err) {
       console.error('[PasswordStore] Could not encrypt imported passwords:', err);
@@ -316,7 +522,18 @@ export class PasswordStore {
             commitSkipped++;
             continue;
           }
-          next[idx] = { ...next[idx], secret: item.secret, updatedAt: now };
+          const prev = next[idx];
+          next[idx] = {
+            ...prev,
+            secret: item.secret,
+            ...(item.note ? { note: item.note } : prev.note ? { note: prev.note } : {}),
+            ...(item.totpSecret
+              ? { totpSecret: item.totpSecret }
+              : prev.totpSecret
+                ? { totpSecret: prev.totpSecret }
+                : {}),
+            updatedAt: now,
+          };
           updated++;
         } else {
           if (next.length >= maxEntries) {
@@ -330,6 +547,8 @@ export class PasswordStore {
             origin: item.origin,
             username: item.username,
             secret: item.secret,
+            ...(item.note ? { note: item.note } : {}),
+            ...(item.totpSecret ? { totpSecret: item.totpSecret } : {}),
             updatedAt: now,
           });
           added++;

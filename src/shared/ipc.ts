@@ -81,10 +81,21 @@ export const IPC = {
   GET_PASSWORDS: 'orbit:get-passwords',
   DELETE_PASSWORD: 'orbit:delete-password',
   COPY_PASSWORD: 'orbit:copy-password',
+  REVEAL_PASSWORD: 'orbit:reveal-password',
+  SAVE_PASSWORD_MANUAL: 'orbit:save-password-manual',
   ALLOW_PASSWORD_SITE: 'orbit:allow-password-site',
   ANSWER_PASSWORD_OFFER: 'orbit:answer-password-offer',
   FILL_PASSWORD: 'orbit:fill-password',
   IMPORT_PASSWORDS: 'orbit:import-passwords',
+  EXPORT_PASSWORDS_CSV: 'orbit:export-passwords-csv',
+  EXPORT_PASSWORDS_ENCRYPTED: 'orbit:export-passwords-encrypted',
+  IMPORT_PASSWORDS_ENCRYPTED: 'orbit:import-passwords-encrypted',
+  GENERATE_PASSWORD: 'orbit:generate-password',
+  GENERATE_AND_COPY_PASSWORD: 'orbit:generate-and-copy-password',
+  GET_PASSWORD_TOTP: 'orbit:get-password-totp',
+  COPY_PASSWORD_TOTP: 'orbit:copy-password-totp',
+  AUDIT_PASSWORDS: 'orbit:audit-passwords',
+  SHOW_ACTIVE_TAB_PASSWORDS: 'orbit:show-active-tab-passwords',
 
   // Navigation, Zoom, Find & Suggestions
   NAVIGATE: 'orbit:navigate',
@@ -137,4 +148,5 @@ export const PAGE_IPC = {
   // Main to page
   CHECK_FORM: 'orbit-page:check-form',
   FILL: 'orbit-page:fill',
+  FILL_GENERATED: 'orbit-page:fill-generated',
 } as const;

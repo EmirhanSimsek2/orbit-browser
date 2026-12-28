@@ -8,6 +8,7 @@ import { PAGE_IPC } from '../shared/ipc';
 import {
   type FieldInfo,
   findFillTargets,
+  findGenerateTargets,
   isPasswordField,
   isPasswordToggleControl,
   readLogin,
@@ -217,6 +218,23 @@ function start(): void {
       const targets = findFillTargets(fields);
       if (targets.username >= 0 && login.username) setValue(inputs[targets.username], login.username);
       if (targets.password >= 0) setValue(inputs[targets.password], login.password);
+    }
+  );
+
+  ipcRenderer.on(
+    PAGE_IPC.FILL_GENERATED,
+    (_event, payload: { origin: string; password: string }) => {
+      if (payload.origin !== location.origin || !payload.password) return;
+      const { inputs, fields } = collect(pageRoot());
+      const targets = findGenerateTargets(fields);
+      if (targets.length > 0) {
+        for (const idx of targets) setValue(inputs[idx], payload.password);
+        return;
+      }
+      const active = document.activeElement;
+      if (active instanceof HTMLInputElement && !active.disabled && !active.readOnly) {
+        setValue(active, payload.password);
+      }
     }
   );
 }

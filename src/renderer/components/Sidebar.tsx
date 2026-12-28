@@ -9,6 +9,7 @@ import {
   Download,
   FolderPlus,
   Globe,
+  KeyRound,
   Lock,
   Palette,
   Plus,
@@ -53,6 +54,7 @@ interface SidebarProps {
   collapsed: boolean;
   adBlockerEnabled: boolean;
   adBlockAllowlist: string[];
+  activeTabPasswordCount: number;
   downloads: DownloadItemState[];
   memory: MemoryStats | null;
   toast: string | null;
@@ -170,6 +172,7 @@ const SidebarImpl: React.FC<SidebarProps> = ({
   collapsed,
   adBlockerEnabled,
   adBlockAllowlist,
+  activeTabPasswordCount,
   downloads,
   memory,
   toast,
@@ -365,6 +368,17 @@ const SidebarImpl: React.FC<SidebarProps> = ({
             {activeTab?.url && (
               <>
                 <MediaAccessButton tab={activeTab} className="micro-btn is-accent" />
+                {activeTabPasswordCount > 0 && (
+                  <button
+                    type="button"
+                    className="micro-btn is-accent"
+                    aria-label="Bu site için kayıtlı şifreleri göster"
+                    title={`Bu site için ${activeTabPasswordCount} kayıtlı şifre — doldurma önerisini aç`}
+                    onClick={() => void window.orbit.showActiveTabPasswords()}
+                  >
+                    <KeyRound size={12} />
+                  </button>
+                )}
                 <button
                   type="button"
                   className={`micro-btn ${isActiveBookmarked ? 'is-accent' : ''}`}

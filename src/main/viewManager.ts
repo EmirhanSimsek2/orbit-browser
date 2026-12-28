@@ -16,6 +16,7 @@ import path from 'node:path';
 import type {
   AuthPromptRequest,
   FindResultState,
+  PasswordAccountOption,
   Tab,
   TabErrorState,
   ViewportBounds,
@@ -83,9 +84,12 @@ export interface ViewManagerCallbacks {
   getStoredFavicon: (tabId: string, url: string) => string | undefined;
   /** A page was created and has not loaded anything yet. */
   onPageCreated: (tabId: string, wc: WebContents) => void;
-  /** Saved logins for the site now open in the tab. */
-  getSavedAccounts: (tabId: string) => Array<{ id: string; username: string }>;
+  /** An OAuth/sign-in popup window was created by a tab. */
+  onPopupCreated?: (popupId: string, ownerTabId: string, wc: WebContents) => void;
+  /** Saved logins for the site now open in the tab or popup. */
+  getSavedAccounts: (tabId: string) => PasswordAccountOption[];
   onFillAccount: (tabId: string, entryId: string) => void;
+  onGeneratePassword?: (tabId: string) => void;
 }
 
 const MAX_PAGE_OPENED_TABS = 6;
@@ -123,14 +127,25 @@ function isWebBlobUrl(url: string): boolean {
 
 const TOO_MANY_TABS_MESSAGE = 'Bu sayfa çok fazla sekme açmaya çalıştı, fazlası engellendi.';
 
-function allowPopup(partition: string, width: number, height: number): WindowOpenHandlerResponse {
+function allowPopup(
+  partition: string,
+  width: number,
+  height: number,
+  withPagePreload = false
+): WindowOpenHandlerResponse {
   return {
     action: 'allow',
     overrideBrowserWindowOptions: {
       width,
       height,
       autoHideMenuBar: true,
-      webPreferences: { partition, sandbox: true, contextIsolation: true, nodeIntegration: false },
+      webPreferences: {
+        partition,
+        ...(withPagePreload ? { preload: path.join(__dirname, '../preload/page.js') } : {}),
+        sandbox: true,
+        contextIsolation: true,
+        nodeIntegration: false,
+      },
     },
   };
 }
@@ -174,6 +189,7 @@ export class ViewManager {
   private savedHistories = new Map<string, SavedTabHistory>();
   /** Open popup windows by the tab that opened them; they close with its page. */
   private popupCounts = new Map<string, number>();
+  private popupSeq = 0;
   /** Tabs whose open page holds text the user typed; going to sleep would lose it. */
   private editedTabs = new Set<string>();
   private faviconCache = new FaviconCache();
@@ -827,9 +843,9 @@ export class ViewManager {
         return { action: 'deny' };
       }
 
-      // Allow genuine OAuth/Sign-in popups in isolated partition
+      // Allow genuine OAuth/Sign-in popups in isolated partition (with page preload for password fill/save)
       if (isTrustedAuthPopupUrl(safeUrl, disposition)) {
-        return allowPopup(partition, 560, 700);
+        return allowPopup(partition, 560, 700, true);
       }
 
       const request = toPageRequest(referrer, postBody);
@@ -889,6 +905,27 @@ export class ViewManager {
         return { action: 'deny' };
       });
       this.attachNavigationGuards(childWin.webContents);
+      const popupId = `popup-${tab.id}-${++this.popupSeq}`;
+      this.callbacks.onPopupCreated?.(popupId, tab.id, childWin.webContents);
+      childWin.webContents.on('context-menu', (_e, params) => {
+        const isTopEditable = params.isEditable && !params.frame?.parent;
+        showWebPageContextMenu(
+          childWin.webContents,
+          params,
+          (url, activate) => this.callbacks.onOpenPageUrlInTab(tab.id, url, activate),
+          (extUrl) => {
+            const origin =
+              (!childWin.isDestroyed() ? extractHostname(childWin.webContents.getURL()) : null) ||
+              'Bu sayfa';
+            void this.sessionPolicy.openExternalWithPrompt(origin, extUrl, true);
+          },
+          isTopEditable ? this.callbacks.getSavedAccounts(popupId) : [],
+          (entryId) => this.callbacks.onFillAccount(popupId, entryId),
+          isTopEditable && this.callbacks.onGeneratePassword
+            ? () => this.callbacks.onGeneratePassword?.(popupId)
+            : undefined
+        );
+      });
     });
 
     this.attachNavigationGuards(wc);
@@ -1129,6 +1166,7 @@ export class ViewManager {
 
     // Full editing + spellcheck + image + link context menu
     wc.on('context-menu', (_e, params) => {
+      const isTopEditable = params.isEditable && !params.frame?.parent;
       showWebPageContextMenu(
         wc,
         params,
@@ -1140,8 +1178,11 @@ export class ViewManager {
           void this.sessionPolicy.openExternalWithPrompt(origin, extUrl, true);
         },
         // Logins are filled into the top frame only, so a field of an iframe gets no such items
-        params.isEditable && !params.frame?.parent ? this.callbacks.getSavedAccounts(tab.id) : [],
-        (entryId) => this.callbacks.onFillAccount(tab.id, entryId)
+        isTopEditable ? this.callbacks.getSavedAccounts(tab.id) : [],
+        (entryId) => this.callbacks.onFillAccount(tab.id, entryId),
+        isTopEditable && this.callbacks.onGeneratePassword
+          ? () => this.callbacks.onGeneratePassword?.(tab.id)
+          : undefined
       );
     });
 

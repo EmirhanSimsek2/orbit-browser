@@ -224,7 +224,17 @@ export interface PasswordSummary {
   id: string;
   origin: string;
   username: string;
+  note?: string;
+  hasTotp?: boolean;
   updatedAt: number;
+}
+
+export interface PasswordAccountOption {
+  id: string;
+  username: string;
+  /** Origin of the saved entry (set when matched across HTTPS subdomains). */
+  origin?: string;
+  isSubdomain?: boolean;
 }
 
 /** A question about the login of a page on screen, shown above it. */
@@ -234,13 +244,69 @@ export interface PasswordOffer {
   kind: 'save' | 'update' | 'fill';
   site: string;
   /** The logins to choose from for `fill`, else the one login being saved. */
-  accounts: Array<{ id: string; username: string }>;
+  accounts: PasswordAccountOption[];
 }
 
 export type PasswordAnswer = 'save' | 'later' | 'never';
 
 /** `unavailable`: Windows Hello is not set up, so the user cannot be verified. */
 export type PasswordCopyResult = 'copied' | 'cancelled' | 'unavailable' | 'failed' | 'undecryptable';
+
+export interface PasswordRevealResult {
+  status: 'revealed' | 'cancelled' | 'unavailable' | 'failed' | 'undecryptable';
+  password?: string;
+}
+
+export interface PasswordUpsertInput {
+  id?: string;
+  origin: string;
+  username: string;
+  /** Required when adding; omitted or empty when editing keeps the existing password. */
+  password?: string;
+  note?: string;
+  /** Empty string removes TOTP; undefined on edit keeps existing; non-empty sets/replaces TOTP. */
+  totp?: string;
+}
+
+export interface PasswordGenerateOptions {
+  length?: number;
+  uppercase?: boolean;
+  lowercase?: boolean;
+  digits?: boolean;
+  symbols?: boolean;
+}
+
+export interface TotpCodeResult {
+  code: string;
+  remainingSeconds: number;
+  period: number;
+}
+
+export interface PasswordHealthIssue {
+  id: string;
+  origin: string;
+  username: string;
+  weak: boolean;
+  reusedCount: number;
+  pwnedCount?: number;
+}
+
+export interface PasswordHealthReport {
+  total: number;
+  weakCount: number;
+  reusedCount: number;
+  breachedCount?: number;
+  breachCheckFailed?: boolean;
+  checkedBreaches: boolean;
+  issues: PasswordHealthIssue[];
+}
+
+export interface PasswordExportResult {
+  ok: boolean;
+  count?: number;
+  cancelled?: boolean;
+  error?: string;
+}
 
 export interface PasswordImportResult {
   ok: boolean;
@@ -275,6 +341,7 @@ export interface BrowserState {
   settings: BrowserSettings;
   downloads: DownloadItemState[];
   passwordOffers: PasswordOffer[];
+  activeTabPasswordCount: number;
   isHtmlFullscreen: boolean;
   fullscreenHintHost?: string | null; // set for the first seconds of fullscreen
   lastSaveError?: string | null; // set while the newest state is NOT safely on disk
@@ -457,12 +524,34 @@ export interface OrbitAPI {
   deletePassword: (id: string) => Promise<boolean>;
   /** Asks for the Windows PIN or fingerprint first. */
   copyPassword: (id: string) => Promise<PasswordCopyResult>;
+  /** Asks for Windows Hello first, then returns the plaintext password for short-lived display. */
+  revealPassword: (id: string) => Promise<PasswordRevealResult>;
+  /** Adds a new saved login or edits an existing one. */
+  savePasswordManual: (input: PasswordUpsertInput) => Promise<{ ok: boolean; error?: string }>;
   /** Takes a site off the "never save" list. */
   allowPasswordSite: (origin: string) => Promise<boolean>;
   answerPasswordOffer: (offerId: string, answer: PasswordAnswer) => Promise<void>;
   fillPassword: (tabId: string, entryId: string) => Promise<boolean>;
   /** Imports saved logins from a browser/password-manager CSV export. */
   importPasswords: () => Promise<PasswordImportResult>;
+  /** Exports all saved logins to a Chrome-compatible CSV after Windows Hello verification. */
+  exportPasswordsCsv: () => Promise<PasswordExportResult>;
+  /** Exports all saved logins to a passphrase-encrypted AES-256-GCM backup file after Windows Hello verification. */
+  exportPasswordsEncrypted: (passphrase: string) => Promise<PasswordExportResult>;
+  /** Imports saved logins from a passphrase-encrypted Orbit backup file. */
+  importPasswordsEncrypted: (passphrase: string) => Promise<PasswordImportResult>;
+  /** Generates a CSPRNG strong password. */
+  generatePassword: (options?: PasswordGenerateOptions) => Promise<string>;
+  /** Generates a CSPRNG strong password and copies it to the safe clipboard (60s auto-clear). */
+  generateAndCopyPassword: (options?: PasswordGenerateOptions) => Promise<boolean>;
+  /** Returns the current TOTP (2FA) code for a saved login that has a TOTP secret. */
+  getPasswordTotp: (id: string) => Promise<TotpCodeResult | null>;
+  /** Copies the current TOTP (2FA) code to the safe clipboard. */
+  copyPasswordTotp: (id: string) => Promise<boolean>;
+  /** Audits saved passwords locally (weak/reused) and optionally checks HIBP k-anonymity breaches. */
+  auditPasswords: (checkBreaches?: boolean) => Promise<{ ok: boolean; report?: PasswordHealthReport; error?: string }>;
+  /** Opens a quick-fill menu or re-displays fill options for the active tab. */
+  showActiveTabPasswords: () => Promise<void>;
 
   // Navigation, Zoom & Find
   navigate: (input: string, tabId?: string) => Promise<void>;
