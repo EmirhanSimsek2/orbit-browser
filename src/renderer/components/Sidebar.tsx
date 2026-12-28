@@ -564,6 +564,10 @@ const SidebarImpl: React.FC<SidebarProps> = ({
           role="tablist"
           aria-label="Sekmeler"
           onKeyDown={handleTabListKeys}
+          // A middle press starts autoscroll when the list scrolls, and then no auxclick reaches the tabs
+          onMouseDown={(e) => {
+            if (e.button === 1) e.preventDefault();
+          }}
         >
           {pinnedTabs.length > 0 && (
             <>

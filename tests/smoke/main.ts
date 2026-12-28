@@ -390,21 +390,54 @@ test('opening the edit form of the last of many passwords scrolls it into view, 
   await until('settings closed', () => ui(`!document.querySelector('.settings-page')`));
 });
 
-test('middle click closes a pinned tab', async () => {
+test('middle click closes a pinned and a normal tab, also when the tab list scrolls', async () => {
   const ui = <T>(js: string) => shell.executeJavaScript(js, true) as Promise<T>;
-  const { tab } = await open('/plain?pinned-middle-click');
-  await orbit(`togglePinTab(${JSON.stringify(tab.id)})`);
-  await until('pinned tile rendered', () => ui(`Boolean(document.querySelector('.pinned-tile'))`));
+  const middleClick = async (selector: string) => {
+    const { x, y } = await ui<{ x: number; y: number }>(`(() => {
+      const el = document.querySelector(${JSON.stringify(selector)});
+      el.scrollIntoView({ block: 'nearest', behavior: 'instant' });
+      const r = el.getBoundingClientRect();
+      return { x: Math.round(r.left + r.width / 2), y: Math.round(r.top + r.height / 2) };
+    })()`);
+    shell.focus();
+    shell.sendInputEvent({ type: 'mouseDown', x, y, button: 'middle', clickCount: 1 });
+    shell.sendInputEvent({ type: 'mouseUp', x, y, button: 'middle', clickCount: 1 });
+  };
+  const closesBoth = async (label: string) => {
+    const { tab: pinned } = await open(`/plain?middle-pinned-${label}`);
+    await orbit(`togglePinTab(${JSON.stringify(pinned.id)})`);
+    await until('pinned tile rendered', () => ui(`Boolean(document.querySelector('.pinned-tile'))`));
+    await middleClick('.pinned-tile');
+    await until(`pinned tab closed (${label})`, async () => !(await state()).tabs.some((t) => t.id === pinned.id));
 
-  const center = await ui<{ x: number; y: number }>(`(() => {
-    const r = document.querySelector('.pinned-tile').getBoundingClientRect();
-    return { x: Math.round(r.left + r.width / 2), y: Math.round(r.top + r.height / 2) };
-  })()`);
-  shell.focus();
-  shell.sendInputEvent({ type: 'mouseDown', x: center.x, y: center.y, button: 'middle', clickCount: 1 });
-  shell.sendInputEvent({ type: 'mouseUp', x: center.x, y: center.y, button: 'middle', clickCount: 1 });
+    const { tab: normal, url } = await open(`/plain?middle-normal-${label}`);
+    const row = `.tab-row[title*="${url}"]`;
+    await until('tab row rendered', () => ui(`Boolean(document.querySelector(${JSON.stringify(row)}))`));
+    await middleClick(row);
+    await until(`normal tab closed (${label})`, async () => !(await state()).tabs.some((t) => t.id === normal.id));
+  };
+  // Windows: a middle press in a scrollable area starts autoscroll, which swallows the click
+  const listScrolls = () =>
+    ui<boolean>(`(() => { const l = document.querySelector('.tabs-scroll'); return l.scrollHeight > l.clientHeight + 80; })()`);
 
-  await until('pinned tab closed', async () => !(await state()).tabs.some((t) => t.id === tab.id));
+  await closesBoth('as-is');
+
+  const win = BrowserWindow.fromWebContents(shell)!;
+  const before = win.getBounds();
+  const ws = (await state()).activeWorkspaceId;
+  const known = new Set((await state()).tabs.map((t) => t.id));
+  try {
+    win.setBounds({ ...before, height: 620 });
+    for (let i = 0; i < 30 && !(await listScrolls()); i++) {
+      await orbit(`createTab(${JSON.stringify(ws)}, ${JSON.stringify(`${origin}/plain?fill-${i}`)}, false)`);
+      await wait(50);
+    }
+    assert.equal(await listScrolls(), true, 'the tab list must scroll');
+    await closesBoth('scrolling');
+  } finally {
+    for (const t of (await state()).tabs) if (!known.has(t.id)) await orbit(`closeTab(${JSON.stringify(t.id)})`);
+    win.setBounds(before);
+  }
 });
 
 test('history and bookmark searches without a result show search-specific empty texts', async () => {
