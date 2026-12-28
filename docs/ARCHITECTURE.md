@@ -40,7 +40,7 @@ State has **one owner**: the Electron main process. The React renderer is a pure
 - `shortcutRouter.ts` — Keyboard shortcut routing with `isAutoRepeat` guard, Turkish Q layout support, and web-editor safety.
 - `urlUtils.ts` — URL normalization (Turkish IDN, `host:port`, query strings, `mailto:`/`tel:`) and strict separation between user-typed URLs vs. page-originated URLs (`http:`/`https:` only).
 - `historyStore.ts` — Workspace-container-scoped `history.json` with frecency ranking.
-- `passwordStore.ts` — `passwords.json`: saved logins (password + optional note & encrypted TOTP secret) encrypted with `safeStorage` (DPAPI), with manual upsert/edit and atomic batch import.
+- `passwordStore.ts` — `passwords.json`: saved logins (password + optional note & TOTP secret, all encrypted with `safeStorage` DPAPI), with conflict-safe manual upsert/edit and atomic batch import.
 - `passwordsImport.ts` — RFC 4180 CSV parser for Chrome, Edge, Brave, Firefox, Safari, and password-manager exports (including `note` and `otpauth`/TOTP columns), enforcing `toLoginOrigin` and length/size limits.
 - `passwordExtras.ts` — HTTPS eTLD+1 subdomain matching (`tldts-experimental`), CSPRNG password generator (`crypto.randomInt`), RFC 6238 TOTP generator, Chrome-compatible CSV export, AES-256-GCM + `scrypt` encrypted backup, and local weak/reused + opt-in HIBP k-anonymity password health audit.
 - `passwordManager.ts` — Follows the logins of every page and OAuth popup, builds the save/fill questions (`BrowserState.passwordOffers`, including labeled HTTPS eTLD+1 subdomain matches), and fills saved or generated logins on request.

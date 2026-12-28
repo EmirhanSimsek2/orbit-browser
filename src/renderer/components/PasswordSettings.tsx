@@ -17,12 +17,22 @@ import {
 } from 'lucide-react';
 import type {
   PasswordCopyResult,
+  PasswordExportResult,
   PasswordHealthReport,
   PasswordSummary,
   TotpCodeResult,
 } from '../../shared/types';
 import { passwordImportText } from '../labels';
 import { Switch } from './Switch';
+
+function formatExportToast(res: PasswordExportResult, suffix: string): string {
+  const warnings: string[] = [];
+  if (res.skipped) warnings.push(`${res.skipped} çözülemeyen kayıt atlandı`);
+  if (res.skippedTotp) warnings.push(`${res.skippedTotp} 2FA anahtarı çözülemedi`);
+  if (res.skippedNotes) warnings.push(`${res.skippedNotes} not çözülemedi`);
+  const base = `${res.count ?? 0} şifre ${suffix}`;
+  return warnings.length > 0 ? `${base} (${warnings.join(', ')}).` : `${base}.`;
+}
 
 const COPY_ERRORS: Partial<Record<PasswordCopyResult, string>> = {
   unavailable:
@@ -40,6 +50,8 @@ interface EditorState {
   password: string;
   note: string;
   totp: string;
+  hasExistingNote?: boolean;
+  noteLoaded?: boolean;
   hasExistingTotp?: boolean;
 }
 
@@ -75,7 +87,7 @@ export const PasswordSettings: React.FC<PasswordSettingsProps> = ({
   const [editor, setEditor] = useState<EditorState>(EMPTY_EDITOR);
 
   // Short-lived Windows Hello reveal state (auto-hides after 15s)
-  const [revealed, setRevealed] = useState<{ id: string; password: string } | null>(null);
+  const [revealed, setRevealed] = useState<{ id: string; password: string; note?: string } | null>(null);
 
   // TOTP live code state
   const [activeTotp, setActiveTotp] = useState<{ id: string; data: TotpCodeResult } | null>(null);
@@ -161,13 +173,16 @@ export const PasswordSettings: React.FC<PasswordSettingsProps> = ({
   };
 
   const openEditForm = (entry: PasswordSummary) => {
+    const isCurrentlyRevealed = revealed?.id === entry.id;
     setEditor({
       id: entry.id,
       origin: entry.origin,
       username: entry.username,
       password: '',
-      note: entry.note ?? '',
+      note: isCurrentlyRevealed ? (revealed.note ?? '') : '',
       totp: '',
+      hasExistingNote: Boolean(entry.hasNote),
+      noteLoaded: isCurrentlyRevealed || !entry.hasNote,
       hasExistingTotp: Boolean(entry.hasTotp),
     });
     setPanel('editor');
@@ -181,16 +196,41 @@ export const PasswordSettings: React.FC<PasswordSettingsProps> = ({
         origin: editor.origin,
         username: editor.username,
         password: editor.password || undefined,
-        note: editor.note,
-        // On edit, leave totp undefined unless user typed a new secret
+        // On edit, leave encrypted note/totp undefined unless loaded or user typed a replacement
+        note: editor.id
+          ? editor.noteLoaded
+            ? editor.note
+            : editor.note.trim()
+              ? editor.note.trim()
+              : undefined
+          : editor.note.trim() || undefined,
         totp: editor.id ? (editor.totp.trim() ? editor.totp.trim() : undefined) : editor.totp.trim() || undefined,
       };
       const res = await window.orbit.savePasswordManual(payload);
+      if (res.cancelled) return;
       if (!res.ok) throw new Error(res.error || 'Şifre kaydedilemedi.');
       onToast(editor.id ? 'Şifre güncellendi.' : 'Şifre kaydedildi.');
       setPanel('none');
       setEditor(EMPTY_EDITOR);
       setRevealed(null);
+      await refresh();
+    });
+  };
+
+  const handleRemoveNote = () => {
+    if (!editor.id) return;
+    void withBusy('Not kaldırılamadı.', async () => {
+      const res = await window.orbit.savePasswordManual({
+        id: editor.id,
+        origin: editor.origin,
+        username: editor.username,
+        note: '',
+      });
+      if (res.cancelled) return;
+      if (!res.ok) throw new Error(res.error || 'Not kaldırılamadı.');
+      setEditor((prev) => ({ ...prev, hasExistingNote: false, noteLoaded: true, note: '' }));
+      if (revealed?.id === editor.id) setRevealed((prev) => (prev ? { ...prev, note: undefined } : null));
+      onToast('Not kaldırıldı.');
       await refresh();
     });
   };
@@ -202,9 +242,9 @@ export const PasswordSettings: React.FC<PasswordSettingsProps> = ({
         id: editor.id,
         origin: editor.origin,
         username: editor.username,
-        note: editor.note,
         totp: '',
       });
+      if (res.cancelled) return;
       if (!res.ok) throw new Error(res.error || '2FA anahtarı kaldırılamadı.');
       setEditor((prev) => ({ ...prev, hasExistingTotp: false, totp: '' }));
       if (activeTotp?.id === editor.id) setActiveTotp(null);
@@ -228,7 +268,7 @@ export const PasswordSettings: React.FC<PasswordSettingsProps> = ({
     void withBusy('Şifre görüntülenemedi.', async () => {
       const res = await window.orbit.revealPassword(entry.id);
       if (res.status === 'revealed' && res.password !== undefined) {
-        setRevealed({ id: entry.id, password: res.password });
+        setRevealed({ id: entry.id, password: res.password, note: res.note });
       } else if (res.status !== 'cancelled' && res.status !== 'revealed') {
         const msg = COPY_ERRORS[res.status];
         if (msg) throw new Error(msg);
@@ -285,7 +325,7 @@ export const PasswordSettings: React.FC<PasswordSettingsProps> = ({
   const handleExportCsv = () =>
     void withBusy('Şifreler dışa aktarılamadı.', async () => {
       const res = await window.orbit.exportPasswordsCsv();
-      if (res.ok) onToast(`${res.count ?? 0} şifre CSV olarak dışa aktarıldı.`);
+      if (res.ok) onToast(formatExportToast(res, 'CSV olarak dışa aktarıldı'));
       else if (res.error) throw new Error(res.error);
     });
 
@@ -294,7 +334,7 @@ export const PasswordSettings: React.FC<PasswordSettingsProps> = ({
       const res = await window.orbit.exportPasswordsEncrypted(backupPassphrase);
       if (res.ok) {
         setBackupPassphrase('');
-        onToast(`${res.count ?? 0} şifre şifreli yedek (.orbitpw) olarak kaydedildi.`);
+        onToast(formatExportToast(res, 'şifreli yedek (.orbitpw) olarak kaydedildi'));
       } else if (res.error) {
         throw new Error(res.error);
       }
@@ -324,16 +364,11 @@ export const PasswordSettings: React.FC<PasswordSettingsProps> = ({
     void window.orbit.generatePassword(opts).then(setGenPreview).catch(() => {});
   };
 
-  const handleGenerateAndCopy = () =>
-    void run('Şifre üretilemedi.', async () => {
-      const ok = await window.orbit.generateAndCopyPassword({
-        length: genLength,
-        uppercase: genUpper,
-        lowercase: genLower,
-        digits: genDigits,
-        symbols: genSymbols,
-      });
-      if (ok) onToast('Yeni güçlü şifre oluşturuldu; 1 dakika sonra panodan silinir.');
+  const handleCopyPreview = () =>
+    void run('Şifre kopyalanamadı.', async () => {
+      if (!genPreview) return;
+      const ok = await window.orbit.copyGeneratedPassword(genPreview);
+      if (ok) onToast('Gösterilen şifre kopyalandı; 1 dakika sonra panodan silinir.');
     });
 
   const handleRunAudit = () =>
@@ -351,8 +386,7 @@ export const PasswordSettings: React.FC<PasswordSettingsProps> = ({
     ? entries.filter(
         (e) =>
           e.origin.toLocaleLowerCase('tr').includes(needle) ||
-          e.username.toLocaleLowerCase('tr').includes(needle) ||
-          (e.note?.toLocaleLowerCase('tr').includes(needle) ?? false)
+          e.username.toLocaleLowerCase('tr').includes(needle)
       )
     : entries;
 
@@ -486,15 +520,26 @@ export const PasswordSettings: React.FC<PasswordSettingsProps> = ({
               </div>
             </label>
             <label className="pw-field">
-              <span>Not (isteğe bağlı)</span>
-              <input
-                type="text"
-                className="text-input"
-                maxLength={500}
-                placeholder="Kısa açıklama"
-                value={editor.note}
-                onChange={(e) => setEditor((prev) => ({ ...prev, note: e.target.value }))}
-              />
+              <span>
+                Not (isteğe bağlı, şifreli saklanır)
+                {editor.hasExistingNote && !editor.noteLoaded && ' · Kayıtlı not var (boş bırakırsanız korunur)'}
+              </span>
+              <div style={{ display: 'flex', gap: 6 }}>
+                <input
+                  type="text"
+                  className="text-input"
+                  style={{ flex: 1 }}
+                  maxLength={500}
+                  placeholder={editor.hasExistingNote && !editor.noteLoaded ? 'Değiştirmek için yazın' : 'Kısa açıklama veya kurtarma notu'}
+                  value={editor.note}
+                  onChange={(e) => setEditor((prev) => ({ ...prev, note: e.target.value }))}
+                />
+                {editor.id && editor.hasExistingNote && (
+                  <button type="button" className="btn sm danger" disabled={busy} onClick={handleRemoveNote}>
+                    Notu Kaldır
+                  </button>
+                )}
+              </div>
             </label>
           </div>
           <div style={{ display: 'flex', gap: 8, justifyContent: 'flex-end' }}>
@@ -584,8 +629,13 @@ export const PasswordSettings: React.FC<PasswordSettingsProps> = ({
             </div>
           </div>
           <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
-            <button type="button" className="btn primary sm" onClick={handleGenerateAndCopy}>
-              <Copy size={12} /> Yeni Üret ve Güvenli Kopyala (60 sn)
+            <button
+              type="button"
+              className="btn primary sm"
+              disabled={!genPreview}
+              onClick={handleCopyPreview}
+            >
+              <Copy size={12} /> Bu Şifreyi Kopyala (60 sn)
             </button>
           </div>
         </div>
@@ -771,7 +821,7 @@ export const PasswordSettings: React.FC<PasswordSettingsProps> = ({
             <input
               type="search"
               className="text-input password-search"
-              placeholder="Site, kullanıcı veya not ara..."
+              placeholder="Site veya kullanıcı ara..."
               aria-label="Kayıtlı şifrelerde ara"
               value={query}
               onChange={(e) => setQuery(e.target.value)}
@@ -797,15 +847,18 @@ export const PasswordSettings: React.FC<PasswordSettingsProps> = ({
               <div style={{ minWidth: 0, flex: 1, overflowWrap: 'anywhere' }}>
                 <div className="setting-title" style={{ display: 'flex', alignItems: 'center', gap: 6, flexWrap: 'wrap' }}>
                   <span>{entry.origin.replace(/^https:\/\//, '')}</span>
+                  {entry.hasNote && <span className="snapshot-pin">Not</span>}
                   {entry.hasTotp && <span className="snapshot-pin">2FA</span>}
                 </div>
                 <div className="setting-desc">{entry.username || 'Kullanıcı adı yok'}</div>
-                {entry.note && <div className="setting-desc pw-note">{entry.note}</div>}
                 {isRevealed && (
-                  <div className="pw-secret-line">
-                    <code className="pw-code">{revealed.password}</code>
-                    <span className="setting-desc">(15 sn içinde gizlenir)</span>
-                  </div>
+                  <>
+                    <div className="pw-secret-line">
+                      <code className="pw-code">{revealed.password}</code>
+                      <span className="setting-desc">(15 sn içinde gizlenir)</span>
+                    </div>
+                    {revealed.note && <div className="setting-desc pw-note">{revealed.note}</div>}
+                  </>
                 )}
                 {totpOpen && (
                   <div className="pw-secret-line">

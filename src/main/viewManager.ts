@@ -861,7 +861,7 @@ export class ViewManager {
     });
 
     // Harden spawned OAuth popup windows too (always display real origin in title bar)
-    wc.on('did-create-window', (childWin) => {
+    wc.on('did-create-window', (childWin, details) => {
       childWin.setMenuBarVisibility(false);
       childWin.webContents.setVisualZoomLevelLimits(VISUAL_ZOOM_MIN, VISUAL_ZOOM_MAX).catch(() => {});
       const openerUrl = wc.getURL();
@@ -905,10 +905,17 @@ export class ViewManager {
         return { action: 'deny' };
       });
       this.attachNavigationGuards(childWin.webContents);
+      const hasPagePreload = details
+        ? Boolean(details.url && details.url !== 'about:blank') &&
+          (details.options?.webPreferences ? Boolean(details.options.webPreferences.preload) : true)
+        : Boolean(childWin.webContents.getURL() && childWin.webContents.getURL() !== 'about:blank');
       const popupId = `popup-${tab.id}-${++this.popupSeq}`;
-      this.callbacks.onPopupCreated?.(popupId, tab.id, childWin.webContents);
+      if (hasPagePreload) {
+        this.callbacks.onPopupCreated?.(popupId, tab.id, childWin.webContents);
+      }
       childWin.webContents.on('context-menu', (_e, params) => {
-        const isTopEditable = params.isEditable && !params.frame?.parent;
+        const isTopEditable = hasPagePreload && params.isEditable && !params.frame?.parent;
+        const isTopPassword = isTopEditable && params.formControlType === 'input-password';
         showWebPageContextMenu(
           childWin.webContents,
           params,
@@ -921,7 +928,7 @@ export class ViewManager {
           },
           isTopEditable ? this.callbacks.getSavedAccounts(popupId) : [],
           (entryId) => this.callbacks.onFillAccount(popupId, entryId),
-          isTopEditable && this.callbacks.onGeneratePassword
+          isTopPassword && this.callbacks.onGeneratePassword
             ? () => this.callbacks.onGeneratePassword?.(popupId)
             : undefined
         );
@@ -1167,6 +1174,7 @@ export class ViewManager {
     // Full editing + spellcheck + image + link context menu
     wc.on('context-menu', (_e, params) => {
       const isTopEditable = params.isEditable && !params.frame?.parent;
+      const isTopPassword = isTopEditable && params.formControlType === 'input-password';
       showWebPageContextMenu(
         wc,
         params,
@@ -1180,7 +1188,7 @@ export class ViewManager {
         // Logins are filled into the top frame only, so a field of an iframe gets no such items
         isTopEditable ? this.callbacks.getSavedAccounts(tab.id) : [],
         (entryId) => this.callbacks.onFillAccount(tab.id, entryId),
-        isTopEditable && this.callbacks.onGeneratePassword
+        isTopPassword && this.callbacks.onGeneratePassword
           ? () => this.callbacks.onGeneratePassword?.(tab.id)
           : undefined
       );

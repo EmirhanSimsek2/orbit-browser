@@ -568,6 +568,8 @@ class FakeInput extends FakeElement {
   constructor(public type: string, public value = '') {
     super();
   }
+  focus = () => undefined;
+  dispatchEvent = () => true;
   getBoundingClientRect = () => ({ width: this.size, height: this.size });
   checkVisibility = (options: { opacityProperty?: boolean }) => !(options.opacityProperty && this.opacity === 0);
 }
@@ -575,15 +577,24 @@ class FakeInput extends FakeElement {
 test('page preload: fills only usable fields, waits for the real outcome and forgets a stale username', async (t) => {
   t.mock.timers.enable({ apis: ['setTimeout', 'setInterval'] });
   let inputs: FakeInput[] = [];
+  let activeElement: FakeInput | null = null;
   const listeners = new Map<string, (event: unknown) => void>();
   const globals: Record<string, unknown> = {
     window: { addEventListener: (type: string, fn: (event: unknown) => void) => void listeners.set(type, fn) },
-    document: { querySelectorAll: () => inputs },
+    document: {
+      querySelectorAll: () => inputs,
+      get activeElement() {
+        return activeElement;
+      },
+    },
     location: { protocol: 'https:', origin: 'https://site.example' },
     Element: FakeElement,
     HTMLInputElement: FakeInput,
     HTMLFormElement: class {},
     ShadowRoot: class {},
+    Event: class {
+      constructor(public type: string, public init?: unknown) {}
+    },
   };
   const before = Object.keys(globals).map((k) => [k, Object.getOwnPropertyDescriptor(globalThis, k)] as const);
   for (const [k, value] of Object.entries(globals)) {
@@ -669,6 +680,39 @@ test('page preload: fills only usable fields, waits for the real outcome and for
     inputs = [password];
     click(submit);
     assert.deepEqual(taken().at(-1), [PAGE_IPC.LOGIN_ATTEMPT, '', SECRET]);
+
+    // FILL_GENERATED never fills a plain text input, a current-password input, or an unfillable password input
+    const plainText = new FakeInput('text');
+    inputs = [plainText];
+    activeElement = plainText;
+    ipcRenderer.emit(PAGE_IPC.FILL_GENERATED, {}, { origin: 'https://site.example', password: 'Generated!123456' });
+    assert.equal(plainText.value, '');
+    assert.deepEqual(taken(), [[PAGE_IPC.FILL_GENERATED_RESULT, false]]);
+
+    const currentPw = new FakeInput('password');
+    currentPw.autocomplete = 'current-password';
+    inputs = [currentPw];
+    activeElement = currentPw;
+    ipcRenderer.emit(PAGE_IPC.FILL_GENERATED, {}, { origin: 'https://site.example', password: 'Generated!123456' });
+    assert.equal(currentPw.value, '');
+    assert.deepEqual(taken(), [[PAGE_IPC.FILL_GENERATED_RESULT, false]]);
+
+    const hiddenPw = new FakeInput('password');
+    hiddenPw.opacity = 0;
+    inputs = [hiddenPw];
+    activeElement = hiddenPw;
+    ipcRenderer.emit(PAGE_IPC.FILL_GENERATED, {}, { origin: 'https://site.example', password: 'Generated!123456' });
+    assert.equal(hiddenPw.value, '');
+    assert.deepEqual(taken(), [[PAGE_IPC.FILL_GENERATED_RESULT, false]]);
+
+    const newPw = new FakeInput('password');
+    newPw.autocomplete = 'new-password';
+    inputs = [currentPw, newPw];
+    activeElement = null;
+    ipcRenderer.emit(PAGE_IPC.FILL_GENERATED, {}, { origin: 'https://site.example', password: 'Generated!123456' });
+    assert.equal(currentPw.value, '');
+    assert.equal(newPw.value, 'Generated!123456');
+    assert.deepEqual(taken(), [[PAGE_IPC.FILL_GENERATED_RESULT, true]]);
   } finally {
     ipcRenderer.removeAllListeners();
     for (const [k, descriptor] of before) {
@@ -950,7 +994,7 @@ test('CSPRNG password generator and findGenerateTargets obey rules', () => {
     12
   );
 
-  // Prefers new-password fields (including confirmation input)
+  // Prefers new-password fields (including confirmation input) and never targets current-password
   assert.deepEqual(
     findGenerateTargets([
       field('password', '', { autocomplete: 'current-password' }),
@@ -959,7 +1003,26 @@ test('CSPRNG password generator and findGenerateTargets obey rules', () => {
     ]),
     [1, 2]
   );
-  assert.deepEqual(findGenerateTargets([field('text'), field('password')]), [1]);
+  // Three untagged password fields (old / new / confirm): fills only [1, 2], never [0]
+  assert.deepEqual(
+    findGenerateTargets([field('password'), field('password'), field('password')]),
+    [1, 2]
+  );
+  // current-password + untagged: fills only [1], never [0]
+  assert.deepEqual(
+    findGenerateTargets([field('password', '', { autocomplete: 'current-password' }), field('password')]),
+    [1]
+  );
+  // current-password alone: fills nothing
+  assert.deepEqual(
+    findGenerateTargets([field('password', '', { autocomplete: 'current-password' })]),
+    []
+  );
+  // Plain login form: fills nothing
+  assert.deepEqual(findGenerateTargets([field('text'), field('password')]), []);
+  assert.deepEqual(findGenerateTargets([field('password')]), []);
+  // Two untagged password fields (signup new + confirm)
+  assert.deepEqual(findGenerateTargets([field('text'), field('password'), field('password')]), [1, 2]);
 });
 
 test('RFC 6238 TOTP parsing and code generation match official test vectors', () => {
@@ -1003,24 +1066,38 @@ test('manual add/edit, notes, TOTP, Windows Hello reveal, and CSV note/TOTP impo
 
     const [entry] = c.getPasswords().entries;
     assert.equal(entry.origin, 'https://vault.example');
-    assert.equal(entry.note, 'Ana hesap');
+    assert.equal(entry.hasNote, true);
     assert.equal(entry.hasTotp, true);
+    // Notes are encrypted at rest: neither passwords.json, .bak, nor getPasswords() holds the plaintext note
+    assert.equal(JSON.stringify(c.getPasswords()).includes('Ana hesap'), false);
+    const pwFile = path.join(dir, 'passwords.json');
+    assert.equal(fs.readFileSync(pwFile, 'utf-8').includes('Ana hesap'), false);
+    assert.equal(fs.readFileSync(`${pwFile}.bak`, 'utf-8').includes('Ana hesap'), false);
 
-    // Reveal requires Windows Hello
+    // Reveal requires Windows Hello and returns both password and decrypted note
     verification.result = 'cancelled';
     assert.deepEqual(await c.revealPassword(entry.id), { status: 'cancelled' });
     verification.result = 'verified';
-    assert.deepEqual(await c.revealPassword(entry.id), { status: 'revealed', password: 'VeryStrong!Password99' });
+    assert.deepEqual(await c.revealPassword(entry.id), {
+      status: 'revealed',
+      password: 'VeryStrong!Password99',
+      note: 'Ana hesap',
+    });
 
     // Edit note without changing password or TOTP
     assert.equal(
       (await c.savePasswordManual({ id: entry.id, origin: 'https://vault.example', username: 'ali2', note: 'Yeni not' })).ok,
       true
     );
-    assert.deepEqual(await c.revealPassword(entry.id), { status: 'revealed', password: 'VeryStrong!Password99' });
+    assert.deepEqual(await c.revealPassword(entry.id), {
+      status: 'revealed',
+      password: 'VeryStrong!Password99',
+      note: 'Yeni not',
+    });
     assert.equal(c.getPasswords().entries[0].username, 'ali2');
-    assert.equal(c.getPasswords().entries[0].note, 'Yeni not');
+    assert.equal(c.getPasswords().entries[0].hasNote, true);
     assert.equal(c.getPasswords().entries[0].hasTotp, true);
+    assert.equal(fs.readFileSync(pwFile, 'utf-8').includes('Yeni not'), false);
 
     // TOTP generation & safe clipboard copy
     const totp = await c.getPasswordTotp(entry.id);
@@ -1030,14 +1107,15 @@ test('manual add/edit, notes, TOTP, Windows Hello reveal, and CSV note/TOTP impo
     assert.equal(clipboard.text, totp.code);
     assert.deepEqual(clipboard.types, ['text/plain', NO_HISTORY_FORMAT]);
 
-    // Remove TOTP via empty string
+    // Remove TOTP via empty string (keeps encrypted note intact)
     assert.equal(
       (await c.savePasswordManual({ id: entry.id, origin: 'https://vault.example', username: 'ali2', totp: '' })).ok,
       true
     );
     assert.equal(c.getPasswords().entries[0].hasTotp, undefined);
+    assert.equal((await c.revealPassword(entry.id)).note, 'Yeni not');
 
-    // CSV export (Windows Hello + confirm) & roundtrip import with note + TOTP
+    // CSV export (Windows Hello + confirm) & roundtrip import with note + TOTP (imported notes are encrypted on disk)
     assert.equal(
       (await c.savePasswordManual({
         origin: 'https://twofa.example',
@@ -1056,8 +1134,188 @@ test('manual add/edit, notes, TOTP, Windows Hello reveal, and CSV note/TOTP impo
     const twofa = reparsed.items.find((i) => i.origin === 'https://twofa.example');
     assert.equal(twofa?.note, '2FA hesabi');
     assert.equal(twofa?.totp, secret);
+
+    // Copying a generated preview copies that exact string to the safe clipboard
+    const preview = c.generatePassword({ length: 18 });
+    clipboard.clear();
+    assert.equal(await c.copyGeneratedPassword(preview), true);
+    assert.equal(clipboard.text, preview);
+    assert.deepEqual(clipboard.types, ['text/plain', NO_HISTORY_FORMAT]);
   } finally {
     clipboard.clear();
+    cleanup();
+  }
+});
+
+test('manual add and edit confirm before overwriting a conflicting login', async () => {
+  const { c, verification, cleanup } = setup();
+  try {
+    verification.result = 'verified';
+    const totpA = 'GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQ';
+    const totpB = 'MFRGGZDFMZTWQ2LKNNWG23TPOBYXE43U';
+    assert.equal(
+      (await c.savePasswordManual({
+        origin: 'https://vault.example',
+        username: 'ali',
+        password: 'AliPassword!1',
+        note: 'Ali kurtarma',
+        totp: totpA,
+      })).ok,
+      true
+    );
+    assert.equal(
+      (await c.savePasswordManual({
+        origin: 'https://vault.example',
+        username: 'veli',
+        password: 'VeliPassword!2',
+        note: 'Veli kurtarma',
+        totp: totpB,
+      })).ok,
+      true
+    );
+
+    const ali = c.getPasswords().entries.find((e) => e.username === 'ali')!;
+    const veli = c.getPasswords().entries.find((e) => e.username === 'veli')!;
+
+    // Renaming veli -> ali without confirming leaves both accounts untouched
+    stub.dialogAnswers = [1]; // İptal
+    const editCancelled = await c.savePasswordManual({
+      id: veli.id,
+      origin: 'https://vault.example',
+      username: 'ali',
+    });
+    assert.deepEqual(editCancelled, { ok: false, cancelled: true });
+    assert.equal(c.getPasswords().entries.length, 2);
+    assert.deepEqual(await c.revealPassword(ali.id), {
+      status: 'revealed',
+      password: 'AliPassword!1',
+      note: 'Ali kurtarma',
+    });
+    assert.deepEqual(await c.revealPassword(veli.id), {
+      status: 'revealed',
+      password: 'VeliPassword!2',
+      note: 'Veli kurtarma',
+    });
+    assert.ok(await c.getPasswordTotp(ali.id));
+    assert.ok(await c.getPasswordTotp(veli.id));
+
+    // Adding ali again without confirming preserves existing ali
+    stub.dialogAnswers = [1]; // İptal
+    const addCancelled = await c.savePasswordManual({
+      origin: 'https://vault.example',
+      username: 'ali',
+      password: 'ReplacementPassword!9',
+      note: 'Yeni',
+    });
+    assert.deepEqual(addCancelled, { ok: false, cancelled: true });
+    assert.deepEqual(await c.revealPassword(ali.id), {
+      status: 'revealed',
+      password: 'AliPassword!1',
+      note: 'Ali kurtarma',
+    });
+
+    // Confirming overwrite replaces cleanly
+    stub.dialogAnswers = [0]; // Üzerine Yaz
+    const confirmed = await c.savePasswordManual({
+      id: veli.id,
+      origin: 'https://vault.example',
+      username: 'ali',
+    });
+    assert.equal(confirmed.ok, true);
+    assert.equal(c.getPasswords().entries.length, 1);
+    assert.equal(c.getPasswords().entries[0].username, 'ali');
+    assert.equal((await c.revealPassword(veli.id)).password, 'VeliPassword!2');
+  } finally {
+    cleanup();
+  }
+});
+
+test('editing TOTP concurrently never overwrites a password saved during encryption', async (t) => {
+  stub.reset();
+  const { dir, cleanup } = tempDir();
+  try {
+    const store = new PasswordStore(dir);
+    await store.save('https://race.example', 'ali', 'old-pass');
+    const id = store.list()[0].id;
+    const totpSecret = 'GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQ';
+
+    let releaseGate!: () => void;
+    const gate = new Promise<void>((resolve) => {
+      releaseGate = resolve;
+    });
+    let gatedStarted!: () => void;
+    const started = new Promise<void>((resolve) => {
+      gatedStarted = resolve;
+    });
+
+    const origEncrypt = safeStorage.encryptStringAsync;
+    const mock = t.mock.method(safeStorage, 'encryptStringAsync', async (text: string) => {
+      if (text === totpSecret) {
+        gatedStarted();
+        await gate;
+      }
+      return origEncrypt(text);
+    });
+
+    const editPromise = store.update(id, {
+      origin: 'https://race.example',
+      username: 'ali',
+      totp: totpSecret,
+    });
+    await started;
+    // Meanwhile, a newer password is saved for the same login
+    assert.equal(await store.save('https://race.example', 'ali', 'newer-pass'), true);
+    releaseGate();
+    const res = await editPromise;
+    mock.mock.restore();
+
+    assert.equal(res.ok, true);
+    assert.equal(await store.reveal(id), 'newer-pass');
+    assert.equal(await store.revealTotp(id), totpSecret);
+  } finally {
+    stub.reset();
+    cleanup();
+  }
+});
+
+test('exports report undecryptable entries and TOTP secrets instead of silently dropping them', async (t) => {
+  const { c, dir, verification, cleanup } = setup();
+  try {
+    verification.result = 'verified';
+    const totpSecret = 'GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQ';
+    await c.savePasswordManual({
+      origin: 'https://good.example',
+      username: 'ali',
+      password: 'GoodPassword!1',
+      totp: totpSecret,
+    });
+    await c.savePasswordManual({
+      origin: 'https://broken.example',
+      username: 'veli',
+      password: 'BrokenPassword!2',
+    });
+
+    const origDecrypt = safeStorage.decryptStringAsync;
+    const mock = t.mock.method(safeStorage, 'decryptStringAsync', async (buf: Buffer) => {
+      const decoded = await origDecrypt(buf);
+      if (decoded.result === 'BrokenPassword!2' || decoded.result === totpSecret) {
+        throw new Error('DPAPI failed');
+      }
+      return decoded;
+    });
+
+    const csvOut = path.join(dir, 'partial.csv');
+    stub.dialogAnswers = [0]; // Dışa Aktar
+    const csvRes = await c.exportPasswordsToCsv(csvOut);
+    assert.deepEqual(csvRes, { ok: true, count: 1, skipped: 1, skippedTotp: 1 });
+    assert.match(stub.dialogs.at(-1)?.detail ?? '', /1 şifre.*çözülemedi/);
+
+    const encOut = path.join(dir, 'partial.orbitpw');
+    const encRes = await c.exportPasswordsToEncryptedFile(encOut, 'parola-1234');
+    assert.deepEqual(encRes, { ok: true, count: 1, skipped: 1, skippedTotp: 1 });
+
+    mock.mock.restore();
+  } finally {
     cleanup();
   }
 });
@@ -1188,6 +1446,98 @@ test('quick-access password count, reopen fill offer, and OAuth popup login hand
     await c.answerPasswordOffer(saveOffer.id, 'save');
     assert.equal(c.getPasswords().entries.some((e) => e.origin === 'https://auth.partner.example'), true);
     assert.ok(tab.id);
+  } finally {
+    cleanup();
+  }
+});
+
+test('popup save offer handed off on close expires after SAVE_OFFER_TTL_MS', async (t) => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const { open, offers, cleanup } = setup();
+  try {
+    const { wc } = open('https://app.example/');
+    const popupWc = new (wc.constructor as new () => StubWebContents)();
+    popupWc.session = wc.session;
+    popupWc.commit('https://auth.partner.example/login');
+    const childWin = Object.assign(new BaseWindow(), {
+      webContents: popupWc,
+      setMenuBarVisibility: () => undefined,
+      setTitle: () => undefined,
+    });
+    wc.emit('did-create-window', childWin, {
+      url: 'https://auth.partner.example/login',
+      options: { webPreferences: { preload: 'page.js' } },
+    });
+
+    report(popupWc, PAGE_IPC.LOGIN_ATTEMPT, 'oauth-user', 'OAuth$ecret99');
+    report(popupWc, PAGE_IPC.LOGIN_DONE);
+    await new Promise((resolve) => setImmediate(resolve));
+    assert.equal(offers().length, 1);
+
+    // Closing the popup hands the offer to its opener tab with a fresh owner-bound TTL timer
+    popupWc.close();
+    assert.equal(offers().length, 1);
+    t.mock.timers.tick(5 * 60_000);
+    assert.deepEqual(offers(), [], 'handed-off popup save offer must expire from RAM after TTL');
+  } finally {
+    cleanup();
+  }
+});
+
+test('context menu hides password items on about:blank popups and hides generator on non-password inputs, and toast reflects fill result', async () => {
+  const { c, open, toasts, cleanup } = setup();
+  try {
+    await c.savePasswordManual({ origin: 'https://sso.example', username: 'ali', password: SECRET });
+    const { tab, wc } = open('https://sso.example/login');
+    const baseParams = {
+      isEditable: true,
+      frame: { parent: null },
+      editFlags: { canCut: true, canCopy: true, canPaste: true, canSelectAll: true },
+      misspelledWord: '',
+      dictionarySuggestions: [],
+      linkURL: '',
+      mediaType: 'none',
+      srcURL: '',
+      selectionText: '',
+      x: 0,
+      y: 0,
+    };
+
+    // Main tab plain text input: fill appears, generator does NOT
+    wc.emit('context-menu', {}, { ...baseParams, formControlType: 'input-text' });
+    assert.equal(stub.menu.some((i) => i.label === 'Kayıtlı Şifreyi Doldur'), true);
+    assert.equal(stub.menu.some((i) => i.label === 'Güçlü Şifre Oluştur ve Doldur'), false);
+
+    // Main tab password input: both fill and generator appear
+    wc.emit('context-menu', {}, { ...baseParams, formControlType: 'input-password' });
+    assert.equal(stub.menu.some((i) => i.label === 'Kayıtlı Şifreyi Doldur'), true);
+    assert.equal(stub.menu.some((i) => i.label === 'Güçlü Şifre Oluştur ve Doldur'), true);
+
+    // generateAndFillPassword toast reflects real preload result (false vs true)
+    toasts.length = 0;
+    c.generateAndFillPassword(tab.id);
+    report(wc, PAGE_IPC.FILL_GENERATED_RESULT, false);
+    assert.match(toasts.at(-1) ?? '', /uygun yeni şifre alanı bulunamadı/);
+    assert.equal((toasts.at(-1) ?? '').includes('alana dolduruldu'), false);
+
+    c.generateAndFillPassword(tab.id);
+    report(wc, PAGE_IPC.FILL_GENERATED_RESULT, true);
+    assert.match(toasts.at(-1) ?? '', /alana dolduruldu/);
+
+    // about:blank popup (no page preload) navigated later to https://sso.example: neither fill nor generate appears
+    const blankWc = new (wc.constructor as new () => StubWebContents)();
+    blankWc.session = wc.session;
+    const blankWin = Object.assign(new BaseWindow(), {
+      webContents: blankWc,
+      setMenuBarVisibility: () => undefined,
+      setTitle: () => undefined,
+    });
+    wc.emit('did-create-window', blankWin, { url: 'about:blank', options: { webPreferences: {} } });
+    blankWc.commit('https://sso.example/login');
+    stub.menu = [];
+    blankWc.emit('context-menu', {}, { ...baseParams, formControlType: 'input-password' });
+    assert.equal(stub.menu.some((i) => i.label === 'Kayıtlı Şifreyi Doldur'), false);
+    assert.equal(stub.menu.some((i) => i.label === 'Güçlü Şifre Oluştur ve Doldur'), false);
   } finally {
     cleanup();
   }

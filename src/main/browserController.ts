@@ -2381,7 +2381,7 @@ export class BrowserController {
     return activeTab ? this.passwords.getAccounts(activeTab.id).length : 0;
   }
 
-  /** Asks for Windows Hello before returning a plaintext password for short-lived display in Settings. */
+  /** Asks for Windows Hello before returning a plaintext password (and encrypted note) for short-lived display in Settings. */
   async revealPassword(id: string): Promise<PasswordRevealResult> {
     if (this.verifyingUser) return { status: 'cancelled' };
     this.verifyingUser = true;
@@ -2390,14 +2390,17 @@ export class BrowserController {
       if (verification !== 'verified') return { status: verification };
       const password = await this.passwordStore.reveal(id);
       if (password === null) return { status: 'undecryptable' };
-      return { status: 'revealed', password };
+      const note = await this.passwordStore.revealNote(id);
+      return { status: 'revealed', password, ...(note ? { note } : {}) };
     } finally {
       this.verifyingUser = false;
     }
   }
 
-  /** Adds a new saved login manually or edits an existing entry. */
-  async savePasswordManual(input: PasswordUpsertInput): Promise<{ ok: boolean; error?: string }> {
+  /** Adds a new saved login manually or edits an existing entry. Confirms before overwriting an existing login. */
+  async savePasswordManual(
+    input: PasswordUpsertInput
+  ): Promise<{ ok: boolean; cancelled?: boolean; error?: string }> {
     const rawOrigin = input.origin.trim();
     const candidateUrl = /^[a-z][a-z0-9+.-]*:\/\//i.test(rawOrigin) ? rawOrigin : `https://${rawOrigin}`;
     const origin = toLoginOrigin(candidateUrl);
@@ -2408,14 +2411,40 @@ export class BrowserController {
       };
     }
 
-    if (input.id) {
-      const res = await this.passwordStore.update(input.id, {
-        origin,
-        username: input.username,
-        password: input.password || undefined,
-        note: input.note,
-        totp: input.totp,
+    const username = input.username.trim();
+    const conflict = this.passwordStore
+      .list(origin)
+      .find((e) => e.username === username && (!input.id || e.id !== input.id));
+
+    if (conflict) {
+      const confirm = await dialog.showMessageBox(this.window, {
+        type: 'warning',
+        title: 'Kayıtlı Şifre Çakışması',
+        message: `${formatSiteForPrompt(origin)} için "${username || 'Kullanıcı adı yok'}" hesabı zaten kayıtlı.`,
+        detail:
+          'Üzerine yazarsanız mevcut hesabın şifresi, notu ve 2FA anahtarı yenisiyle değiştirilir.',
+        buttons: ['Üzerine Yaz', 'İptal'],
+        defaultId: 1,
+        cancelId: 1,
+        noLink: true,
       });
+      if (confirm.response !== 0) {
+        return { ok: false, cancelled: true };
+      }
+    }
+
+    if (input.id) {
+      const res = await this.passwordStore.update(
+        input.id,
+        {
+          origin,
+          username,
+          password: input.password || undefined,
+          note: input.note,
+          totp: input.totp,
+        },
+        { overwrite: Boolean(conflict) }
+      );
       if (res.ok) this.scheduleBroadcast();
       return res;
     }
@@ -2428,9 +2457,10 @@ export class BrowserController {
     if (totp && !normalizeTotpInput(totp)) {
       return { ok: false, error: 'Geçersiz 2FA (TOTP) anahtarı veya otpauth:// adresi.' };
     }
-    const saved = await this.passwordStore.save(origin, input.username.trim(), password, {
-      note: input.note,
-      totp: totp || undefined,
+    const saved = await this.passwordStore.save(origin, username, password, {
+      note: input.note !== undefined ? input.note : conflict ? '' : undefined,
+      totp: totp || (conflict ? '' : undefined),
+      allowOverwrite: Boolean(conflict),
     });
     if (!saved) {
       return { ok: false, error: 'Şifre kaydedilemedi. Disk alanını ve izinleri kontrol edin.' };
@@ -2443,6 +2473,12 @@ export class BrowserController {
     return generateStrongPassword(options);
   }
 
+  async copyGeneratedPassword(password: string): Promise<boolean> {
+    if (!password || password.length > 256) return false;
+    await this.secretClipboard.copy(password);
+    return true;
+  }
+
   async generateAndCopyPassword(options?: PasswordGenerateOptions): Promise<boolean> {
     const password = generateStrongPassword(options);
     await this.secretClipboard.copy(password);
@@ -2451,9 +2487,15 @@ export class BrowserController {
 
   generateAndFillPassword(pageId: string): void {
     const password = generateStrongPassword();
-    if (this.passwords.fillGenerated(pageId, password)) {
+    const sent = this.passwords.fillGenerated(pageId, password, (filled) => {
+      this.onToast(
+        filled
+          ? 'Güçlü şifre oluşturuldu, alana dolduruldu ve 1 dakikalığına panoya kopyalandı.'
+          : 'Güçlü şifre oluşturuldu ve 1 dakikalığına panoya kopyalandı (uygun yeni şifre alanı bulunamadı).'
+      );
+    });
+    if (sent) {
       void this.secretClipboard.copy(password).catch(() => {});
-      this.onToast('Güçlü şifre oluşturuldu, alana dolduruldu ve 1 dakikalığına panoya kopyalandı.');
     }
   }
 
@@ -2490,17 +2532,36 @@ export class BrowserController {
       this.verifyingUser = false;
     }
 
-    const entries = await this.passwordStore.revealAll();
+    const { entries, skipped, skippedTotp, skippedNotes } = await this.passwordStore.revealAll();
     if (entries.length === 0) {
-      return { ok: false, error: 'Dışa aktarılacak kayıtlı şifre yok.' };
+      return {
+        ok: false,
+        ...(skipped > 0 ? { skipped } : {}),
+        error:
+          skipped > 0
+            ? `${skipped} kayıtlı şifre Windows tarafından çözülemediği için dışa aktarılamadı.`
+            : 'Dışa aktarılacak kayıtlı şifre yok.',
+      };
+    }
+
+    const detailLines = [
+      'Bu dosyadaki şifreler şifrelenmemiş olacaktır. Dosyayı yalnızca güvenli bir yerde tutun ve işiniz bitince silin.',
+    ];
+    if (skipped > 0) {
+      detailLines.push(`Uyarı: ${skipped} şifre Windows tarafından çözülemediği için dışa aktarıma dahil edilmeyecek.`);
+    }
+    if (skippedTotp > 0) {
+      detailLines.push(`Uyarı: ${skippedTotp} kaydın 2FA (TOTP) anahtarı çözülemediği için dahil edilmeyecek.`);
+    }
+    if (skippedNotes > 0) {
+      detailLines.push(`Uyarı: ${skippedNotes} kaydın notu çözülemediği için dahil edilmeyecek.`);
     }
 
     const confirm = await dialog.showMessageBox(this.window, {
       type: 'warning',
       title: 'Şifreleri CSV Olarak Dışa Aktar',
       message: `${entries.length} şifre düz metin CSV olarak dışa aktarılsın mı?`,
-      detail:
-        'Bu dosyadaki şifreler şifrelenmemiş olacaktır. Dosyayı yalnızca güvenli bir yerde tutun ve işiniz bitince silin.',
+      detail: detailLines.join('\n'),
       buttons: ['Dışa Aktar', 'İptal'],
       defaultId: 1,
       cancelId: 1,
@@ -2510,7 +2571,13 @@ export class BrowserController {
 
     try {
       writeFileAtomicSync(filePath, serializePasswordsCsv(entries));
-      return { ok: true, count: entries.length };
+      return {
+        ok: true,
+        count: entries.length,
+        ...(skipped > 0 ? { skipped } : {}),
+        ...(skippedTotp > 0 ? { skippedTotp } : {}),
+        ...(skippedNotes > 0 ? { skippedNotes } : {}),
+      };
     } catch (err) {
       console.error('[PasswordExport] Failed to write CSV:', err);
       return { ok: false, error: 'CSV dosyası yazılamadı. Klasör iznini ve disk alanını kontrol edin.' };
@@ -2547,15 +2614,28 @@ export class BrowserController {
       this.verifyingUser = false;
     }
 
-    const entries = await this.passwordStore.revealAll();
+    const { entries, skipped, skippedTotp, skippedNotes } = await this.passwordStore.revealAll();
     if (entries.length === 0) {
-      return { ok: false, error: 'Dışa aktarılacak kayıtlı şifre yok.' };
+      return {
+        ok: false,
+        ...(skipped > 0 ? { skipped } : {}),
+        error:
+          skipped > 0
+            ? `${skipped} kayıtlı şifre Windows tarafından çözülemediği için dışa aktarılamadı.`
+            : 'Dışa aktarılacak kayıtlı şifre yok.',
+      };
     }
 
     try {
       const encrypted = await encryptPasswordBackup(entries, passphrase);
       writeFileAtomicSync(filePath, encrypted);
-      return { ok: true, count: entries.length };
+      return {
+        ok: true,
+        count: entries.length,
+        ...(skipped > 0 ? { skipped } : {}),
+        ...(skippedTotp > 0 ? { skippedTotp } : {}),
+        ...(skippedNotes > 0 ? { skippedNotes } : {}),
+      };
     } catch (err) {
       console.error('[PasswordExport] Failed to write encrypted backup:', err);
       return { ok: false, error: 'Şifreli yedek dosyası yazılamadı.' };
@@ -2568,7 +2648,7 @@ export class BrowserController {
     hibpFetcher?: HibpFetcher
   ): Promise<{ ok: boolean; report?: PasswordHealthReport; error?: string }> {
     try {
-      const entries = await this.passwordStore.revealAll();
+      const { entries } = await this.passwordStore.revealAll();
       const report = await auditPasswords(entries, { checkBreaches, hibpFetcher });
       return { ok: true, report };
     } catch (err) {

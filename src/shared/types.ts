@@ -224,7 +224,7 @@ export interface PasswordSummary {
   id: string;
   origin: string;
   username: string;
-  note?: string;
+  hasNote?: boolean;
   hasTotp?: boolean;
   updatedAt: number;
 }
@@ -255,6 +255,7 @@ export type PasswordCopyResult = 'copied' | 'cancelled' | 'unavailable' | 'faile
 export interface PasswordRevealResult {
   status: 'revealed' | 'cancelled' | 'unavailable' | 'failed' | 'undecryptable';
   password?: string;
+  note?: string;
 }
 
 export interface PasswordUpsertInput {
@@ -263,6 +264,7 @@ export interface PasswordUpsertInput {
   username: string;
   /** Required when adding; omitted or empty when editing keeps the existing password. */
   password?: string;
+  /** Empty string removes note; undefined on edit keeps existing; non-empty sets/replaces encrypted note. */
   note?: string;
   /** Empty string removes TOTP; undefined on edit keeps existing; non-empty sets/replaces TOTP. */
   totp?: string;
@@ -304,6 +306,9 @@ export interface PasswordHealthReport {
 export interface PasswordExportResult {
   ok: boolean;
   count?: number;
+  skipped?: number;
+  skippedTotp?: number;
+  skippedNotes?: number;
   cancelled?: boolean;
   error?: string;
 }
@@ -524,10 +529,10 @@ export interface OrbitAPI {
   deletePassword: (id: string) => Promise<boolean>;
   /** Asks for the Windows PIN or fingerprint first. */
   copyPassword: (id: string) => Promise<PasswordCopyResult>;
-  /** Asks for Windows Hello first, then returns the plaintext password for short-lived display. */
+  /** Asks for Windows Hello first, then returns the plaintext password (and encrypted note) for short-lived display. */
   revealPassword: (id: string) => Promise<PasswordRevealResult>;
   /** Adds a new saved login or edits an existing one. */
-  savePasswordManual: (input: PasswordUpsertInput) => Promise<{ ok: boolean; error?: string }>;
+  savePasswordManual: (input: PasswordUpsertInput) => Promise<{ ok: boolean; cancelled?: boolean; error?: string }>;
   /** Takes a site off the "never save" list. */
   allowPasswordSite: (origin: string) => Promise<boolean>;
   answerPasswordOffer: (offerId: string, answer: PasswordAnswer) => Promise<void>;
@@ -542,6 +547,8 @@ export interface OrbitAPI {
   importPasswordsEncrypted: (passphrase: string) => Promise<PasswordImportResult>;
   /** Generates a CSPRNG strong password. */
   generatePassword: (options?: PasswordGenerateOptions) => Promise<string>;
+  /** Copies an already-generated preview password to the safe clipboard (60s auto-clear). */
+  copyGeneratedPassword: (password: string) => Promise<boolean>;
   /** Generates a CSPRNG strong password and copies it to the safe clipboard (60s auto-clear). */
   generateAndCopyPassword: (options?: PasswordGenerateOptions) => Promise<boolean>;
   /** Returns the current TOTP (2FA) code for a saved login that has a TOTP secret. */

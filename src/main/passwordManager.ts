@@ -29,6 +29,7 @@ interface PageLogins {
   /** Submitted, but not known to be right yet. */
   pending: (Login & { leftPage: boolean; timer: NodeJS.Timeout }) | null;
   saveOffer: (Login & { id: string; kind: 'save' | 'update'; at: number; timer: NodeJS.Timeout }) | null;
+  pendingGeneratedFill: { onResult: (filled: boolean) => void; timer: NodeJS.Timeout } | null;
   form: { origin: string; hasPassword: boolean } | null;
   /** How far the user has filled (or refused to fill) the form of the current document. */
   filled: 'none' | 'username' | 'all';
@@ -58,6 +59,7 @@ export class PasswordManager {
       wc,
       pending: null,
       saveOffer: null,
+      pendingGeneratedFill: null,
       form: null,
       filled: 'none',
     };
@@ -100,9 +102,14 @@ export class PasswordManager {
       this.callbacks.onOffersChanged();
     });
 
+    listen(PAGE_IPC.FILL_GENERATED_RESULT, (_origin, filled) => {
+      this.resolveGeneratedFill(page, filled === true);
+    });
+
     wc.on('did-navigate', () => {
       page.form = null;
       page.filled = 'none';
+      this.resolveGeneratedFill(page, false);
       if (page.pending) page.pending.leftPage = true;
       if (page.saveOffer && Date.now() - page.saveOffer.at > SAVE_OFFER_MS) this.dropSaveOffer(page);
       this.callbacks.onOffersChanged();
@@ -111,13 +118,17 @@ export class PasswordManager {
       if (isMainFrame) wc.send(PAGE_IPC.CHECK_FORM);
     });
     wc.once('destroyed', () => {
+      this.resolveGeneratedFill(page, false);
       // OAuth popups often close right after sign-in: hand off their offer or pending login to the opener tab
       const owner = page.ownerTabId !== page.tabId ? this.pages.get(page.ownerTabId) : undefined;
       if (owner && !owner.saveOffer) {
         if (page.saveOffer) {
-          owner.saveOffer = page.saveOffer;
-          page.saveOffer = null;
+          const { id, kind, at, origin, username, password } = page.saveOffer;
+          this.dropSaveOffer(page);
+          const remainingMs = Math.max(0, SAVE_OFFER_TTL_MS - (Date.now() - at));
+          this.armSaveOffer(owner, { id, kind, at, origin, username, password }, remainingMs);
         } else if (page.pending) {
+          this.dropPending(owner);
           owner.pending = page.pending;
           page.pending = null;
           void this.offerToSave(owner);
@@ -140,6 +151,29 @@ export class PasswordManager {
     page.saveOffer = null;
   }
 
+  private armSaveOffer(
+    page: PageLogins,
+    data: Omit<NonNullable<PageLogins['saveOffer']>, 'timer'>,
+    ttlMs = SAVE_OFFER_TTL_MS
+  ): void {
+    this.dropSaveOffer(page);
+    const timer = setTimeout(() => {
+      if (page.saveOffer?.id !== data.id) return;
+      this.dropSaveOffer(page);
+      this.callbacks.onOffersChanged();
+    }, Math.max(0, ttlMs));
+    timer.unref();
+    page.saveOffer = { ...data, timer };
+  }
+
+  private resolveGeneratedFill(page: PageLogins, filled: boolean): void {
+    const pending = page.pendingGeneratedFill;
+    if (!pending) return;
+    clearTimeout(pending.timer);
+    page.pendingGeneratedFill = null;
+    pending.onResult(filled);
+  }
+
   /** The submitted login seems to have worked. Ask only when it is new or has a new password. */
   private async offerToSave(page: PageLogins): Promise<void> {
     if (!page.pending) return;
@@ -154,16 +188,14 @@ export class PasswordManager {
     if (known && (await this.store.reveal(known.id)) === password) return;
     if (this.pages.get(page.tabId) !== page) return; // closed meanwhile
 
-    this.dropSaveOffer(page);
-    const timer = setTimeout(() => {
-      if (!page.saveOffer) return;
-      this.dropSaveOffer(page);
-      this.callbacks.onOffersChanged();
-    }, SAVE_OFFER_TTL_MS);
-    timer.unref();
-    page.saveOffer = {
-      id: createId('offer'), kind: known ? 'update' : 'save', at: Date.now(), origin, username, password, timer,
-    };
+    this.armSaveOffer(page, {
+      id: createId('offer'),
+      kind: known ? 'update' : 'save',
+      at: Date.now(),
+      origin,
+      username,
+      password,
+    });
     this.callbacks.onOffersChanged();
   }
 
@@ -269,11 +301,17 @@ export class PasswordManager {
     return true;
   }
 
-  /** Fills a freshly generated password into the page's new-password or active input. */
-  fillGenerated(tabId: string, password: string): boolean {
+  /** Fills a freshly generated password into the page's new-password or active password input. */
+  fillGenerated(tabId: string, password: string, onResult?: (filled: boolean) => void): boolean {
     const page = this.pages.get(tabId);
     const targetOrigin = this.currentOrigin(tabId);
     if (!page || !targetOrigin || !password) return false;
+    this.resolveGeneratedFill(page, false);
+    if (onResult) {
+      const timer = setTimeout(() => this.resolveGeneratedFill(page, false), 500);
+      timer.unref();
+      page.pendingGeneratedFill = { onResult, timer };
+    }
     page.wc.send(PAGE_IPC.FILL_GENERATED, { origin: targetOrigin, password });
     return true;
   }

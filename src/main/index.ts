@@ -679,6 +679,9 @@ function registerIpc(): void {
   handleSecure(IPC.GENERATE_PASSWORD, (options?: PasswordGenerateOptions) =>
     controller?.generatePassword(options) ?? ''
   );
+  handleSecure(IPC.COPY_GENERATED_PASSWORD, (password: string) =>
+    controller?.copyGeneratedPassword(requireString(password, 'password')) ?? false
+  );
   handleSecure(IPC.GENERATE_AND_COPY_PASSWORD, (options?: PasswordGenerateOptions) =>
     controller?.generateAndCopyPassword(options) ?? false
   );

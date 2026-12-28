@@ -224,17 +224,29 @@ function start(): void {
   ipcRenderer.on(
     PAGE_IPC.FILL_GENERATED,
     (_event, payload: { origin: string; password: string }) => {
-      if (payload.origin !== location.origin || !payload.password) return;
+      if (payload.origin !== location.origin || !payload.password) {
+        ipcRenderer.send(PAGE_IPC.FILL_GENERATED_RESULT, false);
+        return;
+      }
       const { inputs, fields } = collect(pageRoot());
       const targets = findGenerateTargets(fields);
       if (targets.length > 0) {
         for (const idx of targets) setValue(inputs[idx], payload.password);
+        ipcRenderer.send(PAGE_IPC.FILL_GENERATED_RESULT, true);
         return;
       }
+      // Fallback only when the user explicitly focused a fillable password field that is not `current-password`
       const active = document.activeElement;
-      if (active instanceof HTMLInputElement && !active.disabled && !active.readOnly) {
-        setValue(active, payload.password);
+      if (active instanceof HTMLInputElement) {
+        const info = describe(active);
+        const autoTokens = info.autocomplete.toLowerCase().split(/\s+/);
+        if (isPasswordField(info) && info.fillable && !autoTokens.includes('current-password')) {
+          setValue(active, payload.password);
+          ipcRenderer.send(PAGE_IPC.FILL_GENERATED_RESULT, true);
+          return;
+        }
       }
+      ipcRenderer.send(PAGE_IPC.FILL_GENERATED_RESULT, false);
     }
   );
 }

@@ -158,6 +158,7 @@ const api: OrbitAPI = {
   importPasswordsEncrypted: (passphrase) =>
     ipcRenderer.invoke(IPC.IMPORT_PASSWORDS_ENCRYPTED, passphrase),
   generatePassword: (options) => ipcRenderer.invoke(IPC.GENERATE_PASSWORD, options),
+  copyGeneratedPassword: (password) => ipcRenderer.invoke(IPC.COPY_GENERATED_PASSWORD, password),
   generateAndCopyPassword: (options) => ipcRenderer.invoke(IPC.GENERATE_AND_COPY_PASSWORD, options),
   getPasswordTotp: (id) => ipcRenderer.invoke(IPC.GET_PASSWORD_TOTP, id),
   copyPasswordTotp: (id) => ipcRenderer.invoke(IPC.COPY_PASSWORD_TOTP, id),

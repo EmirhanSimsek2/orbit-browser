@@ -114,17 +114,31 @@ export function findFillTargets(fields: FieldInfo[]): { username: number; passwo
   return { username, password };
 }
 
+const OLD_PASSWORD_NAME = /(^|[^a-z])(old|current|existing)[-_ ]*(pass|pwd)|mevcut|eski/i;
+const NEW_PASSWORD_NAME = /(^|[^a-z])(new|create|signup|register|confirm|repeat|retype)[-_ ]*(pass|pwd)|yeni/i;
+
 /**
  * Indexes of fillable password fields for inserting a generated password.
- * Prefers `new-password` fields (including confirm-password pairs), falling back to the first fillable password field.
+ * Prefers `new-password` fields (including confirm-password pairs) and never targets `current-password`
+ * or a plain single-field login form.
  */
 export function findGenerateTargets(fields: FieldInfo[]): number[] {
   const canFillPassword = (f: FieldInfo) => f.visible && f.fillable && isPasswordField(f);
+  const isCurrent = (f: FieldInfo) => tokens(f).includes('current-password');
   const newPw = fields
-    .map((f, i) => (canFillPassword(f) && tokens(f).includes('new-password') ? i : -1))
+    .map((f, i) => (canFillPassword(f) && !isCurrent(f) && tokens(f).includes('new-password') ? i : -1))
     .filter((i) => i >= 0);
   if (newPw.length > 0) return newPw;
-  const allPw = fields.map((f, i) => (canFillPassword(f) ? i : -1)).filter((i) => i >= 0);
-  if (allPw.length <= 2) return allPw;
-  return [allPw[0]];
+
+  const hasCurrent = fields.some((f) => canFillPassword(f) && isCurrent(f));
+  const candidates = fields
+    .map((f, i) => (canFillPassword(f) && !isCurrent(f) ? i : -1))
+    .filter((i) => i >= 0);
+  if (candidates.length === 0) return [];
+  if (hasCurrent) return candidates.slice(-2);
+  if (candidates.length >= 3) return candidates.slice(-2);
+  if (candidates.length === 2) {
+    return OLD_PASSWORD_NAME.test(fields[candidates[0]].name) ? [candidates[1]] : candidates;
+  }
+  return NEW_PASSWORD_NAME.test(fields[candidates[0]].name) ? candidates : [];
 }

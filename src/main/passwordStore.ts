@@ -25,13 +25,22 @@ export interface PasswordBatchImportResult {
   error?: string;
 }
 
+export interface PasswordRevealAllResult {
+  entries: Array<ExportablePassword & { id: string }>;
+  skipped: number;
+  skippedTotp: number;
+  skippedNotes: number;
+}
+
 interface StoredPassword {
   id: string;
   origin: string;
   username: string;
   /** The password, encrypted by safeStorage (DPAPI on Windows), as base64. */
   secret: string;
-  /** Optional short user note (plain metadata, never holds the password). */
+  /** Optional user note, encrypted by safeStorage (DPAPI on Windows), as base64. */
+  noteSecret?: string;
+  /** Legacy unencrypted note from earlier builds; migrated to noteSecret on write. */
   note?: string;
   /** Optional TOTP (2FA) secret or otpauth URI, encrypted by safeStorage, as base64. */
   totpSecret?: string;
@@ -68,12 +77,16 @@ function parsePasswordFile(raw: string): PasswordFile | null {
       version: 1,
       entries: data.entries
         .filter((e) => e && str(e.id) && str(e.username) && str(e.secret) && str(e.origin) && toLoginOrigin(e.origin) === e.origin)
-        .map(({ id, origin, username, secret, note, totpSecret, updatedAt }) => ({
+        .map(({ id, origin, username, secret, noteSecret, note, totpSecret, updatedAt }) => ({
           id,
           origin,
           username,
           secret,
-          ...(str(note) && note.trim() ? { note: note.trim().slice(0, MAX_NOTE_LENGTH) } : {}),
+          ...(str(noteSecret) && noteSecret
+            ? { noteSecret }
+            : str(note) && note.trim()
+              ? { note: note.trim().slice(0, MAX_NOTE_LENGTH) }
+              : {}),
           ...(str(totpSecret) && totpSecret ? { totpSecret } : {}),
           updatedAt: num(updatedAt),
         })),
@@ -133,9 +146,11 @@ export class PasswordStore {
   }
 
   /** Writes first and changes memory only on success, so the UI never shows an unsaved password as saved. */
-  private commit(change: (current: PasswordFile) => Partial<PasswordFile>): boolean {
+  private commit(change: (current: PasswordFile) => Partial<PasswordFile> | null): boolean {
     if (!this.load([])) return false;
-    const next = { ...this.data, ...change(this.data) };
+    const patch = change(this.data);
+    if (!patch) return false;
+    const next = { ...this.data, ...patch };
     const serialized = JSON.stringify(next);
     try {
       fs.mkdirSync(path.dirname(this.filePath), { recursive: true });
@@ -163,14 +178,32 @@ export class PasswordStore {
     this.load([]);
     return this.data.entries
       .filter((e) => !origin || e.origin === origin)
-      .map(({ id, origin: o, username, note, totpSecret, updatedAt }) => ({
+      .map(({ id, origin: o, username, noteSecret, note, totpSecret, updatedAt }) => ({
         id,
         origin: o,
         username,
-        ...(note ? { note } : {}),
+        ...(noteSecret || note ? { hasNote: true } : {}),
         ...(totpSecret ? { hasTotp: true } : {}),
         updatedAt,
       }));
+  }
+
+  /** Decrypts a saved note (or returns a legacy plaintext note). Null when absent or undecryptable. */
+  async revealNote(id: string): Promise<string | null> {
+    const entry = this.data.entries.find((e) => e.id === id);
+    if (!entry) return null;
+    if (entry.noteSecret) {
+      try {
+        const { result } = await safeStorage.decryptStringAsync(
+          Buffer.from(entry.noteSecret, 'base64')
+        );
+        return result;
+      } catch (err) {
+        console.error('[PasswordStore] Could not decrypt a password note:', err);
+        return null;
+      }
+    }
+    return entry.note ?? null;
   }
 
   /** Null when the entry is gone, has no TOTP secret, or Windows cannot decrypt it. */
@@ -188,24 +221,41 @@ export class PasswordStore {
     }
   }
 
-  /** Decrypts every readable entry for export or health auditing. Undecryptable entries are skipped. */
-  async revealAll(): Promise<Array<ExportablePassword & { id: string }>> {
+  /** Decrypts every readable entry for export or health auditing, reporting any undecryptable items. */
+  async revealAll(): Promise<PasswordRevealAllResult> {
     this.load([]);
-    const out: Array<ExportablePassword & { id: string }> = [];
+    const entries: Array<ExportablePassword & { id: string }> = [];
+    let skipped = 0;
+    let skippedTotp = 0;
+    let skippedNotes = 0;
     for (const entry of this.data.entries) {
       const password = await this.reveal(entry.id);
-      if (password === null) continue;
-      const totp = entry.totpSecret ? (await this.revealTotp(entry.id)) ?? undefined : undefined;
-      out.push({
+      if (password === null) {
+        skipped++;
+        continue;
+      }
+      let totp: string | undefined;
+      if (entry.totpSecret) {
+        const revealedTotp = await this.revealTotp(entry.id);
+        if (revealedTotp === null) skippedTotp++;
+        else totp = revealedTotp;
+      }
+      let note: string | undefined;
+      if (entry.noteSecret || entry.note) {
+        const revealedNote = await this.revealNote(entry.id);
+        if (revealedNote === null) skippedNotes++;
+        else if (revealedNote) note = revealedNote;
+      }
+      entries.push({
         id: entry.id,
         origin: entry.origin,
         username: entry.username,
         password,
-        ...(entry.note ? { note: entry.note } : {}),
+        ...(note ? { note } : {}),
         ...(totp ? { totp } : {}),
       });
     }
-    return out;
+    return { entries, skipped, skippedTotp, skippedNotes };
   }
 
   /** Null when the entry is gone or Windows cannot decrypt it (e.g. the profile came from another PC). */
@@ -239,22 +289,28 @@ export class PasswordStore {
     }
   }
 
-  /** Adds a login, or replaces the password of the same username on the same origin. */
+  /** Adds a login, or replaces the password of the same username on the same origin when allowed. */
   async save(
     origin: string,
     username: string,
     password: string,
-    extras?: { note?: string; totp?: string }
+    extras?: { note?: string; totp?: string; allowOverwrite?: boolean }
   ): Promise<boolean> {
     const validOrigin = toLoginOrigin(origin);
     if (!validOrigin || !password || password.length > MAX_PASSWORD_LENGTH || username.length > MAX_USERNAME_LENGTH) {
       return false;
     }
+    const allowOverwrite = extras?.allowOverwrite ?? true;
+    const trimmedNote = extras?.note !== undefined ? extras.note.trim().slice(0, MAX_NOTE_LENGTH) : undefined;
     let secret: string;
+    let noteSecret: string | undefined;
     let totpSecret: string | undefined;
     try {
       if (!(await safeStorage.isAsyncEncryptionAvailable())) return false;
       secret = (await safeStorage.encryptStringAsync(password)).toString('base64');
+      if (trimmedNote) {
+        noteSecret = (await safeStorage.encryptStringAsync(trimmedNote)).toString('base64');
+      }
       if (extras?.totp) {
         const normalizedTotp = normalizeTotpInput(extras.totp);
         if (!normalizedTotp) return false;
@@ -264,31 +320,35 @@ export class PasswordStore {
       console.error('[PasswordStore] Could not encrypt a password:', err);
       return false;
     }
-    const cleanNote = extras?.note?.trim().slice(0, MAX_NOTE_LENGTH) || undefined;
     return this.commit(({ entries }) => {
       const known = entries.find((e) => e.origin === validOrigin && e.username === username);
+      if (known && !allowOverwrite) return null;
+      const keepNoteSecret =
+        extras?.note !== undefined ? noteSecret : known?.noteSecret;
+      const keepLegacyNote =
+        extras?.note !== undefined || keepNoteSecret ? undefined : known?.note;
+      const keepTotpSecret =
+        extras?.totp !== undefined ? totpSecret : known?.totpSecret;
       const entry: StoredPassword = {
         id: known?.id ?? createId('pw'),
         origin: validOrigin,
         username,
         secret,
-        ...(cleanNote !== undefined ? { note: cleanNote } : known?.note ? { note: known.note } : {}),
-        ...(totpSecret !== undefined
-          ? { totpSecret }
-          : known?.totpSecret
-            ? { totpSecret: known.totpSecret }
-            : {}),
+        ...(keepNoteSecret ? { noteSecret: keepNoteSecret } : {}),
+        ...(keepLegacyNote ? { note: keepLegacyNote } : {}),
+        ...(keepTotpSecret ? { totpSecret: keepTotpSecret } : {}),
         updatedAt: Date.now(),
       };
       return { entries: known ? entries.map((e) => (e === known ? entry : e)) : [...entries, entry] };
     });
   }
 
-  /** Edits an existing saved login by id. Keeps existing password/TOTP when omitted. */
+  /** Edits an existing saved login by id. Keeps existing password/note/TOTP when omitted; refuses conflicts unless overwrite is true. */
   async update(
     id: string,
-    patch: { origin: string; username: string; password?: string; note?: string; totp?: string }
-  ): Promise<{ ok: boolean; error?: string }> {
+    patch: { origin: string; username: string; password?: string; note?: string; totp?: string },
+    options?: { overwrite?: boolean }
+  ): Promise<{ ok: boolean; conflict?: boolean; error?: string }> {
     if (!this.load([])) {
       return { ok: false, error: 'Kayıtlı şifreler dosyası şu anda açılamıyor.' };
     }
@@ -307,9 +367,25 @@ export class PasswordStore {
       return { ok: false, error: 'Şifre çok uzun.' };
     }
 
-    let nextSecret = existing.secret;
-    let nextTotpSecret = existing.totpSecret;
-    const needsEncrypt = Boolean(patch.password) || Boolean(patch.totp && patch.totp.trim());
+    const overwrite = options?.overwrite ?? false;
+    if (
+      !overwrite &&
+      this.data.entries.some((e) => e.id !== id && e.origin === validOrigin && e.username === username)
+    ) {
+      return {
+        ok: false,
+        conflict: true,
+        error: 'Bu site ve kullanıcı adı için zaten kayıtlı başka bir şifre var.',
+      };
+    }
+
+    let encryptedPassword: string | undefined;
+    let totpChange: { value: string | undefined } | null = null;
+    let noteChange: { value: string | undefined } | null = null;
+
+    const trimmedNote = patch.note !== undefined ? patch.note.trim().slice(0, MAX_NOTE_LENGTH) : undefined;
+    const trimmedTotp = patch.totp !== undefined ? patch.totp.trim() : undefined;
+    const needsEncrypt = Boolean(patch.password) || Boolean(trimmedTotp) || Boolean(trimmedNote);
 
     if (needsEncrypt) {
       try {
@@ -317,50 +393,81 @@ export class PasswordStore {
           return { ok: false, error: 'Windows şifreleme hizmeti kullanılamıyor.' };
         }
         if (patch.password) {
-          nextSecret = (await safeStorage.encryptStringAsync(patch.password)).toString('base64');
+          encryptedPassword = (await safeStorage.encryptStringAsync(patch.password)).toString('base64');
         }
-        if (patch.totp !== undefined) {
-          const trimmedTotp = patch.totp.trim();
+        if (trimmedNote !== undefined) {
+          noteChange = {
+            value: trimmedNote
+              ? (await safeStorage.encryptStringAsync(trimmedNote)).toString('base64')
+              : undefined,
+          };
+        }
+        if (trimmedTotp !== undefined) {
           if (!trimmedTotp) {
-            nextTotpSecret = undefined;
+            totpChange = { value: undefined };
           } else {
             const normalized = normalizeTotpInput(trimmedTotp);
             if (!normalized) {
               return { ok: false, error: 'Geçersiz 2FA (TOTP) anahtarı veya otpauth:// adresi.' };
             }
-            nextTotpSecret = (await safeStorage.encryptStringAsync(normalized)).toString('base64');
+            totpChange = {
+              value: (await safeStorage.encryptStringAsync(normalized)).toString('base64'),
+            };
           }
         }
       } catch (err) {
         console.error('[PasswordStore] Could not encrypt updated password:', err);
         return { ok: false, error: 'Şifre şifrelenemedi.' };
       }
-    } else if (patch.totp !== undefined && !patch.totp.trim()) {
-      nextTotpSecret = undefined;
+    } else {
+      if (trimmedNote !== undefined) noteChange = { value: undefined };
+      if (trimmedTotp !== undefined) totpChange = { value: undefined };
     }
 
-    const nextNote =
-      patch.note !== undefined ? patch.note.trim().slice(0, MAX_NOTE_LENGTH) || undefined : existing.note;
-
+    let conflictHit = false;
+    let missingHit = false;
     const committed = this.commit(({ entries }) => {
       const target = entries.find((e) => e.id === id);
-      if (!target) return {};
+      if (!target) {
+        missingHit = true;
+        return null;
+      }
+      const duplicate = entries.find(
+        (e) => e.id !== id && e.origin === validOrigin && e.username === username
+      );
+      if (duplicate && !overwrite) {
+        conflictHit = true;
+        return null;
+      }
+      // Always take unchanged secrets from the latest `target` inside commit so concurrent saves win
+      const nextSecret = encryptedPassword ?? target.secret;
+      const nextNoteSecret = noteChange ? noteChange.value : target.noteSecret;
+      const nextLegacyNote = noteChange || nextNoteSecret ? undefined : target.note;
+      const nextTotpSecret = totpChange ? totpChange.value : target.totpSecret;
       const updated: StoredPassword = {
         id: target.id,
         origin: validOrigin,
         username,
         secret: nextSecret,
-        ...(nextNote ? { note: nextNote } : {}),
+        ...(nextNoteSecret ? { noteSecret: nextNoteSecret } : {}),
+        ...(nextLegacyNote ? { note: nextLegacyNote } : {}),
         ...(nextTotpSecret ? { totpSecret: nextTotpSecret } : {}),
         updatedAt: Date.now(),
       };
-      // If editing changes (origin, username) onto another existing entry, replace that duplicate cleanly
       return {
         entries: entries
           .filter((e) => e.id === id || !(e.origin === validOrigin && e.username === username))
           .map((e) => (e.id === id ? updated : e)),
       };
     });
+    if (missingHit) return { ok: false, error: 'Düzenlenecek şifre bulunamadı.' };
+    if (conflictHit) {
+      return {
+        ok: false,
+        conflict: true,
+        error: 'Bu site ve kullanıcı adı için zaten kayıtlı başka bir şifre var.',
+      };
+    }
     return committed
       ? { ok: true }
       : { ok: false, error: 'Şifre kaydedilemedi. Disk alanını ve izinleri kontrol edin.' };
@@ -471,12 +578,15 @@ export class PasswordStore {
       origin: string;
       username: string;
       secret: string;
-      note?: string;
+      noteSecret?: string;
       totpSecret?: string;
     }> = [];
     try {
       for (const item of toEncrypt) {
         const secret = (await safeStorage.encryptStringAsync(item.password)).toString('base64');
+        const noteSecret = item.note
+          ? (await safeStorage.encryptStringAsync(item.note)).toString('base64')
+          : undefined;
         const totpSecret = item.totp
           ? (await safeStorage.encryptStringAsync(item.totp)).toString('base64')
           : undefined;
@@ -485,7 +595,7 @@ export class PasswordStore {
           origin: item.origin,
           username: item.username,
           secret,
-          note: item.note,
+          noteSecret,
           totpSecret,
         });
       }
@@ -523,10 +633,15 @@ export class PasswordStore {
             continue;
           }
           const prev = next[idx];
+          const nextNoteSecret = item.noteSecret ?? prev.noteSecret;
+          const nextLegacyNote = nextNoteSecret ? undefined : prev.note;
           next[idx] = {
-            ...prev,
+            id: prev.id,
+            origin: prev.origin,
+            username: prev.username,
             secret: item.secret,
-            ...(item.note ? { note: item.note } : prev.note ? { note: prev.note } : {}),
+            ...(nextNoteSecret ? { noteSecret: nextNoteSecret } : {}),
+            ...(nextLegacyNote ? { note: nextLegacyNote } : {}),
             ...(item.totpSecret
               ? { totpSecret: item.totpSecret }
               : prev.totpSecret
@@ -547,7 +662,7 @@ export class PasswordStore {
             origin: item.origin,
             username: item.username,
             secret: item.secret,
-            ...(item.note ? { note: item.note } : {}),
+            ...(item.noteSecret ? { noteSecret: item.noteSecret } : {}),
             ...(item.totpSecret ? { totpSecret: item.totpSecret } : {}),
             updatedAt: now,
           });

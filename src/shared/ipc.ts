@@ -91,6 +91,7 @@ export const IPC = {
   EXPORT_PASSWORDS_ENCRYPTED: 'orbit:export-passwords-encrypted',
   IMPORT_PASSWORDS_ENCRYPTED: 'orbit:import-passwords-encrypted',
   GENERATE_PASSWORD: 'orbit:generate-password',
+  COPY_GENERATED_PASSWORD: 'orbit:copy-generated-password',
   GENERATE_AND_COPY_PASSWORD: 'orbit:generate-and-copy-password',
   GET_PASSWORD_TOTP: 'orbit:get-password-totp',
   COPY_PASSWORD_TOTP: 'orbit:copy-password-totp',
@@ -144,6 +145,7 @@ export const PAGE_IPC = {
   LOGIN_FORM: 'orbit-page:login-form',
   LOGIN_ATTEMPT: 'orbit-page:login-attempt',
   LOGIN_DONE: 'orbit-page:login-done',
+  FILL_GENERATED_RESULT: 'orbit-page:fill-generated-result',
   EDITED: 'orbit-page:edited',
   // Main to page
   CHECK_FORM: 'orbit-page:check-form',
