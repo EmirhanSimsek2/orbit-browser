@@ -264,7 +264,8 @@ export class BrowserController {
       () => this.scheduleBroadcast(),
       (webContentsId) => this.viewManager.syncMediaGrants(webContentsId),
       this.screenShare,
-      (webContentsId) => this.viewManager.isPageInView(webContentsId)
+      (webContentsId) => this.viewManager.isPageInView(webContentsId),
+      (msg) => this.onToast(msg)
     );
 
     this.viewManager = new ViewManager(this.window, this.sessionPolicy, {

@@ -89,6 +89,10 @@ const ADBLOCK_RETRY_DELAYS_MS = [60_000, 5 * 60_000, 15 * 60_000, 60 * 60_000];
 /** Downloads saved without a question; a page that starts more of them gets the save dialog again. */
 const MAX_SILENT_DOWNLOADS = 10;
 const SILENT_DOWNLOADS_WINDOW_MS = 30_000;
+/** Save dialogs a session may open in one window before further downloads are blocked. */
+const MAX_SAVE_DIALOG_DOWNLOADS = 10;
+const SAVE_DIALOG_DOWNLOADS_WINDOW_MS = 30_000;
+const TOO_MANY_DOWNLOADS_MESSAGE = 'Bu site çok fazla indirme başlattı, fazlası engellendi.';
 
 const isPrivatePartition = (partition: string): boolean => !partition.startsWith('persist:');
 
@@ -112,6 +116,8 @@ export class SessionPolicy {
   /** Private sessions whose workspace is gone; a page that is still closing may start a download. */
   private closedPartitions = new Set<string>();
   private silentDownloads = new SlidingWindowLimiter(MAX_SILENT_DOWNLOADS, SILENT_DOWNLOADS_WINDOW_MS);
+  private dialogDownloads = new SlidingWindowLimiter(MAX_SAVE_DIALOG_DOWNLOADS, SAVE_DIALOG_DOWNLOADS_WINDOW_MS);
+  private dialogFloodToastUntil = new Map<string, number>();
   private externalPromptInFlight = false;
   private externalDeniedUntil = new Map<string, number>();
   private permissionPrompts = new Map<string, Promise<boolean>>();
@@ -131,7 +137,8 @@ export class SessionPolicy {
     onMediaGrantsChanged: (webContentsId: number) => void,
     private screenShare: ScreenSharePrompt,
     /** The user can see this page, and nothing covers it. */
-    private isPageInView: (webContentsId: number) => boolean
+    private isPageInView: (webContentsId: number) => boolean,
+    private onToast: (message: string) => void = () => undefined
   ) {
     this.window = window;
     this.permissionsPath = path.join(dataDir, 'permissions.json');
@@ -356,8 +363,11 @@ export class SessionPolicy {
     return chosen && isDirectory(chosen) ? chosen : app.getPath('downloads');
   }
 
-  /** Without a call to `item` Electron asks where to save, and starts in the folder that was used last. */
-  private chooseSavePath(partition: string, item: DownloadItem): void {
+  /**
+   * Without a call to `item` Electron asks where to save, and starts in the folder that was used last.
+   * Returns false when the save-dialog flood limit refuses the download.
+   */
+  private chooseSavePath(partition: string, item: DownloadItem): boolean {
     const { askDownloadLocation, downloadDirectory } = this.getSettings();
     const dir = this.getDownloadDirectory();
     if (!askDownloadLocation && this.silentDownloads.tryAcquire(partition)) {
@@ -367,9 +377,20 @@ export class SessionPolicy {
       item.setSavePath(
         freeDownloadPath(dir, item.getFilename(), (file) => inUse.has(file.toLowerCase()) || fs.existsSync(file))
       );
-    } else if (downloadDirectory) {
+      return true;
+    }
+    if (!this.dialogDownloads.tryAcquire(partition)) {
+      const now = Date.now();
+      if ((this.dialogFloodToastUntil.get(partition) ?? 0) <= now) {
+        this.dialogFloodToastUntil.set(partition, now + SAVE_DIALOG_DOWNLOADS_WINDOW_MS);
+        this.onToast(TOO_MANY_DOWNLOADS_MESSAGE);
+      }
+      return false;
+    }
+    if (downloadDirectory) {
       item.setSaveDialogOptions({ defaultPath: path.join(dir, toSafeFilename(item.getFilename())) });
     }
+    return true;
   }
 
   /** Downloads of a private workspace are listed only while that workspace is active. */
@@ -664,7 +685,10 @@ export class SessionPolicy {
         event.preventDefault();
         return;
       }
-      this.chooseSavePath(partition, item);
+      if (!this.chooseSavePath(partition, item)) {
+        event.preventDefault();
+        return;
+      }
       const id = `dl-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 6)}`;
       const dlState: DownloadItemState = {
         id,

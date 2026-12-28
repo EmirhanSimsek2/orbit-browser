@@ -158,6 +158,60 @@ test('a page that starts many downloads gets the save dialog again', () => {
   }
 });
 
+test('O5: save-dialog downloads are capped at 10 per 30 s per partition with one toast, leaving other partitions unaffected', (t) => {
+  let now = 1_700_000_000_000;
+  t.mock.method(Date, 'now', () => now);
+  const { c, open, log, cleanup } = setup();
+  try {
+    const fire = (partition: string, name: string) => {
+      let prevented = false;
+      const item = Object.assign(new EventEmitter(), {
+        getFilename: () => name,
+        getURL: () => `https://files.example/${name}`,
+        getSavePath: () => '',
+        setSavePath: () => undefined,
+        setSaveDialogOptions: () => undefined,
+        getReceivedBytes: () => 0,
+        getTotalBytes: () => 1,
+      });
+      stub.downloadListeners.get(partition)!({ preventDefault: () => (prevented = true) }, item);
+      return prevented;
+    };
+
+    const [ws1, ws2] = c.getState().workspaces;
+    open('https://a.example/');
+    c.switchWorkspace(ws2.id);
+    open('https://b.example/');
+    const [part1, part2] = Array.from(stub.downloadListeners.keys());
+    assert.notEqual(part1, part2);
+    c.switchWorkspace(ws1.id);
+
+    // First 10 save dialogs in partition 1 succeed
+    for (let i = 0; i < 10; i++) {
+      assert.equal(fire(part1, `a${i}.bin`), false);
+    }
+    assert.equal(c.getState().downloads.length, 10);
+    assert.equal(log.toasts.length, 0);
+
+    // 11th and 12th in partition 1 are prevented before listing, with only one toast per window
+    assert.equal(fire(part1, 'a10.bin'), true);
+    assert.equal(fire(part1, 'a11.bin'), true);
+    assert.equal(c.getState().downloads.length, 10);
+    assert.deepEqual(log.toasts, ['Bu site çok fazla indirme başlattı, fazlası engellendi.']);
+
+    // Partition 2 is not blocked
+    assert.equal(fire(part2, 'b0.bin'), false);
+    assert.equal(c.getState().downloads.length, 11);
+
+    // After the 30 s window passes, partition 1 can download again
+    now += 30_001;
+    assert.equal(fire(part1, 'a12.bin'), false);
+    assert.equal(c.getState().downloads.length, 12);
+  } finally {
+    cleanup();
+  }
+});
+
 test('only the folder picker can name a download folder; the shell and a backup cannot', () => {
   const { c, cleanup } = setup();
   try {
