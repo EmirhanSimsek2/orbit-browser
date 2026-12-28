@@ -587,6 +587,12 @@ const SidebarImpl: React.FC<SidebarProps> = ({
                       onDrop={(e) => void handleTabDrop(tab, e)}
                       onDragEnd={handleTabDragEnd}
                       onClick={() => void window.orbit.activateTab(tab.id)}
+                      onAuxClick={(e) => {
+                        if (e.button === 1) {
+                          e.preventDefault();
+                          void window.orbit.closeTab(tab.id);
+                        }
+                      }}
                       onContextMenu={(e) => {
                         e.preventDefault();
                         void window.orbit.showTabContextMenu(tab.id);

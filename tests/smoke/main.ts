@@ -390,6 +390,23 @@ test('opening the edit form of the last of many passwords scrolls it into view, 
   await until('settings closed', () => ui(`!document.querySelector('.settings-page')`));
 });
 
+test('middle click closes a pinned tab', async () => {
+  const ui = <T>(js: string) => shell.executeJavaScript(js, true) as Promise<T>;
+  const { tab } = await open('/plain?pinned-middle-click');
+  await orbit(`togglePinTab(${JSON.stringify(tab.id)})`);
+  await until('pinned tile rendered', () => ui(`Boolean(document.querySelector('.pinned-tile'))`));
+
+  const center = await ui<{ x: number; y: number }>(`(() => {
+    const r = document.querySelector('.pinned-tile').getBoundingClientRect();
+    return { x: Math.round(r.left + r.width / 2), y: Math.round(r.top + r.height / 2) };
+  })()`);
+  shell.focus();
+  shell.sendInputEvent({ type: 'mouseDown', x: center.x, y: center.y, button: 'middle', clickCount: 1 });
+  shell.sendInputEvent({ type: 'mouseUp', x: center.x, y: center.y, button: 'middle', clickCount: 1 });
+
+  await until('pinned tab closed', async () => !(await state()).tabs.some((t) => t.id === tab.id));
+});
+
 test('history and bookmark searches without a result show search-specific empty texts', async () => {
   const ui = <T>(js: string) => shell.executeJavaScript(js, true) as Promise<T>;
   const openDrawer = async (label: string) => {
