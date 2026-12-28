@@ -194,10 +194,10 @@ function createWindow(): void {
     mainWindow.close();
   });
 
-  // Keep UI zoom locked at 100% so WebContentsView bounds never drift
+  // Keep layout zoom at 100% so WebContentsView bounds never drift; pinch zoom unlocks when no page view is attached
   mainWindow.webContents.on('did-finish-load', () => {
     mainWindow?.webContents.setZoomFactor(1.0);
-    mainWindow?.webContents.setVisualZoomLevelLimits(1, 1).catch(() => {});
+    controller?.syncShellVisualZoom();
   });
 
   controller = new BrowserController(mainWindow, storage, initialState, {
@@ -214,6 +214,10 @@ function createWindow(): void {
     onFocusShell: () => {
       if (mainWindow && !mainWindow.isDestroyed()) mainWindow.webContents.focus();
     },
+    onShellVisualZoomLimits: (min, max) =>
+      mainWindow && !mainWindow.isDestroyed()
+        ? mainWindow.webContents.setVisualZoomLevelLimits(min, max).catch(() => {})
+        : undefined,
     onShortcut: (action) => {
       if (mainWindow && !mainWindow.isDestroyed()) {
         mainWindow.webContents.send(IPC.SHORTCUT_ACTION, action);

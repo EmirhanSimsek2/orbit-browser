@@ -58,6 +58,7 @@ export interface ViewManagerCallbacks {
   getTabPartition: (tabId: string) => string;
   getSiteZoom: (hostname: string, tabId: string) => number;
   onZoomChanged: (tabId: string, direction: 'in' | 'out') => void;
+  onAttachedViewsChanged: (hasAttachedViews: boolean) => void;
   onKeyboardInput: (input: Input) => boolean;
   onTabFocused: (tabId: string) => void;
   onOpenPageUrlInTab: (sourceTabId: string, url: string, activate: boolean, request?: PageRequest) => void;
@@ -90,8 +91,8 @@ export interface ViewManagerCallbacks {
 const MAX_PAGE_OPENED_TABS = 6;
 const PAGE_OPENED_TABS_WINDOW_MS = 3000;
 /** Chromium desktop pinch-to-zoom scale range (1x–4x); Electron defaults to (1, 1) (disabled). */
-const PAGE_VISUAL_ZOOM_MIN = 1;
-const PAGE_VISUAL_ZOOM_MAX = 4;
+export const VISUAL_ZOOM_MIN = 1;
+export const VISUAL_ZOOM_MAX = 4;
 /** A hung page must never keep its tab open forever. */
 const CLOSE_TIMEOUT_MS = 3000;
 /** A page that just went fullscreen leaves this strip to the shell, which names the site there. */
@@ -177,6 +178,7 @@ export class ViewManager {
   private editedTabs = new Set<string>();
   private faviconCache = new FaviconCache();
   private attachedViewIds = new Set<string>();
+  private lastHasAttachedViews = false;
   private viewportBounds: ViewportBounds = { x: 266, y: 32, width: 1000, height: 780 };
   private activeSplit: { leftId: string; rightId: string; ratio: number } | null = null;
   private overlayOpen = false;
@@ -301,6 +303,17 @@ export class ViewManager {
     return Array.from(this.attachedViewIds).some((id) => this.getView(id)?.webContents.id === webContentsId);
   }
 
+  hasAttachedViews(): boolean {
+    return this.attachedViewIds.size > 0;
+  }
+
+  private notifyAttachedViewsChanged(): void {
+    const has = this.attachedViewIds.size > 0;
+    if (has === this.lastHasAttachedViews) return;
+    this.lastHasAttachedViews = has;
+    this.callbacks.onAttachedViewsChanged(has);
+  }
+
   hasUnsavedInput(tabId: string): boolean {
     return this.editedTabs.has(tabId) && this.getView(tabId) !== undefined;
   }
@@ -320,7 +333,7 @@ export class ViewManager {
         if (wc.isDestroyed()) return;
         await wc.setVisualZoomLevelLimits(1, 1);
         if (!wc.isDestroyed()) {
-          await wc.setVisualZoomLevelLimits(PAGE_VISUAL_ZOOM_MIN, PAGE_VISUAL_ZOOM_MAX);
+          await wc.setVisualZoomLevelLimits(VISUAL_ZOOM_MIN, VISUAL_ZOOM_MAX);
         }
       })
       .catch(() => {});
@@ -440,6 +453,7 @@ export class ViewManager {
       }
     }
     this.attachedViewIds.clear();
+    this.notifyAttachedViewsChanged();
   }
 
   private isTabRenderable(tab: Tab | null): tab is Tab {
@@ -472,6 +486,7 @@ export class ViewManager {
         }
       }
     }
+    this.notifyAttachedViewsChanged();
   }
 
   showLayout(
@@ -627,6 +642,7 @@ export class ViewManager {
         }
       }
       this.attachedViewIds.delete(tabId);
+      this.notifyAttachedViewsChanged();
     }
     const view = this.views.get(tabId);
     if (view) {
@@ -745,8 +761,8 @@ export class ViewManager {
     view.setBackgroundColor(EMPTY_VIEW_COLOR);
     const wc = view.webContents;
     wc.setAudioMuted(tab.muted);
-    // Enable Chrome-like smooth two-finger touchpad pinch-to-zoom on web pages (shell stays locked at 1x)
-    wc.setVisualZoomLevelLimits(PAGE_VISUAL_ZOOM_MIN, PAGE_VISUAL_ZOOM_MAX).catch(() => {});
+    // Enable Chrome-like smooth two-finger touchpad pinch-to-zoom on web pages
+    wc.setVisualZoomLevelLimits(VISUAL_ZOOM_MIN, VISUAL_ZOOM_MAX).catch(() => {});
     this.callbacks.onPageCreated(tab.id, wc);
 
     // Ctrl + mouse wheel (and legacy touchpad drivers that send Ctrl+wheel for pinch)
@@ -831,7 +847,7 @@ export class ViewManager {
     // Harden spawned OAuth popup windows too (always display real origin in title bar)
     wc.on('did-create-window', (childWin) => {
       childWin.setMenuBarVisibility(false);
-      childWin.webContents.setVisualZoomLevelLimits(PAGE_VISUAL_ZOOM_MIN, PAGE_VISUAL_ZOOM_MAX).catch(() => {});
+      childWin.webContents.setVisualZoomLevelLimits(VISUAL_ZOOM_MIN, VISUAL_ZOOM_MAX).catch(() => {});
       const openerUrl = wc.getURL();
       this.popupCounts.set(tab.id, (this.popupCounts.get(tab.id) ?? 0) + 1);
       childWin.once('closed', () => {

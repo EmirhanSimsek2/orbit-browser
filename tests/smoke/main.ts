@@ -69,7 +69,24 @@ test('touchpad pinch visual zoom and Ctrl+wheel zoom work on pages while the she
     }
   };
 
-  // Shell UI must remain locked at 1x so WebContentsView bounds never drift
+  // Shell UI stays locked at 1x while a webpage WebContentsView is attached
+  assert.equal(await setPageScale(shell, 2), 1);
+
+  // Opening an overlay (e.g. Settings modal) detaches views and allows smooth pinch zoom on the shell
+  await orbit('setOverlayOpen(true)');
+  await until('shell pinch unlocked', async () => (await setPageScale(shell, 2)) === 2);
+  assert.equal(await setPageScale(shell, 6), 4);
+
+  // Ctrl+0 resets shell visual zoom inside the overlay while keeping pinch zoom active
+  shell.focus();
+  shell.sendInputEvent({ type: 'keyDown', keyCode: '0', modifiers: ['control'] });
+  shell.sendInputEvent({ type: 'keyUp', keyCode: '0', modifiers: ['control'] });
+  await until('shell visual scale reset', async () => (await shell.executeJavaScript('window.visualViewport.scale', true)) === 1);
+  assert.equal(await setPageScale(shell, 2), 2);
+
+  // Closing the overlay reattaches the webpage and snaps the shell back to 1x (locked)
+  await orbit('setOverlayOpen(false)');
+  await until('shell visual scale locked again', async () => (await shell.executeJavaScript('window.visualViewport.scale', true)) === 1);
   assert.equal(await setPageScale(shell, 2), 1);
 
   // Page allows smooth visual pinch-to-zoom up to 4x and keeps limits across navigations

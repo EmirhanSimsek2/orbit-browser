@@ -1772,3 +1772,63 @@ test('pages enable touchpad pinch-to-zoom, respond to zoom-changed, and reset vi
     cleanup();
   }
 });
+
+test('shell UI unlocks pinch-to-zoom on overlays and new tab pages, and locks at 1x when a page is attached', async () => {
+  const { c, log, open, cleanup } = setup();
+  try {
+    // Initial empty tab (no attached page view): shell unlocks (1, 4)
+    c.syncShellVisualZoom();
+    await tick();
+    assert.deepEqual(log.shellVisualZoom.at(-1), [1, 4]);
+
+    // Attaching a webpage locks shell visual zoom at (1, 1)
+    log.shellVisualZoom.length = 0;
+    open('https://site.example/');
+    await tick();
+    assert.deepEqual(log.shellVisualZoom, [[1, 1]]);
+
+    // Opening Settings / an overlay detaches views and unlocks shell visual zoom (1, 4)
+    log.shellVisualZoom.length = 0;
+    c.setOverlayOpen(true);
+    await tick();
+    assert.deepEqual(log.shellVisualZoom, [[1, 4]]);
+
+    // Ctrl+0 inside an overlay resets shell visual scale back to 1x and keeps (1, 4)
+    log.shellVisualZoom.length = 0;
+    assert.equal(c.handleKeyboardInput(key('0', { code: 'Digit0' }), 'shell'), true);
+    await tick();
+    assert.deepEqual(log.shellVisualZoom, [
+      [1, 1],
+      [1, 4],
+    ]);
+
+    // Closing the overlay reattaches the page and locks shell back to (1, 1)
+    log.shellVisualZoom.length = 0;
+    c.setOverlayOpen(false);
+    await tick();
+    assert.deepEqual(log.shellVisualZoom, [[1, 1]]);
+
+    // Opening and closing an overlay from a New Tab Page resets scale cleanly and keeps (1, 4)
+    c.createTab(undefined, '', true);
+    await tick();
+    assert.deepEqual(log.shellVisualZoom.at(-1), [1, 4]);
+
+    log.shellVisualZoom.length = 0;
+    c.setOverlayOpen(true);
+    await tick();
+    assert.deepEqual(log.shellVisualZoom, [
+      [1, 1],
+      [1, 4],
+    ]);
+
+    log.shellVisualZoom.length = 0;
+    c.setOverlayOpen(false);
+    await tick();
+    assert.deepEqual(log.shellVisualZoom, [
+      [1, 1],
+      [1, 4],
+    ]);
+  } finally {
+    cleanup();
+  }
+});

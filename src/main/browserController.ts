@@ -47,7 +47,7 @@ import { isFiniteNumber } from './ipcSecurity';
 import { createId, MAX_BOOKMARKS, sanitizeSettings, StorageEngine } from './storage';
 import { SessionPolicy } from './sessionPolicy';
 import { ScreenSharePrompt } from './screenShare';
-import { type PageRequest, ViewManager } from './viewManager';
+import { type PageRequest, ViewManager, VISUAL_ZOOM_MAX, VISUAL_ZOOM_MIN } from './viewManager';
 import { routeKeyboardInput } from './shortcutRouter';
 import { showTabContextMenuPopup, showWorkspaceContextMenuPopup } from './menuFactory';
 import {
@@ -146,6 +146,8 @@ export class BrowserController {
   private onStateBroadcast: (state: BrowserState) => void;
   private onBookmarksChanged: (bookmarks: BookmarkItem[]) => void;
   private onFocusShell: () => void;
+  private onShellVisualZoomLimits?: (min: number, max: number) => Promise<void> | void;
+  private shellVisualZoomChain = Promise.resolve();
   private onShortcut: (action: string) => void;
   private onToast: (message: string) => void;
   private onFindResult: (result: FindResultState) => void;
@@ -160,6 +162,7 @@ export class BrowserController {
       onStateBroadcast: (state: BrowserState) => void;
       onBookmarksChanged: (bookmarks: BookmarkItem[]) => void;
       onFocusShell: () => void;
+      onShellVisualZoomLimits?: (min: number, max: number) => Promise<void> | void;
       onShortcut: (action: string) => void;
       onToast: (message: string) => void;
       onFindResult: (result: FindResultState) => void;
@@ -175,6 +178,7 @@ export class BrowserController {
     this.onStateBroadcast = hooks.onStateBroadcast;
     this.onBookmarksChanged = hooks.onBookmarksChanged;
     this.onFocusShell = hooks.onFocusShell;
+    this.onShellVisualZoomLimits = hooks.onShellVisualZoomLimits;
     this.onShortcut = hooks.onShortcut;
     this.onToast = hooks.onToast;
     this.onFindResult = hooks.onFindResult;
@@ -251,6 +255,7 @@ export class BrowserController {
         return this.settings.siteZoomFactors[host] ?? 1.0;
       },
       onZoomChanged: (tabId, direction) => void this.setZoom(direction, tabId),
+      onAttachedViewsChanged: () => this.syncShellVisualZoom(),
       onKeyboardInput: (input) => this.handleKeyboardInput(input, 'page'),
       onTabFocused: (tabId) => {
         const ws = this.getActiveWorkspace();
@@ -794,14 +799,41 @@ export class BrowserController {
     this.viewManager.setViewportBounds(bounds);
   }
 
+  /** Allows pinch-to-zoom on shell UI (modals, settings, new tab) only while no WebContentsView is attached. */
+  syncShellVisualZoom(): void {
+    if (!this.onShellVisualZoomLimits) return;
+    const [min, max] = this.viewManager.hasAttachedViews()
+      ? [1, 1]
+      : [VISUAL_ZOOM_MIN, VISUAL_ZOOM_MAX];
+    this.shellVisualZoomChain = this.shellVisualZoomChain
+      .then(() => this.onShellVisualZoomLimits?.(min, max))
+      .catch(() => {});
+  }
+
+  /** Clamps shell visual scale back to 1x, then re-applies the active shell visual-zoom limits. */
+  private resetShellVisualZoom(): void {
+    if (!this.onShellVisualZoomLimits) return;
+    this.shellVisualZoomChain = this.shellVisualZoomChain
+      .then(async () => {
+        await this.onShellVisualZoomLimits?.(1, 1);
+        if (!this.viewManager.hasAttachedViews()) {
+          await this.onShellVisualZoomLimits?.(VISUAL_ZOOM_MIN, VISUAL_ZOOM_MAX);
+        }
+      })
+      .catch(() => {});
+  }
+
   setOverlayOpen(open: boolean, keepShellFocus = false): void {
     const wasOpen = this.viewManager.isOverlayOpen();
+    const hadAttached = this.viewManager.hasAttachedViews();
     this.viewManager.setOverlayOpen(open);
     if (open) {
+      if (!wasOpen && !hadAttached) this.resetShellVisualZoom();
       this.onFocusShell();
       return;
     }
     this.syncActiveView();
+    if (wasOpen && !this.viewManager.hasAttachedViews()) this.resetShellVisualZoom();
     if (wasOpen && !keepShellFocus) this.focusActivePage();
   }
 
@@ -2569,7 +2601,13 @@ export class BrowserController {
       cycleTab: (dir) => whenVisible(() => this.cycleTab(dir))(),
       goBack: whenVisible(() => this.goBack()),
       goForward: whenVisible(() => this.goForward()),
-      zoom: (action) => whenVisible(() => void this.setZoom(action))(),
+      zoom: (action) => {
+        if (action === 'reset' && (this.viewManager.isOverlayOpen() || !this.viewManager.hasAttachedViews())) {
+          this.resetShellVisualZoom();
+          return;
+        }
+        whenVisible(() => void this.setZoom(action))();
+      },
       toggleDevTools: () => this.openDevTools(),
     }, { leaveCtrlKToPages: this.settings.leaveCtrlKToPages });
   }
