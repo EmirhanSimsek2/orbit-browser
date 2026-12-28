@@ -1,5 +1,7 @@
-import { useCallback, useLayoutEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
+import type { ThemeMode } from '../shared/types';
 import { ipcErrorText } from './ipcError';
+import { resolveThemeMode, SYSTEM_DARK_MEDIA_QUERY, systemPrefersDark } from './themeDom';
 
 /** A callback whose identity never changes but which always runs the latest closure (for memoised children). */
 export function useStableCallback<A extends unknown[], R>(fn: (...args: A) => R): (...args: A) => R {
@@ -50,4 +52,21 @@ export function useOptimisticNumber() {
   }, []);
 
   return { local, preview, commit };
+}
+
+/** Resolves `mode` to `'dark' | 'light'` and tracks OS theme changes while `'system'` is active. */
+export function useResolvedThemeMode(mode: ThemeMode): 'dark' | 'light' {
+  const [prefersDark, setPrefersDark] = useState(systemPrefersDark);
+
+  useEffect(() => {
+    if (mode !== 'system') return;
+    if (typeof window === 'undefined' || typeof window.matchMedia !== 'function') return;
+    const mq = window.matchMedia(SYSTEM_DARK_MEDIA_QUERY);
+    setPrefersDark(mq.matches);
+    const onChange = (e: MediaQueryListEvent) => setPrefersDark(e.matches);
+    mq.addEventListener('change', onChange);
+    return () => mq.removeEventListener('change', onChange);
+  }, [mode]);
+
+  return resolveThemeMode(mode, prefersDark);
 }

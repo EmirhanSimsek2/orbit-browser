@@ -3,6 +3,7 @@ import { Monitor, Moon, Palette, Sun } from 'lucide-react';
 import type { ThemeMode, Workspace, WorkspaceAppearance } from '../../../shared/types';
 import { RITIM_PALETTES } from '../../../shared/themeModel';
 import { ZOOM_STEPS } from '../../../shared/zoom';
+import { useResolvedThemeMode } from '../../hooks';
 import { Switch } from '../Switch';
 import { RemovableChips, SettingGroup, SettingRow, useSettings } from './parts';
 
@@ -23,6 +24,7 @@ export const AppearanceSection: React.FC<AppearanceSectionProps> = ({ workspace,
   const { settings, update, run } = useSettings();
   const { appearance } = workspace;
   const { customTheme } = appearance;
+  const resolvedMode = useResolvedThemeMode(appearance.mode);
 
   const setAppearance = (next: WorkspaceAppearance) =>
     void run('Tema kaydedilemedi.', () => window.orbit.updateWorkspace({ id: workspace.id, appearance: next }));
@@ -59,7 +61,7 @@ export const AppearanceSection: React.FC<AppearanceSectionProps> = ({ workspace,
           below={
             <div className="palette-grid">
               {RITIM_PALETTES.map((p) => {
-                const isLight = appearance.mode === 'light';
+                const isLight = resolvedMode === 'light';
                 const selected = appearance.palette === p.id && !customTheme.bg && !customTheme.paper;
                 return (
                   <button

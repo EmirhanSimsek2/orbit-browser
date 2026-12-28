@@ -1,17 +1,30 @@
-import type { WorkspaceAppearance } from '../shared/types';
+import type { ThemeMode, WorkspaceAppearance } from '../shared/types';
 import { computeCustomThemeVars, CUSTOM_CSS_VAR_KEYS } from '../shared/themeModel';
+
+export const SYSTEM_DARK_MEDIA_QUERY = '(prefers-color-scheme: dark)';
+
+export function systemPrefersDark(): boolean {
+  return (
+    typeof window !== 'undefined' &&
+    typeof window.matchMedia === 'function' &&
+    window.matchMedia(SYSTEM_DARK_MEDIA_QUERY).matches
+  );
+}
+
+/** Resolves `'system'` against the OS preference into `'dark'` or `'light'`. */
+export function resolveThemeMode(
+  mode: ThemeMode,
+  prefersDark: boolean = systemPrefersDark()
+): 'dark' | 'light' {
+  return mode === 'system' ? (prefersDark ? 'dark' : 'light') : mode;
+}
 
 export function applyWorkspaceAppearanceToRoot(
   appearance: WorkspaceAppearance,
   root: HTMLElement = document.documentElement
 ): void {
   if (!root || !root.style) return;
-  const prefersDark =
-    typeof window !== 'undefined' &&
-    typeof window.matchMedia === 'function' &&
-    window.matchMedia('(prefers-color-scheme: dark)').matches;
-  const resolvedMode =
-    appearance.mode === 'system' ? (prefersDark ? 'dark' : 'light') : appearance.mode;
+  const resolvedMode = resolveThemeMode(appearance.mode);
 
   root.dataset.palette = appearance.palette;
   root.dataset.theme = resolvedMode;

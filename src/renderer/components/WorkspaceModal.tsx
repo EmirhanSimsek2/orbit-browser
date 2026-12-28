@@ -44,7 +44,7 @@ import {
   STUDIO_SWATCHES,
 } from '../../shared/themeModel';
 import { trimIcon } from '../../shared/text';
-import { useActionRunner } from '../hooks';
+import { useActionRunner, useResolvedThemeMode } from '../hooks';
 import { Dialog } from './Dialog';
 import { handleTabListKeys } from '../tabListKeys';
 import { Switch } from './Switch';
@@ -117,6 +117,7 @@ export const WorkspaceModal: React.FC<WorkspaceModalProps> = ({
   const [saving, setSaving] = useState(false);
   const { error, setError, run } = useActionRunner();
   const [confirmDiscard, setConfirmDiscard] = useState(false);
+  const resolvedMode = useResolvedThemeMode(appearance.mode);
   const fieldId = useId();
 
   const padRef = useRef<HTMLDivElement | null>(null);
@@ -717,7 +718,7 @@ export const WorkspaceModal: React.FC<WorkspaceModalProps> = ({
 
             <div className="palette-grid">
               {RITIM_PALETTES.map((p) => {
-                const isLight = appearance.mode === 'light';
+                const isLight = resolvedMode === 'light';
                 const selected = appearance.palette === p.id && !ct.bg && !ct.paper;
                 return (
                   <button

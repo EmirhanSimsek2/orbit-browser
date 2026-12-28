@@ -17,6 +17,7 @@ import { bookmarkUrlKey as bookmarkKey } from '../src/shared/urlKey';
 import { describeTabError } from '../src/renderer/netErrors';
 import { shareState } from '../src/renderer/stateSharing';
 import { completionText, moveSelection } from '../src/renderer/suggestionNav';
+import { resolveThemeMode } from '../src/renderer/themeDom';
 
 const AA_TEXT = 4.5;
 const AA_NON_TEXT = 3;
@@ -258,4 +259,13 @@ test('shareState: unchanged tabs keep their identity, changed ones are replaced'
 
   const reordered = shareState(prev, make([tab('2', 'B'), tab('1', 'A')]));
   assert.deepEqual(reordered.tabs.map((t) => t.id), ['2', '1']);
+});
+
+test('resolveThemeMode: explicit modes stay fixed and system follows prefersDark', () => {
+  assert.equal(resolveThemeMode('dark', false), 'dark');
+  assert.equal(resolveThemeMode('dark', true), 'dark');
+  assert.equal(resolveThemeMode('light', false), 'light');
+  assert.equal(resolveThemeMode('light', true), 'light');
+  assert.equal(resolveThemeMode('system', true), 'dark');
+  assert.equal(resolveThemeMode('system', false), 'light');
 });
