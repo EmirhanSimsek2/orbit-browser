@@ -1,5 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import crypto from 'node:crypto';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -1813,4 +1814,64 @@ test('D10: readPasswordCsvFile decodes Windows-1254 Turkish files and keeps UTF-
   } finally {
     cleanup();
   }
+});
+
+test('D11: encrypted backup opens N=131072, rejects >128 MiB as invalid-format, and keeps wrong-passphrase distinct', async () => {
+  const passphrase = 'uzun-yedek-parolasi-123';
+  const entry = { origin: 'https://vault.example', username: 'ali', password: SECRET };
+  const salt = crypto.randomBytes(16);
+  const iv = crypto.randomBytes(12);
+  const N = 131_072;
+  const r = 8;
+  const p = 1;
+  const key = crypto.scryptSync(passphrase, salt, 32, { N, r, p, maxmem: 160 * 1024 * 1024 });
+  const cipher = crypto.createCipheriv('aes-256-gcm', key, iv);
+  cipher.setAAD(Buffer.from('orbit-passwords-v1', 'utf-8'));
+  const ciphertext = Buffer.concat([
+    cipher.update(Buffer.from(JSON.stringify({ version: 1, entries: [entry] }), 'utf-8')),
+    cipher.final(),
+  ]);
+  const tag = cipher.getAuthTag();
+
+  const validHighN = JSON.stringify({
+    format: 'orbit-passwords-encrypted',
+    version: 1,
+    kdf: 'scrypt',
+    kdfParams: { N, r, p, salt: salt.toString('base64') },
+    cipher: 'aes-256-gcm',
+    iv: iv.toString('base64'),
+    tag: tag.toString('base64'),
+    ciphertext: ciphertext.toString('base64'),
+  });
+
+  // N = 131072, r = 8 (128 MiB) opens with the right passphrase
+  const opened = await decryptPasswordBackup(validHighN, passphrase);
+  assert.equal(opened.ok, true);
+  if (opened.ok) {
+    assert.equal(opened.entries.length, 1);
+    assert.deepEqual(
+      { origin: opened.entries[0].origin, username: opened.entries[0].username, password: opened.entries[0].password },
+      entry
+    );
+  }
+
+  // Wrong passphrase still reports wrong-passphrase
+  assert.deepEqual(await decryptPasswordBackup(validHighN, 'yanlis-parola-999'), {
+    ok: false,
+    reason: 'wrong-passphrase',
+  });
+
+  // Above 128 MiB working memory (128 * 131072 * 16 = 256 MiB) reports invalid-format, never wrong-passphrase
+  const aboveLimit = JSON.stringify({
+    ...JSON.parse(validHighN),
+    kdfParams: { N: 131_072, r: 16, p: 1, salt: salt.toString('base64') },
+  });
+  assert.deepEqual(await decryptPasswordBackup(aboveLimit, passphrase), {
+    ok: false,
+    reason: 'invalid-format',
+  });
+
+  // Orbit's own backups stay at N = 32768
+  const ownRaw = await encryptPasswordBackup([entry], passphrase);
+  assert.equal(JSON.parse(ownRaw).kdfParams.N, 32_768);
 });

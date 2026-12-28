@@ -227,7 +227,8 @@ const BACKUP_AAD = Buffer.from('orbit-passwords-v1', 'utf-8');
 const SCRYPT_N = 32_768;
 const SCRYPT_R = 8;
 const SCRYPT_P = 1;
-const SCRYPT_MAXMEM = 64 * 1024 * 1024;
+const MAX_SCRYPT_WORKING_BYTES = 128 * 1024 * 1024;
+const SCRYPT_MAXMEM = 160 * 1024 * 1024;
 const MAX_ALLOWED_SCRYPT_N = 131_072;
 
 interface EncryptedBackupEnvelope {
@@ -308,7 +309,16 @@ export async function decryptPasswordBackup(
   }
   const { N, r, p } = env.kdfParams;
   const isPowerOfTwo = (n: number) => Number.isInteger(n) && n >= 1024 && n <= MAX_ALLOWED_SCRYPT_N && (n & (n - 1)) === 0;
-  if (!isPowerOfTwo(N) || !Number.isInteger(r) || r < 1 || r > 16 || !Number.isInteger(p) || p < 1 || p > 4) {
+  if (
+    !isPowerOfTwo(N) ||
+    !Number.isInteger(r) ||
+    r < 1 ||
+    r > 16 ||
+    !Number.isInteger(p) ||
+    p < 1 ||
+    p > 4 ||
+    128 * N * r > MAX_SCRYPT_WORKING_BYTES
+  ) {
     return { ok: false, reason: 'invalid-format' };
   }
   const salt = Buffer.from(env.kdfParams.salt, 'base64');
@@ -319,9 +329,15 @@ export async function decryptPasswordBackup(
     return { ok: false, reason: 'invalid-format' };
   }
 
+  let key: Buffer;
+  try {
+    key = await deriveKey(passphrase, salt, N, r, p);
+  } catch {
+    return { ok: false, reason: 'invalid-format' };
+  }
+
   let plaintext: string;
   try {
-    const key = await deriveKey(passphrase, salt, N, r, p);
     const decipher = crypto.createDecipheriv('aes-256-gcm', key, iv);
     decipher.setAAD(BACKUP_AAD);
     decipher.setAuthTag(tag);
