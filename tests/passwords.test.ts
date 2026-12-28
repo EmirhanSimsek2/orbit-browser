@@ -6,6 +6,7 @@ import path from 'node:path';
 import type { BaseWindow as ElectronWindow } from 'electron';
 import { BaseWindow, clipboard, ipcRenderer, safeStorage, stub, type StubWebContents } from './electronStub';
 import { BrowserController } from '../src/main/browserController';
+import { PasswordManager } from '../src/main/passwordManager';
 import { PasswordStore, toLoginOrigin } from '../src/main/passwordStore';
 import {
   auditPasswords,
@@ -1672,6 +1673,102 @@ test('O4: 2FA codes require verification, fail closed, cache per entry for 2 min
     verification.result = 'cancelled';
     assert.deepEqual(await c.getPasswordTotp(a.id), { status: 'cancelled' });
     assert.equal(promptCount, 7);
+  } finally {
+    cleanup();
+  }
+});
+
+test('D7: matchingAccounts caches per origin, protects copies, and invalidates on save/edit/delete/import/load', async (t) => {
+  stub.reset();
+  const { dir, cleanup } = tempDir();
+  try {
+    const store = new PasswordStore(dir);
+    await store.save('https://alpha.example', 'ali', SECRET);
+    const manager = new PasswordManager(store, {
+      isSavingEnabled: () => true,
+      onOffersChanged: () => undefined,
+      onToast: () => undefined,
+    });
+    const fakeWc = (origin: string) =>
+      ({
+        isDestroyed: () => false,
+        mainFrame: { url: `${origin}/login`, origin },
+        ipc: { on: () => undefined },
+        on: () => undefined,
+        once: () => undefined,
+        send: () => undefined,
+      }) as unknown as import('electron').WebContents;
+
+    manager.attach('tab-1', fakeWc('https://alpha.example'));
+    const listSpy = t.mock.method(store, 'list');
+
+    // First lookup scans once; repeated lookups for the same origin reuse cache
+    const first = manager.getAccounts('tab-1');
+    assert.equal(first.length, 1);
+    assert.equal(first[0].username, 'ali');
+    assert.equal(listSpy.mock.callCount(), 1);
+
+    // Mutating returned array or object cannot corrupt the cache
+    first[0].username = 'tampered';
+    first.push({ id: 'fake', username: 'evil', origin: 'https://alpha.example' });
+
+    const second = manager.getAccounts('tab-1');
+    assert.equal(listSpy.mock.callCount(), 1, 'same origin must not rescan store');
+    assert.equal(second.length, 1);
+    assert.equal(second[0].username, 'ali');
+
+    // Save invalidates cache
+    await store.save('https://alpha.example', 'veli', SECRET);
+    const afterSave = manager.getAccounts('tab-1');
+    assert.equal(listSpy.mock.callCount(), 2);
+    assert.deepEqual(afterSave.map((a) => a.username), ['ali', 'veli']);
+
+    // Edit (update) invalidates cache
+    const veliId = afterSave.find((a) => a.username === 'veli')!.id;
+    const updated = await store.update(veliId, { origin: 'https://alpha.example', username: 'veli-2' });
+    assert.equal(updated.ok, true);
+    const afterEdit = manager.getAccounts('tab-1');
+    assert.equal(listSpy.mock.callCount(), 3);
+    assert.deepEqual(afterEdit.map((a) => a.username), ['ali', 'veli-2']);
+
+    // Delete invalidates cache
+    assert.equal(store.delete(veliId), true);
+    const afterDelete = manager.getAccounts('tab-1');
+    assert.equal(listSpy.mock.callCount(), 4);
+    assert.deepEqual(afterDelete.map((a) => a.username), ['ali']);
+
+    // Batch import invalidates cache
+    const imported = await store.importMany([
+      { origin: 'https://alpha.example', username: 'ayse', password: SECRET },
+    ]);
+    assert.equal(imported.ok, true);
+    const afterImport = manager.getAccounts('tab-1');
+    assert.equal(listSpy.mock.callCount(), 5);
+    assert.deepEqual(afterImport.map((a) => a.username), ['ali', 'ayse']);
+
+    // Late reload after an initially locked passwords.json invalidates and returns fresh entries
+    const savedRaw = fs.readFileSync(store.filePath, 'utf-8');
+    const dir2 = fs.mkdtempSync(path.join(os.tmpdir(), 'orbit-passwords-lock-'));
+    try {
+      const target = path.join(dir2, 'passwords.json');
+      fs.mkdirSync(target); // simulates unreadable/locked file on startup
+      const lateStore = new PasswordStore(dir2);
+      const lateManager = new PasswordManager(lateStore, {
+        isSavingEnabled: () => true,
+        onOffersChanged: () => undefined,
+        onToast: () => undefined,
+      });
+      lateManager.attach('tab-2', fakeWc('https://alpha.example'));
+      assert.deepEqual(lateManager.getAccounts('tab-2'), []);
+
+      // Unlock and place saved file on disk: next lookup loads it and returns fresh results
+      fs.rmdirSync(target);
+      fs.writeFileSync(target, savedRaw);
+      const afterReload = lateManager.getAccounts('tab-2');
+      assert.deepEqual(afterReload.map((a) => a.username), ['ali', 'ayse']);
+    } finally {
+      fs.rmSync(dir2, { recursive: true, force: true });
+    }
   } finally {
     cleanup();
   }

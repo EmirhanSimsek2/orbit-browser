@@ -14,6 +14,8 @@ const SAVE_OFFER_MS = 60_000;
 const SAVE_OFFER_TTL_MS = 5 * 60_000;
 const MAX_USERNAME_LENGTH = 320;
 const MAX_PASSWORD_LENGTH = 1024;
+/** Upper bound on cached page-origin lookups; entries hold metadata only (no secrets). */
+const MAX_MATCH_CACHE_ORIGINS = 128;
 
 interface Login {
   origin: string;
@@ -42,6 +44,7 @@ interface PageLogins {
  */
 export class PasswordManager {
   private pages = new Map<string, PageLogins>();
+  private matchCache = new Map<string, ReadonlyArray<Readonly<PasswordAccountOption>>>();
 
   constructor(
     private store: PasswordStore,
@@ -50,7 +53,9 @@ export class PasswordManager {
       onOffersChanged: () => void;
       onToast: (message: string) => void;
     }
-  ) {}
+  ) {
+    this.store.onEntriesChanged(() => this.matchCache.clear());
+  }
 
   attach(tabId: string, wc: WebContents, ownerTabId?: string): void {
     const page: PageLogins = {
@@ -201,6 +206,14 @@ export class PasswordManager {
 
   /** Exact origin matches first, then HTTPS same-eTLD+1 subdomain matches (clearly tagged). */
   private matchingAccounts(pageOrigin: string): PasswordAccountOption[] {
+    if (!this.store.ensureLoaded()) return [];
+    const cached = this.matchCache.get(pageOrigin);
+    if (cached) {
+      // Refresh LRU order and return a fresh copy so callers cannot mutate the cache
+      this.matchCache.delete(pageOrigin);
+      this.matchCache.set(pageOrigin, cached);
+      return cached.map((entry) => ({ ...entry }));
+    }
     const exact: PasswordAccountOption[] = [];
     const sub: PasswordAccountOption[] = [];
     for (const entry of this.store.list()) {
@@ -211,7 +224,13 @@ export class PasswordManager {
         sub.push({ id: entry.id, username: entry.username, origin: entry.origin, isSubdomain: true });
       }
     }
-    return [...exact, ...sub];
+    const combined: ReadonlyArray<Readonly<PasswordAccountOption>> = [...exact, ...sub];
+    if (this.matchCache.size >= MAX_MATCH_CACHE_ORIGINS) {
+      const oldest = this.matchCache.keys().next().value;
+      if (oldest !== undefined) this.matchCache.delete(oldest);
+    }
+    this.matchCache.set(pageOrigin, combined);
+    return combined.map((entry) => ({ ...entry }));
   }
 
   /** What to ask above the pages on screen. Never contains a password. */

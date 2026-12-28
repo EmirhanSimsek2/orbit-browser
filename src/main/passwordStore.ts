@@ -108,6 +108,7 @@ export class PasswordStore {
   /** False while the file is locked: nothing may be written then, or the saved logins would be lost. */
   private loaded = false;
   private backupStale = false;
+  private entryChangeListeners = new Set<() => void>();
   /** For the user: why saved logins are missing or came from the backup. */
   notice: string | null = null;
 
@@ -115,6 +116,21 @@ export class PasswordStore {
     this.filePath = path.join(dataDir, 'passwords.json');
     this.backupPath = `${this.filePath}.bak`;
     this.load();
+  }
+
+  /** Subscribes to any change in stored entries (save, edit, delete, import, or initial/late load). */
+  onEntriesChanged(listener: () => void): () => void {
+    this.entryChangeListeners.add(listener);
+    return () => this.entryChangeListeners.delete(listener);
+  }
+
+  /** Retries loading the file if it was locked earlier; cheap boolean check once loaded. */
+  ensureLoaded(): boolean {
+    return this.load([]);
+  }
+
+  private notifyEntriesChanged(): void {
+    for (const listener of this.entryChangeListeners) listener();
   }
 
   private load(retryDelaysMs?: readonly number[]): boolean {
@@ -137,6 +153,7 @@ export class PasswordStore {
       if (!quarantineCorruptFile(target)) return false;
     }
     this.loaded = true;
+    this.notifyEntriesChanged();
     this.notice = !corrupt
       ? null
       : this.data.entries.length > 0
@@ -186,6 +203,7 @@ export class PasswordStore {
       return false;
     }
     this.data = next;
+    if (patch.entries !== undefined) this.notifyEntriesChanged();
     this.writeBackup(serialized);
     return true;
   }
