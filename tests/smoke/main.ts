@@ -122,9 +122,15 @@ test('touchpad pinch visual zoom and Ctrl+wheel zoom work on pages while the she
   await orbit(`setZoom('reset', ${JSON.stringify(tab.id)})`);
 });
 
-/** Real key presses, so the page sees trusted events. */
+/**
+ * Real key presses, so the page sees trusted events. Keys sent to a page without keyboard focus are lost, and
+ * another window can take the focus for a moment, so this waits for it.
+ */
 async function type(wc: WebContents, text: string): Promise<void> {
-  wc.focus();
+  await until('keyboard focus', () => {
+    wc.focus();
+    return wc.executeJavaScript('document.hasFocus()');
+  });
   for (const keyCode of text) {
     wc.sendInputEvent({ type: 'keyDown', keyCode });
     wc.sendInputEvent({ type: 'char', keyCode });
