@@ -4,6 +4,7 @@ import '../../src/main/index';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import http from 'node:http';
+import path from 'node:path';
 import type { AddressInfo } from 'node:net';
 import { app, BrowserWindow, webContents, type WebContents } from 'electron';
 import type { BrowserState, DefaultBrowserResult, DefaultBrowserStatus, Tab } from '../../src/shared/types';
@@ -387,6 +388,37 @@ test('opening the edit form of the last of many passwords scrolls it into view, 
   shell.sendInputEvent({ type: 'keyDown', keyCode: 'Escape' });
   shell.sendInputEvent({ type: 'keyUp', keyCode: 'Escape' });
   await until('settings closed', () => ui(`!document.querySelector('.settings-page')`));
+});
+
+test('a resized main window is saved in the temporary profile', async () => {
+  const win = BrowserWindow.fromWebContents(shell)!;
+  const before = win.getBounds();
+  win.setBounds({ x: before.x, y: before.y, width: 1080, height: 720 });
+  const actual = win.getBounds();
+  assert.ok(actual.width !== before.width || actual.height !== before.height, 'window should have resized');
+
+  const localStatePath = path.join(app.getPath('userData'), 'Local State');
+  await until(
+    'window state saved in Local State',
+    () => {
+      if (!fs.existsSync(localStatePath)) return false;
+      try {
+        const raw = JSON.parse(fs.readFileSync(localStatePath, 'utf-8')) as {
+          windowStates?: Record<string, { left: number; right: number; top: number; bottom: number }>;
+        };
+        const saved = raw.windowStates?.['orbit-main'];
+        if (!saved) return false;
+        return (
+          Math.abs(saved.right - saved.left - actual.width) <= 2 &&
+          Math.abs(saved.bottom - saved.top - actual.height) <= 2
+        );
+      } catch {
+        return false;
+      }
+    },
+    15_000
+  );
+  win.setBounds(before);
 });
 
 test('a registration of a moved Orbit is repaired at the start, and from the settings', async () => {

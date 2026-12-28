@@ -154,6 +154,9 @@ function createWindow(): void {
   allowedRendererPath = normalizeFilePathForCompare(rendererPath);
 
   mainWindow = new BrowserWindow({
+    // Electron 45 experimental option: persists window bounds and maximized state across restarts
+    name: 'orbit-main',
+    windowStatePersistence: true,
     width: 1380,
     height: 860,
     minWidth: 920,
@@ -169,6 +172,15 @@ function createWindow(): void {
       sandbox: true,
     },
   });
+
+  // Closing Orbit during a fullscreen video saves fullscreen=true; always leave fullscreen at start
+  const exitRestoredFullscreen = () => {
+    if (mainWindow && !mainWindow.isDestroyed() && mainWindow.isFullScreen()) {
+      mainWindow.setFullScreen(false);
+    }
+  };
+  exitRestoredFullscreen();
+  mainWindow.once('persisted-state-restored', exitRestoredFullscreen);
 
   // P0: Lock main UI window so external links/files can NEVER navigate it and gain window.orbit access
   mainWindow.webContents.on('will-navigate', (event, targetUrl) => {
