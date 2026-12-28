@@ -1,4 +1,4 @@
-import React, { forwardRef, useEffect, useMemo, useState } from 'react';
+import React, { forwardRef, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { Bookmark, ExternalLink, FolderOpen, Globe, RotateCcw, RotateCw, Trash2, Upload, X } from 'lucide-react';
 import type { BookmarkItem, ClosedTabItem, DownloadItemState, HistoryItem } from '../../shared/types';
 import { matchesSearch } from '../../shared/text';
@@ -178,26 +178,88 @@ interface HistoryDrawerProps {
   onToast?: (msg: string) => void;
 }
 
+export interface HistoryDayGroup {
+  key: string;
+  label: string;
+  items: HistoryItem[];
+}
+
+function localDayKey(date: Date): string {
+  return `${date.getFullYear()}-${String(date.getMonth() + 1).padStart(2, '0')}-${String(date.getDate()).padStart(2, '0')}`;
+}
+
+/** Local-time day heading for history items: "Bugün", "Dün", or a Turkish calendar date. */
+export function formatHistoryDayLabel(timestamp: number, now: number = Date.now()): string {
+  const itemDate = new Date(timestamp);
+  const nowDate = new Date(now);
+  const todayStart = new Date(nowDate.getFullYear(), nowDate.getMonth(), nowDate.getDate()).getTime();
+  const yesterdayStart = new Date(nowDate.getFullYear(), nowDate.getMonth(), nowDate.getDate() - 1).getTime();
+  const itemStart = new Date(itemDate.getFullYear(), itemDate.getMonth(), itemDate.getDate()).getTime();
+
+  if (itemStart === todayStart) return 'Bugün';
+  if (itemStart === yesterdayStart) return 'Dün';
+
+  const sameYear = itemDate.getFullYear() === nowDate.getFullYear();
+  return itemDate.toLocaleDateString('tr-TR', {
+    day: 'numeric',
+    month: 'long',
+    ...(sameYear ? {} : { year: 'numeric' }),
+  });
+}
+
+/** Groups chronologically sorted history items by local calendar day. */
+export function groupHistoryByDay(items: ReadonlyArray<HistoryItem>, now: number = Date.now()): HistoryDayGroup[] {
+  const groups: HistoryDayGroup[] = [];
+  let current: HistoryDayGroup | null = null;
+  for (const item of items) {
+    const key = localDayKey(new Date(item.lastVisitedAt));
+    if (!current || current.key !== key) {
+      current = { key, label: formatHistoryDayLabel(item.lastVisitedAt, now), items: [] };
+      groups.push(current);
+    }
+    current.items.push(item);
+  }
+  return groups;
+}
+
 /** Visited pages of the workspace, and the tabs that were closed last. */
 export const HistoryDrawer = forwardRef<HTMLDivElement, HistoryDrawerProps>(function HistoryDrawer(
   { workspaceId, tabCount, view, onViewChange, onOpened, onClose, onToast },
   ref
 ) {
   const [historyItems, setHistoryItems] = useState<HistoryItem[]>([]);
+  const [hasMoreHistory, setHasMoreHistory] = useState(false);
   const [closedItems, setClosedItems] = useState<ClosedTabItem[]>([]);
   const [listLimit, setListLimit] = useState(1); // pages shown
+  const drawerNodeRef = useRef<HTMLDivElement | null>(null);
+  const pendingScrollTopRef = useRef<number | null>(null);
+
+  const setDrawerRef = useCallback(
+    (node: HTMLDivElement | null) => {
+      drawerNodeRef.current = node;
+      if (typeof ref === 'function') ref(node);
+      else if (ref) ref.current = node;
+    },
+    [ref]
+  );
 
   useEffect(() => {
     setListLimit(1);
-  }, [view, workspaceId]);
+    pendingScrollTopRef.current = null;
+  }, [view.tab, view.query, workspaceId]);
 
-  // Refresh History / Closed Tabs when the query or the tabs change
+  const requestedHistoryCount = listLimit * HISTORY_PAGE;
+
+  // Refresh History / Closed Tabs when the query, page limit, or tabs change
   useEffect(() => {
     let active = true;
     const load = async () => {
       if (view.tab === 'history') {
-        const list = await window.orbit.getHistory(view.query, workspaceId);
-        if (active) setHistoryItems(list);
+        const list = await window.orbit.getHistory(view.query, workspaceId, requestedHistoryCount + 1);
+        if (active) {
+          setHasMoreHistory(list.length > requestedHistoryCount);
+          setHistoryItems(list.slice(0, requestedHistoryCount));
+        }
       } else {
         const list = await window.orbit.getClosedTabs();
         if (active) setClosedItems(list);
@@ -209,10 +271,61 @@ export const HistoryDrawer = forwardRef<HTMLDivElement, HistoryDrawerProps>(func
     return () => {
       active = false;
     };
-  }, [view.tab, view.query, workspaceId, tabCount, onToast]);
+  }, [view.tab, view.query, workspaceId, tabCount, requestedHistoryCount, onToast]);
+
+  // Keep scroll position when loading more history rows
+  useLayoutEffect(() => {
+    if (pendingScrollTopRef.current !== null && drawerNodeRef.current) {
+      drawerNodeRef.current.scrollTop = pendingScrollTopRef.current;
+      pendingScrollTopRef.current = null;
+    }
+  }, [historyItems]);
+
+  const isSearching = view.query.trim().length > 0;
+  const groupedHistory = useMemo(
+    () => (isSearching ? [] : groupHistoryByDay(historyItems)),
+    [isSearching, historyItems]
+  );
+
+  const renderHistoryRow = (item: HistoryItem) => (
+    <div key={item.url} className="history-item">
+      <button
+        type="button"
+        className="history-row"
+        title={item.url}
+        onClick={() => {
+          void window.orbit.createTab(workspaceId, item.url, true);
+          onOpened();
+        }}
+      >
+        {item.favicon ? (
+          <img className="tab-favicon" src={item.favicon} alt="" />
+        ) : (
+          <Globe size={12} />
+        )}
+        <span className="history-title">{item.title}</span>
+      </button>
+      <button
+        type="button"
+        className="tab-mini"
+        aria-label={`${item.title} kaydını geçmişten sil`}
+        title="Geçmişten sil"
+        onClick={async () => {
+          try {
+            await window.orbit.deleteHistoryEntry(item.url, workspaceId);
+            setHistoryItems((items) => items.filter((i) => i.url !== item.url));
+          } catch {
+            onToast?.('Geçmiş kaydı silinemedi.');
+          }
+        }}
+      >
+        <X size={11} />
+      </button>
+    </div>
+  );
 
   return (
-    <DrawerFrame ref={ref} maxHeight={260} onClose={onClose}>
+    <DrawerFrame ref={setDrawerRef} maxHeight={260} onClose={onClose}>
       <div className="downloads-head">
         <div className="segmented" style={{ padding: 2 }}>
           <button
@@ -244,7 +357,10 @@ export const HistoryDrawer = forwardRef<HTMLDivElement, HistoryDrawerProps>(func
               onClick={async () => {
                 try {
                   // Main asks for confirmation; false means the user kept the history
-                  if (await window.orbit.clearWorkspaceHistory(workspaceId)) setHistoryItems([]);
+                  if (await window.orbit.clearWorkspaceHistory(workspaceId)) {
+                    setHistoryItems([]);
+                    setHasMoreHistory(false);
+                  }
                 } catch {
                   onToast?.('Geçmiş temizlenemedi.');
                 }
@@ -269,46 +385,25 @@ export const HistoryDrawer = forwardRef<HTMLDivElement, HistoryDrawerProps>(func
           />
           {historyItems.length === 0 ? (
             <div className="download-meta">Kayıtlı geçmiş yok.</div>
+          ) : isSearching ? (
+            historyItems.map(renderHistoryRow)
           ) : (
-            historyItems.slice(0, listLimit * HISTORY_PAGE).map((item) => (
-              <div key={item.url} className="history-item">
-                <button
-                  type="button"
-                  className="history-row"
-                  title={item.url}
-                  onClick={() => {
-                    void window.orbit.createTab(workspaceId, item.url, true);
-                    onOpened();
-                  }}
-                >
-                  {item.favicon ? (
-                    <img className="tab-favicon" src={item.favicon} alt="" />
-                  ) : (
-                    <Globe size={12} />
-                  )}
-                  <span className="history-title">{item.title}</span>
-                </button>
-                <button
-                  type="button"
-                  className="tab-mini"
-                  aria-label={`${item.title} kaydını geçmişten sil`}
-                  title="Geçmişten sil"
-                  onClick={async () => {
-                    try {
-                      await window.orbit.deleteHistoryEntry(item.url, workspaceId);
-                      setHistoryItems((items) => items.filter((i) => i.url !== item.url));
-                    } catch {
-                      onToast?.('Geçmiş kaydı silinemedi.');
-                    }
-                  }}
-                >
-                  <X size={11} />
-                </button>
-              </div>
+            groupedHistory.map((group) => (
+              <React.Fragment key={group.key}>
+                <div className="history-day-heading">{group.label}</div>
+                {group.items.map(renderHistoryRow)}
+              </React.Fragment>
             ))
           )}
-          {historyItems.length > listLimit * HISTORY_PAGE && (
-            <MoreButton onClick={() => setListLimit((n) => n + 1)} />
+          {hasMoreHistory && (
+            <MoreButton
+              onClick={() => {
+                if (drawerNodeRef.current) {
+                  pendingScrollTopRef.current = drawerNodeRef.current.scrollTop;
+                }
+                setListLimit((n) => n + 1);
+              }}
+            />
           )}
         </>
       ) : closedItems.length === 0 ? (

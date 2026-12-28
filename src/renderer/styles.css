@@ -3170,6 +3170,13 @@ select:focus-visible,
   transition: background 0.12s ease;
 }
 
+.history-day-heading {
+  font-size: var(--fs-xs);
+  font-weight: 600;
+  color: var(--muted);
+  padding: 6px 8px 2px;
+}
+
 .history-item {
   display: flex;
   align-items: center;

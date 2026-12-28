@@ -8,12 +8,14 @@ import type { BaseWindow as ElectronWindow, Input } from 'electron';
 import { BaseWindow, dialog, stub, type StubWebContents } from './electronStub';
 import { key, setup, tick } from './controllerSetup';
 import { AdblockEngine } from '../src/main/adblockEngine';
-import { BrowserController } from '../src/main/browserController';
+import { BrowserController, resolveHistoryLimit } from '../src/main/browserController';
+import { MAX_HISTORY_PER_SCOPE } from '../src/main/historyStore';
 import { SessionPolicy } from '../src/main/sessionPolicy';
 import { createInitialState, StorageEngine } from '../src/main/storage';
 import { formatAuthPopupWindowTitle, isRunnableFile, SlidingWindowLimiter } from '../src/main/tabPolicy';
 import { formatExternalUrlForPrompt, formatSiteForPrompt, isPrivateHost } from '../src/main/urlUtils';
 import { visibleAuthRequests } from '../src/renderer/components/AuthDialog';
+import { groupHistoryByDay } from '../src/renderer/components/SidebarDrawers';
 import { PAGE_IPC } from '../src/shared/ipc';
 import type { AuthPromptRequest, BookmarkItem, ScreenShareRequest, Tab } from '../src/shared/types';
 
@@ -1988,4 +1990,66 @@ test('O3: popup window handles will-prevent-unload with stay/leave dialog parent
   } finally {
     cleanup();
   }
+});
+
+test('O7: getHistory validates limit, serves more than 60 entries, and groups history by local day around midnight', () => {
+  assert.equal(resolveHistoryLimit(undefined), 60);
+  assert.equal(resolveHistoryLimit(1), 1);
+  assert.equal(resolveHistoryLimit(75), 75);
+  assert.equal(resolveHistoryLimit(MAX_HISTORY_PER_SCOPE), MAX_HISTORY_PER_SCOPE);
+  assert.equal(resolveHistoryLimit(MAX_HISTORY_PER_SCOPE + 500), MAX_HISTORY_PER_SCOPE);
+  for (const bad of [0, -1, 1.5, Number.NaN, Number.POSITIVE_INFINITY, '25', null, {}]) {
+    assert.equal(resolveHistoryLimit(bad), 60, String(bad));
+  }
+
+  const { c, open, cleanup } = setup();
+  try {
+    const wsId = c.getState().activeWorkspaceId;
+    const { wc } = open('https://page-0.example/');
+    for (let i = 1; i < 75; i++) {
+      wc.commit(`https://page-${i}.example/`);
+    }
+    assert.equal(c.getHistory('', wsId).length, 60, 'default limit is 60');
+    assert.equal(c.getHistory('', wsId, 26).length, 26);
+    assert.equal(c.getHistory('', wsId, 76).length, 75, 'can fetch past 60 entries');
+    assert.equal(c.getHistory('', wsId, 0).length, 60, 'invalid limit 0 falls back to default 60');
+    assert.equal(c.getHistory('', wsId, -5).length, 60, 'negative limit falls back to default 60');
+    assert.equal(c.getHistory('', wsId, 1.5).length, 60, 'non-integer limit falls back to default 60');
+  } finally {
+    cleanup();
+  }
+
+  // Local-time midnight boundaries
+  const now = new Date(2026, 5, 15, 0, 0, 1).getTime(); // 2026-06-15 00:00:01 local
+  const make = (url: string, d: Date) => ({ url, title: url, visitCount: 1, lastVisitedAt: d.getTime() });
+  const groups = groupHistoryByDay(
+    [
+      make('https://today-a.example', new Date(2026, 5, 15, 0, 0, 0)),
+      make('https://yesterday-a.example', new Date(2026, 5, 14, 23, 59, 59)),
+      make('https://yesterday-b.example', new Date(2026, 5, 14, 0, 0, 0)),
+      make('https://older.example', new Date(2026, 5, 13, 23, 59, 59)),
+      make('https://last-year.example', new Date(2025, 11, 31, 23, 59, 59)),
+    ],
+    now
+  );
+  assert.deepEqual(
+    groups.map((g) => ({ label: g.label, urls: g.items.map((i) => i.url) })),
+    [
+      { label: 'Bugün', urls: ['https://today-a.example'] },
+      { label: 'Dün', urls: ['https://yesterday-a.example', 'https://yesterday-b.example'] },
+      {
+        label: new Date(2026, 5, 13).toLocaleDateString('tr-TR', { day: 'numeric', month: 'long' }),
+        urls: ['https://older.example'],
+      },
+      {
+        label: new Date(2025, 11, 31).toLocaleDateString('tr-TR', { day: 'numeric', month: 'long', year: 'numeric' }),
+        urls: ['https://last-year.example'],
+      },
+    ]
+  );
+
+  // Midnight across New Year
+  const newYear = new Date(2026, 0, 1, 0, 0, 5).getTime();
+  const nyGroups = groupHistoryByDay([make('https://ny.example', new Date(2025, 11, 31, 23, 59, 55))], newYear);
+  assert.equal(nyGroups[0].label, 'Dün');
 });

@@ -69,7 +69,7 @@ import {
   sanitizeStoredTabUrl,
   stripUrlCredentials,
 } from './urlUtils';
-import { HistoryStore } from './historyStore';
+import { HistoryStore, MAX_HISTORY_PER_SCOPE } from './historyStore';
 import { PasswordManager } from './passwordManager';
 import { PasswordStore, toLoginOrigin } from './passwordStore';
 import { readPasswordCsvFile, type ImportedPassword } from './passwordsImport';
@@ -124,6 +124,16 @@ function hydrateRuntimeTab(t: PersistedTab, wake: boolean, settings: BrowserSett
 /** A typed emoji is limited like in the saved file; the names of built-in icons stay as they are. */
 const toStoredIcon = (icon: string | undefined, iconType: Workspace['iconType'] | undefined): string =>
   iconType === 'emoji' ? trimIcon(icon ?? '') : (icon ?? '');
+
+export const DEFAULT_HISTORY_LIMIT = 60;
+
+/** Valid history page size: integer in 1..MAX_HISTORY_PER_SCOPE (clamped above, default 60 otherwise). */
+export function resolveHistoryLimit(limit: unknown): number {
+  if (typeof limit !== 'number' || !Number.isInteger(limit) || limit < 1) {
+    return DEFAULT_HISTORY_LIMIT;
+  }
+  return Math.min(limit, MAX_HISTORY_PER_SCOPE);
+}
 
 export class BrowserController {
   private window: BaseWindow;
@@ -1761,13 +1771,14 @@ export class BrowserController {
 
   // --- History & Closed Tabs ---
 
-  getHistory(query = '', workspaceId?: string): HistoryItem[] {
+  getHistory(query = '', workspaceId?: string, limit?: number): HistoryItem[] {
     const ws =
       (workspaceId && this.workspaces.find((w) => w.id === workspaceId)) ||
       this.getActiveWorkspace();
     const scope = this.getWorkspaceHistoryScope(ws);
     if (!scope) return [];
-    return this.history.query(scope, query, 60).map((h) => ({
+    const safeLimit = resolveHistoryLimit(limit);
+    return this.history.query(scope, query, safeLimit).map((h) => ({
       url: h.url,
       title: h.title,
       favicon: this.faviconStore.get(scope, extractHostname(h.url)),

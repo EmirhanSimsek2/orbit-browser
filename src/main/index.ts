@@ -463,8 +463,12 @@ function registerIpc(): void {
   });
 
   // History & Closed Tabs
-  handleSecure(IPC.GET_HISTORY, (query?: string, workspaceId?: string) =>
-    controller?.getHistory(query, workspaceId) ?? []
+  handleSecure(IPC.GET_HISTORY, (query?: string, workspaceId?: string, limit?: number) =>
+    controller?.getHistory(
+      query === undefined ? '' : requireString(query, 'query'),
+      workspaceId === undefined ? undefined : requireString(workspaceId, 'workspaceId'),
+      limit
+    ) ?? []
   );
   handleSecure(IPC.GET_CLOSED_TABS, () => controller?.getClosedTabs() ?? []);
   handleSecure(IPC.DELETE_HISTORY_ENTRY, (url: string, workspaceId?: string) =>

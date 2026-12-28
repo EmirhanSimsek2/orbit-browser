@@ -130,7 +130,7 @@ const api: OrbitAPI = {
   setSplitRatio: (ratio) => ipcRenderer.invoke(IPC.SET_SPLIT_RATIO, ratio),
   swapSplitPanes: () => ipcRenderer.invoke(IPC.SWAP_SPLIT_PANES),
 
-  getHistory: (query, workspaceId) => ipcRenderer.invoke(IPC.GET_HISTORY, query, workspaceId),
+  getHistory: (query, workspaceId, limit) => ipcRenderer.invoke(IPC.GET_HISTORY, query, workspaceId, limit),
   getClosedTabs: () => ipcRenderer.invoke(IPC.GET_CLOSED_TABS),
   deleteHistoryEntry: (url, workspaceId) =>
     ipcRenderer.invoke(IPC.DELETE_HISTORY_ENTRY, url, workspaceId),
