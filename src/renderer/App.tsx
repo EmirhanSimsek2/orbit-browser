@@ -29,7 +29,7 @@ import type {
 } from '../shared/types';
 import { MAX_SPLIT_RATIO, MIN_SPLIT_RATIO, resolveActiveSplitPair } from '../shared/splitView';
 import { useOptimisticNumber, useStableCallback } from './hooks';
-import { ipcErrorText } from './ipcError';
+import { ipcErrorText, unhandledIpcToastText, type IpcRejectionState } from './ipcError';
 import { describeTabError } from './netErrors';
 import { shareState } from './stateSharing';
 import { applyWorkspaceAppearanceToRoot } from './themeDom';
@@ -107,6 +107,20 @@ export const App: React.FC = () => {
     if (toastTimerRef.current) window.clearTimeout(toastTimerRef.current);
     toastTimerRef.current = window.setTimeout(() => setToast(null), 3200);
   }, []);
+
+  // Surface unhandled Electron IPC failures as a toast without wrapping every fire-and-forget call
+  useEffect(() => {
+    let last: IpcRejectionState | null = null;
+    const onUnhandledRejection = (event: PromiseRejectionEvent) => {
+      const decision = unhandledIpcToastText(event.reason, last, Date.now());
+      if (!decision) return;
+      last = decision.next;
+      event.preventDefault();
+      showToast(decision.text);
+    };
+    window.addEventListener('unhandledrejection', onUnhandledRejection);
+    return () => window.removeEventListener('unhandledrejection', onUnhandledRejection);
+  }, [showToast]);
 
   // P0: Prevent external drag-and-drop from navigating the privileged Orbit UI window
   useEffect(() => {

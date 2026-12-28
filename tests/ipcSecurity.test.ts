@@ -11,6 +11,7 @@ import {
   requireString,
 } from '../src/main/ipcSecurity';
 import { normalizeFilePathForCompare } from '../src/main/fileUtils';
+import { IPC_TOAST_DEDUPE_MS, unhandledIpcToastText } from '../src/renderer/ipcError';
 
 const indexHtml = path.resolve('dist', 'renderer', 'index.html');
 const indexUrl = pathToFileURL(indexHtml).toString();
@@ -68,5 +69,34 @@ test('IPC: argument guards', () => {
   assert.equal(requireString('', 'input'), '');
   for (const value of [undefined, null, 5, {}, ['a']]) {
     assert.throws(() => requireString(value, 'input'), /Invalid IPC argument: input/);
+  }
+});
+
+test('D13: unhandledIpcToastText formats IPC rejections, ignores other errors, and dedupes repeats within 5 s', () => {
+  const ipcErr = new Error("Error invoking remote method 'orbit:close-tab': Error: disk full");
+  const first = unhandledIpcToastText(ipcErr, null, 1_000);
+  assert.deepEqual(first, {
+    text: 'İşlem tamamlanamadı. (disk full)',
+    next: { lastText: 'İşlem tamamlanamadı. (disk full)', lastAt: 1_000 },
+  });
+
+  // Same text within 5 s is suppressed
+  assert.equal(unhandledIpcToastText(ipcErr, first.next, 1_000 + IPC_TOAST_DEDUPE_MS - 1), null);
+
+  // Different IPC error within 5 s is shown
+  const otherIpcErr = new Error("Error invoking remote method 'orbit:save': Error: permission denied");
+  const second = unhandledIpcToastText(otherIpcErr, first.next, 2_000);
+  assert.deepEqual(second, {
+    text: 'İşlem tamamlanamadı. (permission denied)',
+    next: { lastText: 'İşlem tamamlanamadı. (permission denied)', lastAt: 2_000 },
+  });
+
+  // Same text again after 5 s is shown again
+  const afterWindow = unhandledIpcToastText(otherIpcErr, second.next, 2_000 + IPC_TOAST_DEDUPE_MS);
+  assert.equal(afterWindow?.text, 'İşlem tamamlanamadı. (permission denied)');
+
+  // Non-IPC rejections are ignored
+  for (const nonIpc of [new Error('Failed to fetch'), 'plain string', null, undefined, {}]) {
+    assert.equal(unhandledIpcToastText(nonIpc, null, 10_000), null);
   }
 });
