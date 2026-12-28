@@ -18,7 +18,8 @@ export function showWebPageContextMenu(
   openExternalUrl: (url: string) => void,
   savedAccounts: PasswordAccountOption[] = [],
   fillAccount: (entryId: string) => void = () => undefined,
-  generatePassword?: () => void
+  generatePassword?: () => void,
+  downloadImage: (url: string) => void = (url) => wc.downloadURL(url)
 ): void {
   const items: MenuItemConstructorOptions[] = [];
 
@@ -76,7 +77,7 @@ export function showWebPageContextMenu(
       });
       items.push({
         label: 'Resmi Kaydet...',
-        click: () => wc.downloadURL(safeImg),
+        click: () => downloadImage(safeImg),
       });
       items.push({
         label: 'Resim Adresini Kopyala',

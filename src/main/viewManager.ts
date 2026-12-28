@@ -958,7 +958,11 @@ export class ViewManager {
           (entryId) => this.callbacks.onFillAccount(popupId, entryId),
           isTopPassword && this.callbacks.onGeneratePassword
             ? () => this.callbacks.onGeneratePassword?.(popupId)
-            : undefined
+            : undefined,
+          (imgUrl) => {
+            this.sessionPolicy.allowUserDownload(partition, imgUrl);
+            if (!childWin.isDestroyed()) childWin.webContents.downloadURL(imgUrl);
+          }
         );
       });
     });
@@ -1219,7 +1223,11 @@ export class ViewManager {
         (entryId) => this.callbacks.onFillAccount(tab.id, entryId),
         isTopPassword && this.callbacks.onGeneratePassword
           ? () => this.callbacks.onGeneratePassword?.(tab.id)
-          : undefined
+          : undefined,
+        (imgUrl) => {
+          this.sessionPolicy.allowUserDownload(partition, imgUrl);
+          if (!wc.isDestroyed()) wc.downloadURL(imgUrl);
+        }
       );
     });
 

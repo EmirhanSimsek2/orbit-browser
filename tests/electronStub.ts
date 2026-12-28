@@ -212,6 +212,7 @@ export class StubWebContents extends EventEmitter {
   stopFindInPage = () => undefined;
   reload = () => void this.reloads++;
   focus = () => void this.focused++;
+  downloadURL = (url: string) => void stub.startedDownloads.push(url);
   setWindowOpenHandler = (h: typeof this.windowOpenHandler) => void (this.windowOpenHandler = h);
   findInPage = (text: string, options: { forward?: boolean; findNext?: boolean }) =>
     void this.findCalls.push({ text, options });

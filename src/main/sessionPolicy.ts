@@ -92,6 +92,8 @@ const SILENT_DOWNLOADS_WINDOW_MS = 30_000;
 /** Save dialogs a session may open in one window before further downloads are blocked. */
 const MAX_SAVE_DIALOG_DOWNLOADS = 10;
 const SAVE_DIALOG_DOWNLOADS_WINDOW_MS = 30_000;
+/** How long a user-started download ("Yeniden dene", "Resmi Kaydet...") may bypass the save-dialog limit. */
+const USER_INITIATED_DOWNLOAD_TTL_MS = 15_000;
 const TOO_MANY_DOWNLOADS_MESSAGE = 'Bu site çok fazla indirme başlattı, fazlası engellendi.';
 
 const isPrivatePartition = (partition: string): boolean => !partition.startsWith('persist:');
@@ -118,6 +120,7 @@ export class SessionPolicy {
   private silentDownloads = new SlidingWindowLimiter(MAX_SILENT_DOWNLOADS, SILENT_DOWNLOADS_WINDOW_MS);
   private dialogDownloads = new SlidingWindowLimiter(MAX_SAVE_DIALOG_DOWNLOADS, SAVE_DIALOG_DOWNLOADS_WINDOW_MS);
   private dialogFloodToastUntil = new Map<string, number>();
+  private userInitiatedDownloads: Array<{ partition: string; url: string; expiresAt: number }> = [];
   private externalPromptInFlight = false;
   private externalDeniedUntil = new Map<string, number>();
   private permissionPrompts = new Map<string, Promise<boolean>>();
@@ -363,6 +366,38 @@ export class SessionPolicy {
     return chosen && isDirectory(chosen) ? chosen : app.getPath('downloads');
   }
 
+  /** Lets one user-started download ("Yeniden dene", "Resmi Kaydet...") bypass the save-dialog limit. */
+  allowUserDownload(partition: string, url: string): void {
+    const now = Date.now();
+    this.pruneUserInitiatedDownloads(now);
+    this.userInitiatedDownloads.push({
+      partition,
+      url,
+      expiresAt: now + USER_INITIATED_DOWNLOAD_TTL_MS,
+    });
+  }
+
+  private pruneUserInitiatedDownloads(now: number): void {
+    if (this.userInitiatedDownloads.length === 0) return;
+    this.userInitiatedDownloads = this.userInitiatedDownloads.filter((entry) => entry.expiresAt > now);
+  }
+
+  private consumeUserDownload(partition: string, item: DownloadItem): boolean {
+    if (this.userInitiatedDownloads.length === 0) return false;
+    const now = Date.now();
+    this.pruneUserInitiatedDownloads(now);
+    const urls = new Set<string>([item.getURL()]);
+    if (typeof item.getURLChain === 'function') {
+      for (const u of item.getURLChain()) urls.add(u);
+    }
+    const idx = this.userInitiatedDownloads.findIndex(
+      (entry) => entry.partition === partition && urls.has(entry.url)
+    );
+    if (idx < 0) return false;
+    this.userInitiatedDownloads.splice(idx, 1);
+    return true;
+  }
+
   /**
    * Without a call to `item` Electron asks where to save, and starts in the folder that was used last.
    * Returns false when the save-dialog flood limit refuses the download.
@@ -370,6 +405,7 @@ export class SessionPolicy {
   private chooseSavePath(partition: string, item: DownloadItem): boolean {
     const { askDownloadLocation, downloadDirectory } = this.getSettings();
     const dir = this.getDownloadDirectory();
+    const userInitiated = this.consumeUserDownload(partition, item);
     if (!askDownloadLocation && this.silentDownloads.tryAcquire(partition)) {
       const inUse = new Set(
         Array.from(this.downloads.values(), (d) => (d.item ? d.state.savePath.toLowerCase() : ''))
@@ -379,7 +415,7 @@ export class SessionPolicy {
       );
       return true;
     }
-    if (!this.dialogDownloads.tryAcquire(partition)) {
+    if (!userInitiated && !this.dialogDownloads.tryAcquire(partition)) {
       const now = Date.now();
       if ((this.dialogFloodToastUntil.get(partition) ?? 0) <= now) {
         this.dialogFloodToastUntil.set(partition, now + SAVE_DIALOG_DOWNLOADS_WINDOW_MS);
@@ -462,6 +498,7 @@ export class SessionPolicy {
     } catch {
       // already gone
     }
+    this.allowUserDownload(entry.partition, url);
     session.fromPartition(entry.partition).downloadURL(url);
     this.onDownloadsChanged();
     return true;
@@ -484,6 +521,7 @@ export class SessionPolicy {
   /** A private workspace was closed: stop its running downloads and forget all of them. */
   closePrivatePartition(partition: string): void {
     this.closedPartitions.add(partition);
+    this.userInitiatedDownloads = this.userInitiatedDownloads.filter((entry) => entry.partition !== partition);
     for (const [id, entry] of this.downloads) {
       if (entry.partition !== partition) continue;
       this.downloads.delete(id);

@@ -212,6 +212,107 @@ test('O5: save-dialog downloads are capped at 10 per 30 s per partition with one
   }
 });
 
+test('O5: user-started downloads (retry and context-menu save) bypass the save-dialog flood limit once', (t) => {
+  let now = 1_700_000_000_000;
+  t.mock.method(Date, 'now', () => now);
+  const { c, open, cleanup } = setup();
+  try {
+    const fire = (partition: string, url: string, name: string, chain: string[] = [url]) => {
+      let prevented = false;
+      const item = Object.assign(new EventEmitter(), {
+        getFilename: () => name,
+        getURL: () => url,
+        getURLChain: () => chain,
+        getSavePath: () => '',
+        setSavePath: () => undefined,
+        setSaveDialogOptions: () => undefined,
+        getReceivedBytes: () => 0,
+        getTotalBytes: () => 1,
+        canResume: () => false,
+        cancel: () => undefined,
+      });
+      stub.downloadListeners.get(partition)!({ preventDefault: () => (prevented = true) }, item);
+      return { prevented, item };
+    };
+
+    const { wc } = open('https://files.example/');
+    const [partition] = Array.from(stub.downloadListeners.keys());
+
+    // Start one download that becomes interrupted
+    const initial = fire(partition, 'https://files.example/report.zip', 'report.zip');
+    assert.equal(initial.prevented, false);
+    initial.item.emit('done', {}, 'interrupted');
+    const broken = c.getState().downloads.find((d) => d.url === 'https://files.example/report.zip')!;
+    assert.equal(broken.state, 'interrupted');
+
+    // Page floods 12 more downloads, exhausting the 10-per-30s save-dialog limit
+    for (let i = 0; i < 12; i++) {
+      const res = fire(partition, `https://files.example/flood-${i}.bin`, `flood-${i}.bin`);
+      assert.equal(res.prevented, i >= 9);
+    }
+
+    // Retry bypasses the save-dialog limit once and stays listed
+    c.retryDownload(broken.id);
+    assert.equal(stub.startedDownloads.at(-1), 'https://files.example/report.zip');
+    const retried = fire(partition, 'https://files.example/report.zip', 'report.zip');
+    assert.equal(retried.prevented, false);
+    assert.equal(
+      c.getState().downloads.some((d) => d.url === 'https://files.example/report.zip' && d.state === 'progressing'),
+      true
+    );
+
+    // Subsequent page download (even of the same URL) is still refused
+    assert.equal(fire(partition, 'https://files.example/report.zip', 'report.zip').prevented, true);
+    assert.equal(fire(partition, 'https://files.example/another.bin', 'another.bin').prevented, true);
+
+    // Context-menu "Resmi Kaydet..." also bypasses the limit once (including across a redirect)
+    wc.emit('context-menu', {}, {
+      mediaType: 'image',
+      srcURL: 'https://files.example/pic.png',
+      editFlags: {},
+      x: 0,
+      y: 0,
+    });
+    const saveImageItem = stub.menu.find((item) => item.label === 'Resmi Kaydet...') as
+      | { click?: () => void }
+      | undefined;
+    assert.ok(saveImageItem?.click);
+    saveImageItem.click();
+    assert.equal(stub.startedDownloads.at(-1), 'https://files.example/pic.png');
+    const savedImg = fire(
+      partition,
+      'https://cdn.example/pic-final.png',
+      'pic-final.png',
+      ['https://files.example/pic.png', 'https://cdn.example/pic-final.png']
+    );
+    assert.equal(savedImg.prevented, false);
+    assert.equal(
+      c.getState().downloads.some((d) => d.url === 'https://cdn.example/pic-final.png' && d.state === 'progressing'),
+      true
+    );
+
+    // Next page download is still refused
+    assert.equal(fire(partition, 'https://files.example/pic.png', 'pic.png').prevented, true);
+
+    // An unused user-started mark expires after its short TTL
+    wc.emit('context-menu', {}, {
+      mediaType: 'image',
+      srcURL: 'https://files.example/stale.png',
+      editFlags: {},
+      x: 0,
+      y: 0,
+    });
+    const staleItem = stub.menu.find((item) => item.label === 'Resmi Kaydet...') as
+      | { click?: () => void }
+      | undefined;
+    staleItem!.click!();
+    now += 15_001;
+    assert.equal(fire(partition, 'https://files.example/stale.png', 'stale.png').prevented, true);
+  } finally {
+    cleanup();
+  }
+});
+
 test('only the folder picker can name a download folder; the shell and a backup cannot', () => {
   const { c, cleanup } = setup();
   try {
