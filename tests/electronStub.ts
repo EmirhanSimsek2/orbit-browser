@@ -40,12 +40,14 @@ export const stub = {
   userData: path.join(os.tmpdir(), 'orbit-stub-user-data'),
   dialogAnswers: [] as number[],
   dialogs: [] as Array<{
+    parent?: unknown;
     title?: string;
     message?: string;
     detail?: string;
     buttons?: string[];
     defaultId?: number;
     cancelId?: number;
+    noLink?: boolean;
   }>,
   clearedPartitions: [] as string[],
   views: [] as WebContentsView[],
@@ -104,8 +106,8 @@ export const stub = {
   },
 };
 
-function answerDialog(options: { title?: string; cancelId?: number }): number {
-  stub.dialogs.push(options);
+function answerDialog(options: { title?: string; cancelId?: number }, parent?: unknown): number {
+  stub.dialogs.push({ ...options, parent });
   return stub.dialogAnswers.shift() ?? options.cancelId ?? 0;
 }
 
@@ -228,11 +230,24 @@ export class BaseWindow extends EventEmitter {
     addChildView: (v: unknown) => void this.children.add(v),
     removeChildView: (v: unknown) => void this.children.delete(v),
   };
-  isDestroyed = () => false;
+  destroyed = false;
+  isDestroyed = () => this.destroyed;
   fullScreen = false;
   isFullScreen = () => this.fullScreen;
   setFullScreen = (on: boolean) => void (this.fullScreen = on);
   getContentBounds = () => ({ x: 0, y: 0, width: 1200, height: 800 });
+}
+
+export class BrowserWindow extends BaseWindow {
+  webContents = new StubWebContents();
+  private static owners = new WeakMap<StubWebContents, BrowserWindow>();
+  constructor() {
+    super();
+    BrowserWindow.owners.set(this.webContents, this);
+  }
+  static fromWebContents(wc: StubWebContents): BrowserWindow | null {
+    return BrowserWindow.owners.get(wc) ?? null;
+  }
 }
 
 const sessions = new Map<string, unknown>();
@@ -289,11 +304,11 @@ export const app = {
 };
 
 export const dialog = {
-  showMessageBox: async (_win: unknown, options: { title?: string; cancelId?: number }) => ({
-    response: answerDialog(options),
+  showMessageBox: async (win: unknown, options: { title?: string; cancelId?: number }) => ({
+    response: answerDialog(options, win),
   }),
-  showMessageBoxSync: (_win: unknown, options: { title?: string; cancelId?: number }) =>
-    answerDialog(options),
+  showMessageBoxSync: (win: unknown, options: { title?: string; cancelId?: number }) =>
+    answerDialog(options, win),
 };
 
 /** Behaves like Electron's ClientRequest with `redirect: 'manual'`. */

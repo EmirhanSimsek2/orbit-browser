@@ -34,6 +34,7 @@ import {
 } from './ipcSecurity';
 import { normalizeFilePathForCompare } from './fileUtils';
 import { ErrorLog } from './errorLog';
+import { createClientCertificateHandler } from './clientCertificate';
 import { extractLaunchUrls } from './launchArgs';
 import { withStartupPage } from './startupPage';
 import {
@@ -879,6 +880,9 @@ function registerIpc(): void {
 }
 
 if (gotLock) {
+  // Never send a Windows-store client certificate without asking the user; app-level covers popups too
+  app.on('select-client-certificate', createClientCertificateHandler(() => mainWindow));
+
   pendingLaunchUrls = extractLaunchUrls(process.argv, {
     isPackaged: app.isPackaged,
     appPath: app.getAppPath(),

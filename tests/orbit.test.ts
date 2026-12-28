@@ -9,3 +9,4 @@ import './passwords.test';
 import './launchArgs.test';
 import './defaultBrowser.test';
 import './settings.test';
+import './clientCertificate.test';
