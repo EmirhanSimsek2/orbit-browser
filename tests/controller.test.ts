@@ -1832,3 +1832,121 @@ test('shell UI unlocks pinch-to-zoom on overlays and new tab pages, and locks at
     cleanup();
   }
 });
+
+test('O2: changing a tab session with typed text asks first (move, essentials, workspace isolation) and stays silent within one session', async () => {
+  const { c, open, cleanup } = setup();
+  try {
+    const appearance = c.getState().workspaces[0].appearance;
+    const shared1 = c.createWorkspace({
+      name: 'Ortak 1', iconType: 'emoji', icon: '📁', isolated: false, appearance,
+    });
+    const shared2 = c.createWorkspace({
+      name: 'Ortak 2', iconType: 'emoji', icon: '📂', isolated: false, appearance,
+    });
+    const iso = isolated(c);
+    const markTyped = (wc: StubWebContents, edited = true) =>
+      wc.ipc.emit(PAGE_IPC.EDITED, { sender: wc, senderFrame: { ...wc.mainFrame, parent: null } }, edited);
+
+    // 1. Moving within the same session (shared1 -> shared2) never asks
+    c.switchWorkspace(shared1.id);
+    const { tab: tMove, wc: wcMove } = open('https://move.example/');
+    markTyped(wcMove, true);
+    c.moveTabToWorkspace(tMove.id, shared2.id);
+    assert.equal(stub.dialogs.length, 0);
+    assert.equal(c.getState().tabs.find((t) => t.id === tMove.id)?.workspaceId, shared2.id);
+
+    // Moving across sessions (shared2 -> iso) asks; default/Esc ("Kal") keeps everything intact
+    c.moveTabToWorkspace(tMove.id, iso.id);
+    assert.equal(stub.dialogs.length, 1);
+    assert.equal(stub.dialogs[0].defaultId, 1);
+    assert.equal(stub.dialogs[0].cancelId, 1);
+    assert.equal(c.getState().tabs.find((t) => t.id === tMove.id)?.workspaceId, shared2.id);
+    assert.equal(wcMove.destroyed, false);
+
+    // Confirming move proceeds and rebinds
+    stub.dialogAnswers = [0];
+    c.moveTabToWorkspace(tMove.id, iso.id);
+    assert.equal(c.getState().tabs.find((t) => t.id === tMove.id)?.workspaceId, iso.id);
+    assert.equal(wcMove.destroyed, true);
+
+    // 2. Taking an Essential out into a different session asks before toggling tab.essential
+    c.switchWorkspace(shared1.id);
+    const { tab: tEss, wc: wcEss } = open('https://ess.example/');
+    markTyped(wcEss, true);
+    c.toggleEssentialTab(tEss.id); // adding to Essentials does not change session
+    assert.equal(stub.dialogs.length, 2);
+    assert.equal(c.getState().tabs.find((t) => t.id === tEss.id)?.essential, true);
+
+    // Taking out into shared2 (same session) does not ask
+    c.switchWorkspace(shared2.id);
+    c.toggleEssentialTab(tEss.id);
+    assert.equal(stub.dialogs.length, 2);
+    assert.equal(c.getState().tabs.find((t) => t.id === tEss.id)?.essential, false);
+    assert.equal(wcEss.destroyed, false);
+
+    // Add back to Essentials (now owned by shared2), switch to isolated workspace, try taking out
+    c.toggleEssentialTab(tEss.id);
+    c.switchWorkspace(iso.id);
+    c.toggleEssentialTab(tEss.id); // default "Kal" cancels and keeps essential = true
+    assert.equal(stub.dialogs.length, 3);
+    assert.equal(stub.dialogs[2].defaultId, 1);
+    assert.equal(stub.dialogs[2].cancelId, 1);
+    assert.equal(c.getState().tabs.find((t) => t.id === tEss.id)?.essential, true);
+    assert.equal(c.getState().tabs.find((t) => t.id === tEss.id)?.workspaceId, shared2.id);
+    assert.equal(wcEss.destroyed, false);
+
+    // Confirming takes it out and rebinds
+    stub.dialogAnswers = [0];
+    c.toggleEssentialTab(tEss.id);
+    assert.equal(c.getState().tabs.find((t) => t.id === tEss.id)?.essential, false);
+    assert.equal(c.getState().tabs.find((t) => t.id === tEss.id)?.workspaceId, iso.id);
+    assert.equal(wcEss.destroyed, true);
+
+    // 3. Workspace shared <-> isolated switch names up to 5 edited tabs in one dialog
+    c.switchWorkspace(shared1.id);
+    const editedWcs: StubWebContents[] = [];
+    for (let i = 1; i <= 6; i++) {
+      const { wc } = open(`https://form-${i}.example/`);
+      markTyped(wc, true);
+      editedWcs.push(wc);
+    }
+    // Non-isolation update does not ask
+    assert.ok(await c.updateWorkspaceWithPrompt({ id: shared1.id, name: 'Yeniden' }));
+    assert.equal(stub.dialogs.length, 4);
+
+    // shared -> isolated: default "Kal" cancels, lists 5 tabs + overflow line
+    assert.equal(await c.updateWorkspaceWithPrompt({ id: shared1.id, isolated: true }), null);
+    assert.equal(stub.dialogs.length, 5);
+    assert.equal(stub.dialogs[4].defaultId, 1);
+    assert.equal(stub.dialogs[4].cancelId, 1);
+    assert.match(stub.dialogs[4].detail ?? '', /form-1\.example/);
+    assert.match(stub.dialogs[4].detail ?? '', /form-5\.example/);
+    assert.doesNotMatch(stub.dialogs[4].detail ?? '', /form-6\.example/);
+    assert.match(stub.dialogs[4].detail ?? '', /ve 1 sekme daha/);
+    assert.equal(c.getState().workspaces.find((w) => w.id === shared1.id)?.isolated, false);
+    assert.equal(editedWcs[0].destroyed, false);
+
+    // Confirming shared -> isolated switches isolation
+    stub.dialogAnswers = [0];
+    assert.equal((await c.updateWorkspaceWithPrompt({ id: shared1.id, isolated: true }))?.isolated, true);
+    assert.equal(editedWcs[0].destroyed, true);
+
+    // isolated -> shared: adds edited tab names to existing dialog, default/Esc = Kal (index 2)
+    const { wc: isoEdited } = open('https://iso-draft.example/');
+    markTyped(isoEdited, true);
+    assert.equal(await c.updateWorkspaceWithPrompt({ id: shared1.id, isolated: false }), null);
+    const isoDialog = stub.dialogs.at(-1)!;
+    assert.equal(isoDialog.defaultId, 2);
+    assert.equal(isoDialog.cancelId, 2);
+    assert.match(isoDialog.detail ?? '', /iso-draft\.example/);
+    assert.equal(c.getState().workspaces.find((w) => w.id === shared1.id)?.isolated, true);
+    assert.equal(isoEdited.destroyed, false);
+
+    // Confirming "Sakla ve Geç" (1) switches back to shared
+    stub.dialogAnswers = [1];
+    assert.equal((await c.updateWorkspaceWithPrompt({ id: shared1.id, isolated: false }))?.isolated, false);
+    assert.equal(isoEdited.destroyed, true);
+  } finally {
+    cleanup();
+  }
+});

@@ -158,7 +158,7 @@ State has **one owner**: the Electron main process. The React renderer is a pure
 ### 4. Hibernation
 - Always stamp `lastActiveAt` when a tab is **deactivated** as well as activated.
 - Exempt active, Split View, pinned, Essential, audible, and active camera/mic tabs from automatic hibernation.
-- A page with text typed into it (`hasUnsavedInput`, reported by the page preload, iframes included) is never put to sleep on its own; sleeping it by hand or quitting asks first. Search boxes do not count. Choose tabs to sleep only through `sleepEligibleTabs`.
+- A page with text typed into it (`hasUnsavedInput`, reported by the page preload, iframes included) is never put to sleep on its own; sleeping it by hand, changing its session, or quitting asks first. Search boxes do not count. Choose tabs to sleep only through `sleepEligibleTabs`.
 - Navigating a sleeping tab to a **new** URL clears its saved navigation history; **reloading** or waking a sleeping tab restores its saved navigation history.
 
 ### 5. Keyboard Shortcuts (Turkish Q Layout)

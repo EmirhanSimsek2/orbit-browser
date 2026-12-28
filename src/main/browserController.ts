@@ -492,17 +492,36 @@ export class BrowserController {
     return choice === 0;
   }
 
+  private formatUnsavedTabLines(tabs: Tab[]): string[] {
+    const MAX_NAMES = 5;
+    const lines = ['Yazdıklarınız gönderilmemiş olabilir:'];
+    for (const tab of tabs.slice(0, MAX_NAMES)) lines.push(`• ${(tab.title || tab.url).slice(0, 80)}`);
+    if (tabs.length > MAX_NAMES) lines.push(`• ve ${tabs.length - MAX_NAMES} sekme daha`);
+    return lines;
+  }
+
+  private confirmSessionChangeWithInput(tab: Tab, title: string, proceedLabel: string): boolean {
+    const choice = dialog.showMessageBoxSync(this.window, {
+      type: 'question',
+      title,
+      message: `"${tab.title || 'Bu sayfa'}" sayfasına yazdıklarınız gönderilmemiş olabilir.`,
+      detail: 'Bu işlem sekmenin oturumunu değiştirir; sayfa yeniden yüklenir ve yazdıklarınız kaybolur.',
+      buttons: [proceedLabel, 'Kal'],
+      defaultId: 1,
+      cancelId: 1,
+      noLink: true,
+    });
+    return choice === 0;
+  }
+
   /** Asked when the user closes the window. True = quit; nothing is asked when nothing would be lost. */
   confirmQuit(): boolean {
     const edited = this.tabs.filter((t) => this.viewManager.hasUnsavedInput(t.id));
     const downloads = this.sessionPolicy.countActiveDownloads();
     if (edited.length === 0 && downloads === 0) return true;
-    const MAX_NAMES = 5;
     const lines: string[] = [];
     if (edited.length > 0) {
-      lines.push('Yazdıklarınız gönderilmemiş olabilir:');
-      for (const tab of edited.slice(0, MAX_NAMES)) lines.push(`• ${(tab.title || tab.url).slice(0, 80)}`);
-      if (edited.length > MAX_NAMES) lines.push(`• ve ${edited.length - MAX_NAMES} sekme daha`);
+      lines.push(...this.formatUnsavedTabLines(edited));
     }
     if (downloads > 0) {
       if (lines.length > 0) lines.push('');
@@ -949,20 +968,43 @@ export class BrowserController {
     });
   }
 
-  /** Same as updateWorkspace, but asks what to do with private data before an isolated workspace joins the shared session. */
+  /** Same as updateWorkspace, but asks before dropping unsaved input or leaving an isolated session. */
   async updateWorkspaceWithPrompt(input: UpdateWorkspaceInput): Promise<Workspace | null> {
     const ws = this.workspaces.find((w) => w.id === input.id);
     if (!ws) return null;
-    if (ws.ephemeral || !ws.isolated || input.isolated !== false) return this.updateWorkspace(input);
+    const isolationChanged = !ws.ephemeral && typeof input.isolated === 'boolean' && input.isolated !== ws.isolated;
+    if (!isolationChanged) return this.updateWorkspace(input);
 
+    const edited = this.tabs.filter((t) => t.workspaceId === ws.id && this.viewManager.hasUnsavedInput(t.id));
+
+    if (input.isolated === true) {
+      if (edited.length > 0) {
+        const res = await dialog.showMessageBox(this.window, {
+          type: 'question',
+          title: 'İzole Oturuma Geç',
+          message: `"${ws.name}" artık izole oturumu kullanacak. Bu alandaki açık sayfalar yeniden yüklenir.`,
+          detail: this.formatUnsavedTabLines(edited).join('\n'),
+          buttons: ['Geç', 'Kal'],
+          defaultId: 1,
+          cancelId: 1,
+          noLink: true,
+        });
+        if (res.response !== 0) return null;
+      }
+      return this.updateWorkspace(input);
+    }
+
+    const baseDetail =
+      'Çerezler, site izinleri ve geçmiş bu alana özeldi. Saklarsanız yalnızca alanı yeniden izole yaptığınızda geri gelir. Bu alandaki açık sayfalar yeniden yüklenir.';
+    const detail =
+      edited.length > 0 ? `${baseDetail}\n\n${this.formatUnsavedTabLines(edited).join('\n')}` : baseDetail;
     const res = await dialog.showMessageBox(this.window, {
       type: 'question',
       title: 'Ortak Oturuma Geç',
       message: `"${ws.name}" artık ortak oturumu kullanacak. Bu alana özel eski veriler silinsin mi?`,
-      detail:
-        'Çerezler, site izinleri ve geçmiş bu alana özeldi. Saklarsanız yalnızca alanı yeniden izole yaptığınızda geri gelir. Bu alandaki açık sayfalar yeniden yüklenir.',
-      buttons: ['Sil ve Geç', 'Sakla ve Geç', 'İptal'],
-      defaultId: 1,
+      detail,
+      buttons: ['Sil ve Geç', 'Sakla ve Geç', edited.length > 0 ? 'Kal' : 'İptal'],
+      defaultId: edited.length > 0 ? 2 : 1,
       cancelId: 2,
       noLink: true,
     });
@@ -1552,6 +1594,14 @@ export class BrowserController {
     // Taking it out of Essentials would move it into the active private workspace
     if (this.refuseEssentialInPrivate(tab)) return;
     const nextEssential = !tab.essential;
+    if (!nextEssential) {
+      const nextWs = this.getActiveWorkspace();
+      const prevPartition = ownerWs ? this.getWorkspacePartition(ownerWs) : '';
+      const nextPartition = this.getWorkspacePartition(nextWs);
+      if (prevPartition !== nextPartition && this.viewManager.hasUnsavedInput(tab.id)) {
+        if (!this.confirmSessionChangeWithInput(tab, 'Essentials\'tan çıkarılsın mı?', 'Çıkar')) return;
+      }
+    }
     tab.essential = nextEssential;
     if (nextEssential) {
       tab.pinned = false;
@@ -1916,6 +1966,9 @@ export class BrowserController {
     }
     const sourcePartition = sourceWs ? this.getWorkspacePartition(sourceWs) : '';
     const targetPartition = this.getWorkspacePartition(targetWs);
+    if (sourcePartition !== targetPartition && this.viewManager.hasUnsavedInput(tab.id)) {
+      if (!this.confirmSessionChangeWithInput(tab, 'Sekme taşınsın mı?', 'Taşı')) return;
+    }
 
     this.rebindTabPartitionIfChanged(tab, sourcePartition, targetPartition);
 
