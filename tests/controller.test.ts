@@ -1719,3 +1719,56 @@ test('remembered permissions keep their embedding site on disk, and older entrie
     cleanup();
   }
 });
+
+test('pages enable touchpad pinch-to-zoom, respond to zoom-changed, and reset visual zoom on Ctrl+0', async () => {
+  const { c, open, cleanup } = setup();
+  try {
+    const left = open('https://left.example/');
+    assert.deepEqual(left.wc.visualZoomLimits, [1, 4]);
+
+    // Ctrl + wheel / legacy touchpad zoom-changed updates page zoom and persists per host
+    left.wc.emit('zoom-changed', {}, 'in');
+    assert.equal(left.wc.getZoomFactor(), 1.1);
+    assert.equal(c.getState().settings.siteZoomFactors['left.example'], 1.1);
+
+    left.wc.emit('zoom-changed', {}, 'out');
+    assert.equal(left.wc.getZoomFactor(), 1.0);
+    assert.equal(c.getState().settings.siteZoomFactors['left.example'], undefined);
+
+    // Split View: zoom-changed on the non-active visible pane zooms that pane, not the active one
+    const right = open('https://right.example/');
+    c.openSplitView(left.tab.id, right.tab.id);
+    left.wc.emit('zoom-changed', {}, 'in');
+    assert.equal(left.wc.getZoomFactor(), 1.1);
+    assert.equal(right.wc.getZoomFactor(), 1.0);
+
+    // Detached views (overlay open) ignore zoom-changed
+    c.setOverlayOpen(true);
+    left.wc.emit('zoom-changed', {}, 'in');
+    assert.equal(left.wc.getZoomFactor(), 1.1);
+    c.setOverlayOpen(false);
+
+    // Ctrl+0 / reset clamps visual zoom back to 1x and immediately restores (1, 4)
+    left.wc.visualZoomCalls = [];
+    c.setZoom('reset', left.tab.id);
+    await tick();
+    assert.equal(left.wc.getZoomFactor(), 1.0);
+    assert.deepEqual(left.wc.visualZoomCalls, [
+      [1, 1],
+      [1, 4],
+    ]);
+    assert.deepEqual(left.wc.visualZoomLimits, [1, 4]);
+
+    // Ephemeral workspace zoom-changed never persists to settings
+    const priv = c.createEphemeralWorkspace();
+    const privTab = c.createTab(priv.id, 'https://secret.example/', true);
+    const privWc = stub.views[stub.views.length - 1].webContents;
+    assert.deepEqual(privWc.visualZoomLimits, [1, 4]);
+    privWc.emit('zoom-changed', {}, 'in');
+    assert.equal(privWc.getZoomFactor(), 1.1);
+    assert.equal(c.getState().tabs.find((t) => t.id === privTab.id)?.zoomFactor, 1.1);
+    assert.equal(c.getState().settings.siteZoomFactors['secret.example'], undefined);
+  } finally {
+    cleanup();
+  }
+});

@@ -57,6 +57,53 @@ test('a page without its own background is readable', async () => {
   assert.ok(Math.min(red, green, blue) > 240, `background is rgb(${red}, ${green}, ${blue})`);
 });
 
+test('touchpad pinch visual zoom and Ctrl+wheel zoom work on pages while the shell stays locked', async () => {
+  const { wc, tab } = await open('/plain?zoom');
+  const setPageScale = async (target: WebContents, scale: number): Promise<number> => {
+    target.debugger.attach('1.3');
+    try {
+      await target.debugger.sendCommand('Emulation.setPageScaleFactor', { pageScaleFactor: scale });
+      return (await target.executeJavaScript('window.visualViewport.scale', true)) as number;
+    } finally {
+      target.debugger.detach();
+    }
+  };
+
+  // Shell UI must remain locked at 1x so WebContentsView bounds never drift
+  assert.equal(await setPageScale(shell, 2), 1);
+
+  // Page allows smooth visual pinch-to-zoom up to 4x and keeps limits across navigations
+  assert.equal(await setPageScale(wc, 2), 2);
+  assert.equal(await setPageScale(wc, 6), 4);
+
+  // Resetting zoom returns visual scale to 1x and re-enables pinch-to-zoom
+  await orbit(`setZoom('reset', ${JSON.stringify(tab.id)})`);
+  await until('visual scale reset', async () => (await wc.executeJavaScript('window.visualViewport.scale', true)) === 1);
+  assert.equal(await setPageScale(wc, 2.5), 2.5);
+
+  // Navigation keeps pinch-zoom enabled
+  await wc.loadURL(origin + '/plain?zoom-after-nav');
+  await until('navigated page loaded', () => !wc.isLoading());
+  assert.equal(await setPageScale(wc, 2), 2);
+
+  // Ctrl + mouse wheel emits zoom-changed and updates Orbit's stepped page zoom
+  wc.sendInputEvent({
+    type: 'mouseWheel',
+    x: 200,
+    y: 200,
+    deltaX: 0,
+    deltaY: 120,
+    wheelTicksX: 0,
+    wheelTicksY: 1,
+    modifiers: ['control'],
+  });
+  await until('wheel zoom in', async () => {
+    const t = (await state()).tabs.find((x) => x.id === tab.id);
+    return t && t.zoomFactor > 1.0;
+  });
+  await orbit(`setZoom('reset', ${JSON.stringify(tab.id)})`);
+});
+
 /** Real key presses, so the page sees trusted events. */
 async function type(wc: WebContents, text: string): Promise<void> {
   wc.focus();

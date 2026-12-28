@@ -57,6 +57,7 @@ export interface ViewManagerCallbacks {
   getTab: (tabId: string) => Tab | undefined;
   getTabPartition: (tabId: string) => string;
   getSiteZoom: (hostname: string, tabId: string) => number;
+  onZoomChanged: (tabId: string, direction: 'in' | 'out') => void;
   onKeyboardInput: (input: Input) => boolean;
   onTabFocused: (tabId: string) => void;
   onOpenPageUrlInTab: (sourceTabId: string, url: string, activate: boolean, request?: PageRequest) => void;
@@ -88,6 +89,9 @@ export interface ViewManagerCallbacks {
 
 const MAX_PAGE_OPENED_TABS = 6;
 const PAGE_OPENED_TABS_WINDOW_MS = 3000;
+/** Chromium desktop pinch-to-zoom scale range (1x–4x); Electron defaults to (1, 1) (disabled). */
+const PAGE_VISUAL_ZOOM_MIN = 1;
+const PAGE_VISUAL_ZOOM_MAX = 4;
 /** A hung page must never keep its tab open forever. */
 const CLOSE_TIMEOUT_MS = 3000;
 /** A page that just went fullscreen leaves this strip to the shell, which names the site there. */
@@ -162,6 +166,8 @@ export class ViewManager {
 
   private views = new Map<string, WebContentsView>();
   private viewPartitions = new WeakMap<WebContentsView, string>();
+  /** Serializes visual-zoom resets per WebContents so rapid Ctrl+0 calls never leave limits at (1, 1). */
+  private visualZoomResetChains = new WeakMap<WebContents, Promise<void>>();
   /** Pages told to close whose unload handlers may still run, by partition. */
   private closingPages = new Map<string, Set<WebContents>>();
   private savedHistories = new Map<string, SavedTabHistory>();
@@ -302,6 +308,23 @@ export class ViewManager {
   getView(tabId: string): WebContentsView | undefined {
     const v = this.views.get(tabId);
     return isLive(v) ? v : undefined;
+  }
+
+  /** Clamps visual pinch scale back to 1x, then immediately restores the pinch-zoom range. */
+  resetVisualZoom(tabId: string): void {
+    const wc = this.getView(tabId)?.webContents;
+    if (!wc || wc.isDestroyed()) return;
+    const prev = this.visualZoomResetChains.get(wc) ?? Promise.resolve();
+    const next = prev
+      .then(async () => {
+        if (wc.isDestroyed()) return;
+        await wc.setVisualZoomLevelLimits(1, 1);
+        if (!wc.isDestroyed()) {
+          await wc.setVisualZoomLevelLimits(PAGE_VISUAL_ZOOM_MIN, PAGE_VISUAL_ZOOM_MAX);
+        }
+      })
+      .catch(() => {});
+    this.visualZoomResetChains.set(wc, next);
   }
 
   setViewportBounds(bounds: ViewportBounds): void {
@@ -722,7 +745,17 @@ export class ViewManager {
     view.setBackgroundColor(EMPTY_VIEW_COLOR);
     const wc = view.webContents;
     wc.setAudioMuted(tab.muted);
+    // Enable Chrome-like smooth two-finger touchpad pinch-to-zoom on web pages (shell stays locked at 1x)
+    wc.setVisualZoomLevelLimits(PAGE_VISUAL_ZOOM_MIN, PAGE_VISUAL_ZOOM_MAX).catch(() => {});
     this.callbacks.onPageCreated(tab.id, wc);
+
+    // Ctrl + mouse wheel (and legacy touchpad drivers that send Ctrl+wheel for pinch)
+    wc.on('zoom-changed', (_event, zoomDirection) => {
+      if (!this.attachedViewIds.has(tab.id)) return;
+      if (zoomDirection === 'in' || zoomDirection === 'out') {
+        this.callbacks.onZoomChanged(tab.id, zoomDirection);
+      }
+    });
 
     wc.on('before-input-event', (event, input) => {
       if (this.callbacks.onKeyboardInput(input)) {
@@ -798,6 +831,7 @@ export class ViewManager {
     // Harden spawned OAuth popup windows too (always display real origin in title bar)
     wc.on('did-create-window', (childWin) => {
       childWin.setMenuBarVisibility(false);
+      childWin.webContents.setVisualZoomLevelLimits(PAGE_VISUAL_ZOOM_MIN, PAGE_VISUAL_ZOOM_MAX).catch(() => {});
       const openerUrl = wc.getURL();
       this.popupCounts.set(tab.id, (this.popupCounts.get(tab.id) ?? 0) + 1);
       childWin.once('closed', () => {

@@ -130,6 +130,8 @@ export class StubWebContents extends EventEmitter {
     | ((details: { url: string; disposition: string; referrer?: unknown; postBody?: unknown }) => unknown)
     | null = null;
   private zoom = 1;
+  visualZoomLimits: [number, number] = [1, 1];
+  visualZoomCalls: Array<[number, number]> = [];
   navigationHistory = {
     canGoBack: () => false,
     canGoForward: () => false,
@@ -152,6 +154,10 @@ export class StubWebContents extends EventEmitter {
   getTitle = () => this.title;
   getZoomFactor = () => this.zoom;
   setZoomFactor = (z: number) => void (this.zoom = z);
+  setVisualZoomLevelLimits = async (min: number, max: number) => {
+    this.visualZoomLimits = [min, max];
+    this.visualZoomCalls.push([min, max]);
+  };
   setAudioMuted = () => undefined;
   isCurrentlyAudible = () => false;
   insertCSS = async () => '';

@@ -250,6 +250,7 @@ export class BrowserController {
         }
         return this.settings.siteZoomFactors[host] ?? 1.0;
       },
+      onZoomChanged: (tabId, direction) => void this.setZoom(direction, tabId),
       onKeyboardInput: (input) => this.handleKeyboardInput(input, 'page'),
       onTabFocused: (tabId) => {
         const ws = this.getActiveWorkspace();
@@ -2104,6 +2105,12 @@ export class BrowserController {
       next = lower ?? ZOOM_STEPS[0];
     } else {
       next = 1.0;
+    }
+
+    if (action === 'reset') {
+      this.viewManager.resetVisualZoom(tab.id);
+    } else if (Math.abs(next - current) < 0.001) {
+      return next;
     }
 
     tab.zoomFactor = next;
