@@ -13,6 +13,7 @@ import {
   Power,
   RotateCcw,
   Search,
+  Settings,
   ShieldCheck,
   X,
 } from 'lucide-react';
@@ -191,6 +192,9 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
           >
             <ArrowLeft size={16} />
           </button>
+          <span className="st-brand-icon" aria-hidden="true">
+            <Settings size={14} />
+          </span>
           <h1>{t('settings.title')}</h1>
         </div>
         <div

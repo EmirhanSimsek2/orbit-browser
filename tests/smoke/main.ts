@@ -275,6 +275,29 @@ test('the settings page opens, switches sections, finds settings and applies the
   await ui(`document.querySelector('.sidebar [aria-label="Settings"]').click()`);
   await until('settings page', () => ui(`Boolean(document.querySelector('.settings-page'))`));
 
+  // Dedicated Settings theme decouples the page and top strip from the workspace theme
+  const themeCheck = await ui<{ hasClass: boolean; hasPill: boolean; pillText: string; rootBg: string; settingsBg: string; rootAccent: string; settingsAccent: string }>(
+    `(() => {
+      const root = getComputedStyle(document.documentElement);
+      const page = getComputedStyle(document.querySelector('.settings-page'));
+      const pill = document.querySelector('.strip-settings-pill');
+      return {
+        hasClass: document.querySelector('.app-shell')?.classList.contains('is-settings-open') ?? false,
+        hasPill: Boolean(pill),
+        pillText: pill?.textContent?.trim() ?? '',
+        rootBg: root.getPropertyValue('--bg').trim(),
+        settingsBg: page.getPropertyValue('--bg').trim(),
+        rootAccent: root.getPropertyValue('--accent').trim(),
+        settingsAccent: page.getPropertyValue('--accent').trim(),
+      };
+    })()`
+  );
+  assert.equal(themeCheck.hasClass, true);
+  assert.equal(themeCheck.hasPill, true);
+  assert.equal(themeCheck.pillText, 'Settings');
+  assert.notEqual(themeCheck.settingsBg, themeCheck.rootBg);
+  assert.notEqual(themeCheck.settingsAccent, themeCheck.rootAccent);
+
   const sections = await ui<number>(`document.querySelectorAll('.st-nav-item').length`);
   for (let i = 0; i < sections; i++) {
     const label = await ui<string>(`(() => { const b = document.querySelectorAll('.st-nav-item')[${i}]; b.click(); return b.textContent; })()`);
@@ -320,6 +343,8 @@ test('the settings page opens, switches sections, finds settings and applies the
     shell.sendInputEvent({ type: 'keyUp', keyCode: 'Escape' });
     await until('Escape', async () => (await ui(`Boolean(document.querySelector('.settings-page'))`)) === open && (await ui(`!document.querySelector('.st-search input')?.value`)));
   }
+  assert.equal(await ui(`document.querySelector('.app-shell')?.classList.contains('is-settings-open') ?? false`), false);
+  assert.equal(await ui(`Boolean(document.querySelector('.strip-settings-pill'))`), false);
 });
 
 test('a download goes to the chosen folder without a question, never over an existing file', async () => {

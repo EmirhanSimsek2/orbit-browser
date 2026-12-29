@@ -13,6 +13,7 @@ import {
   Moon,
   PanelLeft,
   RotateCw,
+  Settings,
   Square,
   X,
 } from 'lucide-react';
@@ -910,7 +911,7 @@ export const App: React.FC = () => {
 
   return (
     <I18nProvider lang={lang}>
-      <div className="app-shell">
+      <div className={`app-shell ${settingsOpen ? 'is-settings-open' : ''}`}>
         {/* Main keeps the page below this line while it is shown */}
         {!showChrome && state.fullscreenHintHost && (
           <div className="fullscreen-hint" role="status">
@@ -1004,7 +1005,13 @@ export const App: React.FC = () => {
             </div>
 
             <div className="win-strip-mid">
-              {showTopDomainPill && !toast && (
+              {settingsOpen && !toast && (
+                <div className="strip-settings-pill" aria-hidden="true">
+                  <Settings size={11.5} />
+                  <span>{t('settings.title')}</span>
+                </div>
+              )}
+              {!settingsOpen && showTopDomainPill && !toast && (
                 <button
                   type="button"
                   className="strip-domain-pill no-drag"
@@ -1015,7 +1022,7 @@ export const App: React.FC = () => {
                   <span>{activeHostLabel || activeWorkspace.name}</span>
                 </button>
               )}
-              {showTopDomainPill && !toast && activeTab && (
+              {!settingsOpen && showTopDomainPill && !toast && activeTab && (
                 <MediaAccessButton tab={activeTab} className="micro-btn is-accent no-drag" />
               )}
               {toastInStrip && toast && (

@@ -72,6 +72,53 @@ test('Palettes: text tokens reach AA in all 7 palettes, light and dark', () => {
   }
 });
 
+function settingsThemeTokens(mode: 'light' | 'dark'): Record<string, string> {
+  const light = readTokens('.app-shell.is-settings-open,\n.settings-page');
+  return mode === 'light'
+    ? light
+    : { ...light, ...readTokens(":root[data-theme='dark'] .app-shell.is-settings-open,\n:root[data-theme='dark'] .settings-page") };
+}
+
+test('Settings theme: dedicated light and dark tokens reach AA and stay distinct from workspace palettes', () => {
+  const requiredOverrideTokens = [
+    'bg', 'paper', 'sidebar', 'ink', 'muted', 'line',
+    'accent', 'accent-ink', 'light', 'field-bg',
+    'accent-line', 'accent-hover', 'ring', 'progress-track',
+    'danger', 'danger-text',
+  ];
+  for (const mode of ['light', 'dark'] as const) {
+    const t = settingsThemeTokens(mode);
+    for (const key of requiredOverrideTokens) {
+      assert.ok(t[key], `settings/${mode} defines --${key}`);
+    }
+    const pairs: Array<[fg: string, bg: string]> = [];
+    for (const bg of ['bg', 'sidebar', 'paper', 'field-bg', 'light', 'progress-track']) {
+      pairs.push(['ink', bg], ['muted', bg]);
+    }
+    for (const bg of ['bg', 'sidebar', 'paper', 'field-bg', 'light']) pairs.push(['accent', bg]);
+    for (const bg of ['bg', 'paper', 'field-bg']) pairs.push(['danger-text', bg]);
+    pairs.push(['accent-ink', 'accent'], ['accent-ink', 'accent-hover']);
+    for (const [fg, bg] of pairs) {
+      assertContrast(`settings/${mode} ${fg} on ${bg}`, t[fg], t[bg], AA_TEXT);
+    }
+    for (const bg of ['bg', 'sidebar', 'paper', 'field-bg']) {
+      assertContrast(`settings/${mode} focus ring on ${bg}`, t.ring, t[bg], AA_NON_TEXT);
+    }
+    // Text stays AA even over the subtle top radial accent wash on .st-main / .st-nav
+    const washBg = mixHex(t.bg, t.accent, 0.09);
+    for (const fg of ['ink', 'muted', 'accent', 'danger-text'] as const) {
+      assertContrast(`settings/${mode} ${fg} on accent wash`, t[fg], washBg, AA_TEXT);
+    }
+    // Dedicated palette does not duplicate any workspace palette's background or accent
+    for (const { id } of RITIM_PALETTES) {
+      const ws = paletteTokens(id, mode);
+      assert.notEqual(t.accent, ws.accent, `settings/${mode} accent differs from ${id}`);
+      assert.notEqual(t.bg, ws.bg, `settings/${mode} bg differs from ${id}`);
+    }
+  }
+  assert.match(css, /:root\[data-custom-theme='1'\] \.app-shell\.is-settings-open::before/);
+});
+
 test('Styles: tab labels, eyebrows and inputs are not dimmed or stripped of their focus ring', () => {
   const rule = (selector: string) => {
     const start = css.indexOf(`\n${selector} {`);

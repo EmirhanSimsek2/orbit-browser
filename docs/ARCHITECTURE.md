@@ -76,7 +76,7 @@ State has **one owner**: the Electron main process. The React renderer is a pure
 - `labels.ts` — Host names and other texts that several components show.
 - `settingsSearch.ts` — Turkish-insensitive matching of the settings search.
 - `shortcutInput.ts` — Checks the address of a new shortcut card.
-- `styles.css` — Ritim 7-palette light/dark tokens, glass/studio rules, type scale, reduced-motion overrides.
+- `styles.css` — Ritim 7-palette light/dark tokens, dedicated Mineral Teal Settings light/dark theme, glass/studio rules, type scale, reduced-motion overrides.
 - `components/` — `Sidebar.tsx`, `SidebarDrawers.tsx` (downloads, history, bookmarks), `FolderRow.tsx`, `ScreenShareDialog.tsx`, `CommandOmnibar.tsx`, `NewTabPage.tsx`, `WorkspaceModal.tsx`, `settings/` (`SettingsPage.tsx`: section menu and search, one file per group of sections, shared rows in `parts.tsx`), `WorkspaceIcon.tsx`, `TabRow.tsx`, `TopNotices.tsx` (save errors, `PasswordNotice.tsx`), `PasswordSettings.tsx`, `ErrorBoundary.tsx`, and `Dialog.tsx`, the shared modal shell (focus trap, Escape): every new overlay must use it.
 
 ### `tests/` & `scripts/`

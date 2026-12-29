@@ -2148,8 +2148,80 @@ select:focus-visible,
 }
 
 /* ==========================================================================
-   Settings Page (fills the window below the top strip)
+   Settings Page (dedicated Mineral Teal theme, independent of workspaces)
    ========================================================================== */
+
+.app-shell.is-settings-open,
+.settings-page {
+  color-scheme: light;
+  --bg: #edf3f4;
+  --paper: #f9fcfc;
+  --sidebar: #e1ebed;
+  --ink: #15292d;
+  --muted: #415a60;
+  --line: #c6d6da;
+  --accent: #0d6870;
+  --accent-ink: #ffffff;
+  --light: #d5eaec;
+  --field-bg: #f4f8f9;
+  --accent-line: #73afb5;
+  --accent-hover: #09535a;
+  --ring: #0d6870;
+  --progress-track: #d3e1e4;
+  --danger: #a13e30;
+  --danger-text: #a13e30;
+  --st-card-shadow: 0 1px 3px rgba(13, 42, 48, 0.06);
+}
+
+:root[data-theme='dark'] .app-shell.is-settings-open,
+:root[data-theme='dark'] .settings-page {
+  color-scheme: dark;
+  --bg: #111b1e;
+  --paper: #182529;
+  --sidebar: #0d1518;
+  --ink: #e5f0f2;
+  --muted: #9ab3b9;
+  --line: #2a3d43;
+  --accent: #54c7cf;
+  --accent-ink: #092024;
+  --light: #1c353b;
+  --field-bg: #121d20;
+  --accent-line: #397b82;
+  --accent-hover: #76d6dd;
+  --ring: #54c7cf;
+  --progress-track: #23363c;
+  --danger-text: #f2b4a6;
+  --st-card-shadow: 0 2px 10px rgba(0, 0, 0, 0.24);
+}
+
+:root[data-custom-theme='1'] .app-shell.is-settings-open {
+  background: var(--sidebar);
+}
+
+:root[data-custom-theme='1'] .app-shell.is-settings-open::before,
+:root[data-custom-theme='1'] .app-shell.is-settings-open::after {
+  display: none;
+}
+
+.strip-settings-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  height: 22px;
+  padding: 0 11px;
+  border-radius: 999px;
+  border: 1px solid var(--accent-line);
+  background: var(--light);
+  color: var(--ink);
+  font-size: var(--fs-xs);
+  font-weight: 580;
+  letter-spacing: 0.01em;
+}
+
+.strip-settings-pill svg {
+  color: var(--accent);
+  flex-shrink: 0;
+}
 
 .settings-backdrop {
   position: fixed;
@@ -2157,12 +2229,25 @@ select:focus-visible,
   z-index: 60;
 }
 
+@keyframes settings-enter {
+  from {
+    opacity: 0;
+    transform: translateY(4px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
 .settings-page {
   height: 100%;
   display: grid;
   grid-template-columns: 244px minmax(0, 1fr);
   background: var(--bg);
-  border-top: 1px solid var(--line);
+  color: var(--ink);
+  border-top: 2px solid var(--accent-line);
+  animation: settings-enter 0.14s ease-out;
 }
 
 .settings-page:focus {
@@ -2174,21 +2259,38 @@ select:focus-visible,
   flex-direction: column;
   min-height: 0;
   padding: 14px 10px;
-  background: var(--sidebar);
+  background:
+    radial-gradient(ellipse 110% 180px at 0% 0%, color-mix(in srgb, var(--accent) 8%, transparent), transparent 72%),
+    var(--sidebar);
   border-right: 1px solid var(--line);
 }
 
 .st-nav-head {
   display: flex;
   align-items: center;
-  gap: 8px;
-  padding: 2px 6px 16px;
+  gap: 9px;
+  padding: 2px 6px 14px;
+  margin-bottom: 4px;
+  border-bottom: 1px solid var(--line);
+}
+
+.st-brand-icon {
+  width: 26px;
+  height: 26px;
+  border-radius: 8px;
+  border: 1px solid var(--accent-line);
+  background: var(--light);
+  color: var(--accent);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
 }
 
 .st-nav-head h1 {
-  font-size: 19px;
-  font-weight: 620;
-  letter-spacing: -0.35px;
+  font-size: 18px;
+  font-weight: 640;
+  letter-spacing: -0.3px;
 }
 
 .st-nav-list {
@@ -2214,17 +2316,19 @@ select:focus-visible,
 }
 
 .st-nav-item {
+  position: relative;
   display: flex;
   align-items: center;
   gap: 11px;
   width: 100%;
   min-height: 36px;
   padding: 7px 11px;
+  border: 1px solid transparent;
   border-radius: 11px;
   color: var(--muted);
   font-weight: 540;
   text-align: left;
-  transition: background 0.14s ease, color 0.14s ease;
+  transition: background 0.14s ease, color 0.14s ease, border-color 0.14s ease;
 }
 
 .st-nav-item svg {
@@ -2232,13 +2336,26 @@ select:focus-visible,
 }
 
 .st-nav-item:hover {
-  background: color-mix(in srgb, var(--ink) 6%, transparent);
+  background: color-mix(in srgb, var(--accent) 8%, transparent);
   color: var(--ink);
 }
 
 .st-nav-item.active {
   background: var(--light);
+  border-color: var(--accent-line);
   color: var(--ink);
+  font-weight: 600;
+}
+
+.st-nav-item.active::before {
+  content: '';
+  position: absolute;
+  left: -1px;
+  top: 7px;
+  bottom: 7px;
+  width: 3px;
+  border-radius: 99px;
+  background: var(--accent);
 }
 
 .st-nav-item.active svg {
@@ -2249,6 +2366,9 @@ select:focus-visible,
   min-width: 0;
   overflow-y: auto;
   scrollbar-gutter: stable;
+  background:
+    radial-gradient(ellipse 75% 240px at 50% 0%, color-mix(in srgb, var(--accent) 9%, transparent), transparent 72%),
+    var(--bg);
 }
 
 .st-search-bar {
@@ -2256,7 +2376,8 @@ select:focus-visible,
   top: 0;
   z-index: 1;
   padding: 14px 28px 12px;
-  background: var(--bg);
+  background: color-mix(in srgb, var(--bg) 84%, transparent);
+  backdrop-filter: blur(12px);
 }
 
 .st-search {
@@ -2269,8 +2390,9 @@ select:focus-visible,
   padding: 0 6px 0 14px;
   border: 1px solid var(--line);
   border-radius: 999px;
-  background: var(--field-bg);
+  background: var(--paper);
   color: var(--muted);
+  box-shadow: var(--st-card-shadow);
 }
 
 .st-search:focus-within {
@@ -2315,8 +2437,9 @@ select:focus-visible,
 
 .st-group-head h2 {
   font-size: var(--fs-md);
-  font-weight: 620;
+  font-weight: 640;
   letter-spacing: -0.1px;
+  color: var(--ink);
 }
 
 .st-group-head p {
@@ -2335,6 +2458,7 @@ select:focus-visible,
   border: 1px solid var(--line);
   border-radius: 16px;
   background: var(--paper);
+  box-shadow: var(--st-card-shadow);
 }
 
 /* The search removes rows; a group without rows goes with them */
@@ -2525,6 +2649,7 @@ select:focus-visible,
   padding: 14px 18px;
   border-radius: 16px;
   background: var(--paper);
+  box-shadow: var(--st-card-shadow);
 }
 
 .st-passwords .setting-desc,
@@ -2542,6 +2667,7 @@ select:focus-visible,
   border: 1px solid var(--line);
   border-radius: 16px;
   background: var(--paper);
+  box-shadow: var(--st-card-shadow);
 }
 
 .st-passwords > .snapshot-list > .snapshot-row {
