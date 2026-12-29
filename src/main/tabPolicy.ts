@@ -1,3 +1,5 @@
+import { DEFAULT_UI_LANGUAGE, t } from '../shared/i18n';
+import type { UiLanguage } from '../shared/types';
 import { formatSiteForPrompt } from './urlUtils';
 
 const KNOWN_AUTH_HOSTS = [
@@ -129,8 +131,12 @@ export function isTrustedAuthPopupUrl(urlStr: string, disposition: string): bool
 /**
  * Build an unspoofable OAuth popup window title that always displays the real origin first.
  */
-export function formatAuthPopupWindowTitle(urlStr: string, pageTitle?: string): string {
-  let originLabel = 'Bilinmeyen adres';
+export function formatAuthPopupWindowTitle(
+  urlStr: string,
+  pageTitle?: string,
+  lang: UiLanguage = DEFAULT_UI_LANGUAGE
+): string {
+  let originLabel = t(lang, 'common.unknownAddress');
   try {
     const parsed = new URL(urlStr);
     if (parsed.protocol === 'https:') {
@@ -258,12 +264,14 @@ export function resolveMediaPermissionKeys(
 }
 
 export function getMediaPermissionLabel(
-  keys: ReadonlyArray<'media:video' | 'media:audio'>
+  keys: ReadonlyArray<'media:video' | 'media:audio'>,
+  lang: UiLanguage = DEFAULT_UI_LANGUAGE
 ): string {
   const hasVideo = keys.includes('media:video');
   const hasAudio = keys.includes('media:audio');
-  if (hasVideo && hasAudio) return 'Kamera ve Mikrofon';
-  if (hasVideo) return 'Kamera';
-  if (hasAudio) return 'Mikrofon';
-  return 'Kamera ve Mikrofon';
+  const both = `${t(lang, 'media.camera')} ${t(lang, 'media.conjunction')} ${t(lang, 'media.microphone')}`;
+  if (hasVideo && hasAudio) return both;
+  if (hasVideo) return t(lang, 'media.camera');
+  if (hasAudio) return t(lang, 'media.microphone');
+  return both;
 }

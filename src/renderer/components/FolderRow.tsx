@@ -1,6 +1,7 @@
 import React, { useRef, useState } from 'react';
 import { ChevronDown, ChevronRight, Folder, Pencil, X } from 'lucide-react';
 import type { TabFolder } from '../../shared/types';
+import { useI18n } from '../i18n';
 
 interface FolderRowProps {
   folder: TabFolder;
@@ -13,6 +14,7 @@ interface FolderRowProps {
 
 /** Header of a tab folder: opens and closes it, renames it in place and removes it. */
 export const FolderRow: React.FC<FolderRowProps> = ({ folder, tabCount, isDropTarget, onDragOver, onDragLeave, onDrop }) => {
+  const { t } = useI18n();
   const [draft, setDraft] = useState<string | null>(null);
   const toggleRef = useRef<HTMLButtonElement | null>(null);
 
@@ -34,7 +36,7 @@ export const FolderRow: React.FC<FolderRowProps> = ({ folder, tabCount, isDropTa
         <input
           autoFocus
           className="find-input"
-          aria-label={`${folder.name} klasörünün yeni adı`}
+          aria-label={t('folder.renameAria', { name: folder.name })}
           maxLength={36}
           value={draft}
           onFocus={(e) => e.target.select()}
@@ -53,9 +55,9 @@ export const FolderRow: React.FC<FolderRowProps> = ({ folder, tabCount, isDropTa
           ref={toggleRef}
           className="folder-toggle"
           aria-expanded={!folder.collapsed}
-          aria-label={`${folder.name} klasörü (${tabCount} sekme)`}
+          aria-label={t('folder.toggleAria', { name: folder.name, count: tabCount })}
           aria-keyshortcuts="F2"
-          title={`${folder.name}\nYeniden adlandırmak için çift tıkla veya F2`}
+          title={t('folder.toggleTitle', { name: folder.name })}
           onClick={() => void window.orbit.updateFolder(folder.id, { collapsed: !folder.collapsed })}
           onDoubleClick={() => setDraft(folder.name)}
           onKeyDown={(e) => {
@@ -72,8 +74,8 @@ export const FolderRow: React.FC<FolderRowProps> = ({ folder, tabCount, isDropTa
         <button
           type="button"
           className="tab-mini"
-          aria-label={`${folder.name} klasörünü yeniden adlandır`}
-          title="Yeniden adlandır (F2)"
+          aria-label={t('folder.renameBtnAria', { name: folder.name })}
+          title={t('folder.renameBtnTitle')}
           onClick={() => setDraft(folder.name)}
         >
           <Pencil size={11} />
@@ -82,8 +84,8 @@ export const FolderRow: React.FC<FolderRowProps> = ({ folder, tabCount, isDropTa
       <button
         type="button"
         className="tab-mini"
-        aria-label={`${folder.name} klasörünü kaldır (sekmeler korunur)`}
-        title="Klasörü kaldır (sekmeler korunur)"
+        aria-label={t('folder.deleteAria', { name: folder.name })}
+        title={t('folder.deleteTitle')}
         onClick={() => void window.orbit.deleteFolder(folder.id)}
       >
         <X size={11} />

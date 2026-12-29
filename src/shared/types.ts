@@ -206,7 +206,10 @@ export interface ClosedTabItem {
 
 export type StartupMode = 'restore' | 'new-tab';
 
+export type UiLanguage = 'en' | 'tr';
+
 export interface BrowserSettings {
+  language: UiLanguage;
   startupMode: StartupMode;
   sidebarWidth: number;
   sidebarCollapsed: boolean;

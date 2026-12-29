@@ -219,19 +219,29 @@ test('bookmarkKey: ignores host case and trailing slashes but keeps path case', 
   assert.notEqual(bookmarkKey('https://example.com/a?v=Ab'), bookmarkKey('https://example.com/a?v=aB'));
 });
 
-test('describeTabError: known codes are explained in Turkish, the rest keep their description', () => {
+test('describeTabError: known codes are explained in the active language, the rest keep their description', () => {
   const known = describeTabError({
     kind: 'load-failed',
     code: -105,
     description: 'ERR_NAME_NOT_RESOLVED',
     url: 'https://x.invalid',
   });
-  assert.match(known.text, /site bulunamadı/);
+  assert.match(known.text, /No site was found/);
   assert.equal(known.code, 'ERR_NAME_NOT_RESOLVED (-105)');
+  const knownTr = describeTabError(
+    {
+      kind: 'load-failed',
+      code: -105,
+      description: 'ERR_NAME_NOT_RESOLVED',
+      url: 'https://x.invalid',
+    },
+    'tr'
+  );
+  assert.match(knownTr.text, /site bulunamadı/);
   const unknown = describeTabError({ kind: 'load-failed', code: -9999, description: 'ERR_X', url: '' });
   assert.deepEqual(unknown, { text: 'ERR_X', code: '-9999' });
-  const crash = describeTabError({ kind: 'crashed', description: 'Sekme kapandı', url: '' });
-  assert.deepEqual(crash, { text: 'Sekme kapandı', code: null });
+  const crash = describeTabError({ kind: 'crashed', description: 'Tab closed', url: '' });
+  assert.deepEqual(crash, { text: 'Tab closed', code: null });
 });
 
 test('shareState: unchanged tabs keep their identity, changed ones are replaced', () => {

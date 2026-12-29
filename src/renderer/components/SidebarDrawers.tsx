@@ -1,7 +1,9 @@
 import React, { forwardRef, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { Bookmark, ExternalLink, FolderOpen, Globe, RotateCcw, RotateCw, Trash2, Upload, X } from 'lucide-react';
-import type { BookmarkItem, ClosedTabItem, DownloadItemState, HistoryItem } from '../../shared/types';
+import { DEFAULT_UI_LANGUAGE, localeTag, t as translate } from '../../shared/i18n';
+import type { BookmarkItem, ClosedTabItem, DownloadItemState, HistoryItem, UiLanguage } from '../../shared/types';
 import { matchesSearch } from '../../shared/text';
+import { useI18n } from '../i18n';
 import { bookmarkImportText } from '../labels';
 
 const HISTORY_PAGE = 25;
@@ -14,17 +16,29 @@ function formatBytes(bytes: number): string {
   return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
 }
 
-const DrawerCloseButton: React.FC<{ onClick: () => void }> = ({ onClick }) => (
-  <button type="button" className="micro-btn" aria-label="Paneli kapat" title="Kapat (Esc)" onClick={onClick}>
-    <X size={12} />
-  </button>
-);
+const DrawerCloseButton: React.FC<{ onClick: () => void }> = ({ onClick }) => {
+  const { t } = useI18n();
+  return (
+    <button
+      type="button"
+      className="micro-btn"
+      aria-label={t('drawer.closeAria')}
+      title={t('drawer.closeTitle')}
+      onClick={onClick}
+    >
+      <X size={12} />
+    </button>
+  );
+};
 
-const MoreButton: React.FC<{ onClick: () => void }> = ({ onClick }) => (
-  <button type="button" className="more-row" onClick={onClick}>
-    Daha fazla göster
-  </button>
-);
+const MoreButton: React.FC<{ onClick: () => void }> = ({ onClick }) => {
+  const { t } = useI18n();
+  return (
+    <button type="button" className="more-row" onClick={onClick}>
+      {t('drawer.showMore')}
+    </button>
+  );
+};
 
 interface DrawerFrameProps {
   maxHeight?: number;
@@ -61,17 +75,18 @@ export const DownloadsDrawer = forwardRef<HTMLDivElement, DownloadsDrawerProps>(
   { downloads, onClose },
   ref
 ) {
+  const { lang, t } = useI18n();
   return (
     <DrawerFrame ref={ref} onClose={onClose}>
       <div className="downloads-head">
-        <span>İndirmeler ({downloads.length})</span>
+        <span>{t('drawer.downloadsTitle', { count: downloads.length })}</span>
         <div className="downloads-head-actions">
           {downloads.length > 0 && (
             <button
               type="button"
               className="micro-btn"
-              aria-label="Tamamlanan indirmeleri temizle"
-              title="Tamamlananları temizle"
+              aria-label={t('drawer.clearCompletedAria')}
+              title={t('drawer.clearCompletedTitle')}
               onClick={() => void window.orbit.clearDownloads()}
             >
               <Trash2 size={12} />
@@ -81,11 +96,12 @@ export const DownloadsDrawer = forwardRef<HTMLDivElement, DownloadsDrawerProps>(
         </div>
       </div>
       {downloads.length === 0 ? (
-        <div className="download-meta">Henüz indirilen dosya yok.</div>
+        <div className="download-meta">{t('drawer.noDownloads')}</div>
       ) : (
         downloads.map((dl) => {
           const pct =
             dl.totalBytes > 0 ? Math.min(100, Math.round((dl.receivedBytes / dl.totalBytes) * 100)) : 0;
+          const pctText = lang === 'tr' ? `%${pct}` : `${pct}%`;
           return (
             <div key={dl.id} className="download-item">
               <div className="download-row">
@@ -98,8 +114,8 @@ export const DownloadsDrawer = forwardRef<HTMLDivElement, DownloadsDrawerProps>(
                       <button
                         type="button"
                         className="micro-btn"
-                        aria-label={`${dl.filename} dosyasını aç`}
-                        title="Dosyayı Aç"
+                        aria-label={t('drawer.openFileAria', { filename: dl.filename })}
+                        title={t('drawer.openFileTitle')}
                         onClick={() => void window.orbit.openDownload(dl.id)}
                       >
                         <ExternalLink size={12} />
@@ -107,8 +123,8 @@ export const DownloadsDrawer = forwardRef<HTMLDivElement, DownloadsDrawerProps>(
                       <button
                         type="button"
                         className="micro-btn"
-                        aria-label={`${dl.filename} dosyasını klasörde göster`}
-                        title="Klasörde Göster"
+                        aria-label={t('drawer.showFolderAria', { filename: dl.filename })}
+                        title={t('drawer.showFolderTitle')}
                         onClick={() => void window.orbit.showDownloadInFolder(dl.id)}
                       >
                         <FolderOpen size={12} />
@@ -119,8 +135,8 @@ export const DownloadsDrawer = forwardRef<HTMLDivElement, DownloadsDrawerProps>(
                     <button
                       type="button"
                       className="micro-btn"
-                      aria-label={`${dl.filename} indirmesini yeniden dene`}
-                      title="Yeniden Dene"
+                      aria-label={t('drawer.retryAria', { filename: dl.filename })}
+                      title={t('drawer.retryTitle')}
                       onClick={() => void window.orbit.retryDownload(dl.id)}
                     >
                       <RotateCw size={12} />
@@ -130,8 +146,8 @@ export const DownloadsDrawer = forwardRef<HTMLDivElement, DownloadsDrawerProps>(
                     <button
                       type="button"
                       className="micro-btn"
-                      aria-label={`${dl.filename} indirmesini iptal et`}
-                      title="İptal"
+                      aria-label={t('drawer.cancelAria', { filename: dl.filename })}
+                      title={t('common.cancel')}
                       onClick={() => void window.orbit.cancelDownload(dl.id)}
                     >
                       <X size={12} />
@@ -141,12 +157,12 @@ export const DownloadsDrawer = forwardRef<HTMLDivElement, DownloadsDrawerProps>(
               </div>
               <div className="download-meta">
                 {dl.state === 'completed'
-                  ? `Tamamlandı · ${formatBytes(dl.receivedBytes)}`
+                  ? t('drawer.dlCompleted', { size: formatBytes(dl.receivedBytes) })
                   : dl.state === 'progressing'
-                    ? `${formatBytes(dl.receivedBytes)}${dl.totalBytes > 0 ? ` / ${formatBytes(dl.totalBytes)} (%${pct})` : ''}`
+                    ? `${formatBytes(dl.receivedBytes)}${dl.totalBytes > 0 ? ` / ${formatBytes(dl.totalBytes)} (${pctText})` : ''}`
                     : dl.state === 'cancelled'
-                      ? 'İptal edildi'
-                      : 'Kesintiye uğradı'}
+                      ? t('drawer.dlCancelled')
+                      : t('drawer.dlInterrupted')}
               </div>
               {dl.state === 'progressing' && dl.totalBytes > 0 && (
                 <div className="download-bar">
@@ -188,19 +204,23 @@ function localDayKey(date: Date): string {
   return `${date.getFullYear()}-${String(date.getMonth() + 1).padStart(2, '0')}-${String(date.getDate()).padStart(2, '0')}`;
 }
 
-/** Local-time day heading for history items: "Bugün", "Dün", or a Turkish calendar date. */
-export function formatHistoryDayLabel(timestamp: number, now: number = Date.now()): string {
+/** Local-time day heading for history items: Today, Yesterday, or a localized calendar date. */
+export function formatHistoryDayLabel(
+  timestamp: number,
+  now: number = Date.now(),
+  lang: UiLanguage = DEFAULT_UI_LANGUAGE
+): string {
   const itemDate = new Date(timestamp);
   const nowDate = new Date(now);
   const todayStart = new Date(nowDate.getFullYear(), nowDate.getMonth(), nowDate.getDate()).getTime();
   const yesterdayStart = new Date(nowDate.getFullYear(), nowDate.getMonth(), nowDate.getDate() - 1).getTime();
   const itemStart = new Date(itemDate.getFullYear(), itemDate.getMonth(), itemDate.getDate()).getTime();
 
-  if (itemStart === todayStart) return 'Bugün';
-  if (itemStart === yesterdayStart) return 'Dün';
+  if (itemStart === todayStart) return translate(lang, 'drawer.today');
+  if (itemStart === yesterdayStart) return translate(lang, 'drawer.yesterday');
 
   const sameYear = itemDate.getFullYear() === nowDate.getFullYear();
-  return itemDate.toLocaleDateString('tr-TR', {
+  return itemDate.toLocaleDateString(localeTag(lang), {
     day: 'numeric',
     month: 'long',
     ...(sameYear ? {} : { year: 'numeric' }),
@@ -208,13 +228,17 @@ export function formatHistoryDayLabel(timestamp: number, now: number = Date.now(
 }
 
 /** Groups chronologically sorted history items by local calendar day. */
-export function groupHistoryByDay(items: ReadonlyArray<HistoryItem>, now: number = Date.now()): HistoryDayGroup[] {
+export function groupHistoryByDay(
+  items: ReadonlyArray<HistoryItem>,
+  now: number = Date.now(),
+  lang: UiLanguage = DEFAULT_UI_LANGUAGE
+): HistoryDayGroup[] {
   const groups: HistoryDayGroup[] = [];
   let current: HistoryDayGroup | null = null;
   for (const item of items) {
     const key = localDayKey(new Date(item.lastVisitedAt));
     if (!current || current.key !== key) {
-      current = { key, label: formatHistoryDayLabel(item.lastVisitedAt, now), items: [] };
+      current = { key, label: formatHistoryDayLabel(item.lastVisitedAt, now, lang), items: [] };
       groups.push(current);
     }
     current.items.push(item);
@@ -227,6 +251,7 @@ export const HistoryDrawer = forwardRef<HTMLDivElement, HistoryDrawerProps>(func
   { workspaceId, tabCount, view, onViewChange, onOpened, onClose, onToast },
   ref
 ) {
+  const { lang, t } = useI18n();
   const [historyItems, setHistoryItems] = useState<HistoryItem[]>([]);
   const [hasMoreHistory, setHasMoreHistory] = useState(false);
   const [closedItems, setClosedItems] = useState<ClosedTabItem[]>([]);
@@ -266,12 +291,12 @@ export const HistoryDrawer = forwardRef<HTMLDivElement, HistoryDrawerProps>(func
       }
     };
     load().catch(() => {
-      if (active) onToast?.('Geçmiş okunamadı.');
+      if (active) onToast?.(t('drawer.historyLoadErr'));
     });
     return () => {
       active = false;
     };
-  }, [view.tab, view.query, workspaceId, tabCount, requestedHistoryCount, onToast]);
+  }, [view.tab, view.query, workspaceId, tabCount, requestedHistoryCount, onToast, t]);
 
   // Keep scroll position when loading more history rows
   useLayoutEffect(() => {
@@ -283,8 +308,8 @@ export const HistoryDrawer = forwardRef<HTMLDivElement, HistoryDrawerProps>(func
 
   const isSearching = view.query.trim().length > 0;
   const groupedHistory = useMemo(
-    () => (isSearching ? [] : groupHistoryByDay(historyItems)),
-    [isSearching, historyItems]
+    () => (isSearching ? [] : groupHistoryByDay(historyItems, Date.now(), lang)),
+    [isSearching, historyItems, lang]
   );
 
   const renderHistoryRow = (item: HistoryItem) => (
@@ -308,14 +333,14 @@ export const HistoryDrawer = forwardRef<HTMLDivElement, HistoryDrawerProps>(func
       <button
         type="button"
         className="tab-mini"
-        aria-label={`${item.title} kaydını geçmişten sil`}
-        title="Geçmişten sil"
+        aria-label={t('drawer.historyDeleteAria', { title: item.title })}
+        title={t('drawer.historyDeleteTitle')}
         onClick={async () => {
           try {
             await window.orbit.deleteHistoryEntry(item.url, workspaceId);
             setHistoryItems((items) => items.filter((i) => i.url !== item.url));
           } catch {
-            onToast?.('Geçmiş kaydı silinemedi.');
+            onToast?.(t('drawer.historyDeleteErr'));
           }
         }}
       >
@@ -335,7 +360,7 @@ export const HistoryDrawer = forwardRef<HTMLDivElement, HistoryDrawerProps>(func
             aria-pressed={view.tab === 'history'}
             onClick={() => onViewChange({ ...view, tab: 'history' })}
           >
-            Geçmiş
+            {t('drawer.historyTab')}
           </button>
           <button
             type="button"
@@ -344,7 +369,7 @@ export const HistoryDrawer = forwardRef<HTMLDivElement, HistoryDrawerProps>(func
             aria-pressed={view.tab === 'closed'}
             onClick={() => onViewChange({ ...view, tab: 'closed' })}
           >
-            Kapananlar
+            {t('drawer.closedTab')}
           </button>
         </div>
         <div className="downloads-head-actions">
@@ -352,8 +377,8 @@ export const HistoryDrawer = forwardRef<HTMLDivElement, HistoryDrawerProps>(func
             <button
               type="button"
               className="micro-btn"
-              aria-label="Bu alanın geçmişini temizle"
-              title="Bu alanın geçmişini temizle"
+              aria-label={t('drawer.clearHistoryAria')}
+              title={t('drawer.clearHistoryAria')}
               onClick={async () => {
                 try {
                   // Main asks for confirmation; false means the user kept the history
@@ -362,7 +387,7 @@ export const HistoryDrawer = forwardRef<HTMLDivElement, HistoryDrawerProps>(func
                     setHasMoreHistory(false);
                   }
                 } catch {
-                  onToast?.('Geçmiş temizlenemedi.');
+                  onToast?.(t('drawer.clearHistoryErr'));
                 }
               }}
             >
@@ -378,14 +403,14 @@ export const HistoryDrawer = forwardRef<HTMLDivElement, HistoryDrawerProps>(func
           <input
             className="text-input"
             style={{ height: 28, fontSize: 12, padding: '0 9px' }}
-            aria-label="Geçmişte ara"
-            placeholder="Geçmişte ara..."
+            aria-label={t('drawer.searchHistoryAria')}
+            placeholder={t('drawer.searchHistoryPh')}
             value={view.query}
             onChange={(e) => onViewChange({ ...view, query: e.target.value })}
           />
           {historyItems.length === 0 ? (
             <div className="download-meta">
-              {isSearching ? 'Aramayla eşleşen geçmiş kaydı yok.' : 'Kayıtlı geçmiş yok.'}
+              {t(isSearching ? 'drawer.noHistorySearch' : 'drawer.noHistory')}
             </div>
           ) : isSearching ? (
             historyItems.map(renderHistoryRow)
@@ -409,7 +434,7 @@ export const HistoryDrawer = forwardRef<HTMLDivElement, HistoryDrawerProps>(func
           )}
         </>
       ) : closedItems.length === 0 ? (
-        <div className="download-meta">Son kapatılan sekme yok.</div>
+        <div className="download-meta">{t('drawer.noClosedTabs')}</div>
       ) : (
         <>
           {closedItems.slice(0, listLimit * CLOSED_PAGE).map((item) => (
@@ -456,6 +481,7 @@ export const BookmarksDrawer = forwardRef<HTMLDivElement, BookmarksDrawerProps>(
   { workspaceId, bookmarks, query, onQueryChange, onOpened, onClose, onToast },
   ref
 ) {
+  const { lang, t } = useI18n();
   const [listLimit, setListLimit] = useState(1); // pages shown
 
   useEffect(() => {
@@ -470,21 +496,21 @@ export const BookmarksDrawer = forwardRef<HTMLDivElement, BookmarksDrawerProps>(
   return (
     <DrawerFrame ref={ref} maxHeight={260} onClose={onClose}>
       <div className="downloads-head">
-        <span>Yer İmleri ({visibleBookmarks.length})</span>
+        <span>{t('drawer.bookmarksTitle', { count: visibleBookmarks.length })}</span>
         <div className="downloads-head-actions">
           <button
             type="button"
             className="micro-btn"
-            title="HTML / JSON dosyasından yer imi içe aktar"
-            aria-label="Yer imlerini içe aktar"
+            title={t('drawer.importBmTitle')}
+            aria-label={t('drawer.importBmAria')}
             onClick={async () => {
               const res = await window.orbit
                 .importBookmarks('file')
-                .catch(() => ({ ok: false, added: 0, skipped: 0, limitReached: false, error: 'Yer imleri içe aktarılamadı.' }));
+                .catch(() => ({ ok: false, added: 0, skipped: 0, limitReached: false, error: t('drawer.importBmErr') }));
               if (res.ok) {
-                onToast?.(bookmarkImportText(res));
+                onToast?.(bookmarkImportText(res, lang));
               } else if (res.error) {
-                onToast?.(`Hata: ${res.error}`);
+                onToast?.(t('drawer.errorPrefix', { error: res.error }));
               }
             }}
           >
@@ -496,14 +522,14 @@ export const BookmarksDrawer = forwardRef<HTMLDivElement, BookmarksDrawerProps>(
       <input
         className="text-input"
         style={{ height: 28, fontSize: 12, padding: '0 9px' }}
-        aria-label="Yer imlerinde ara"
-        placeholder="Yer imlerinde ara..."
+        aria-label={t('drawer.searchBmAria')}
+        placeholder={t('drawer.searchBmPh')}
         value={query}
         onChange={(e) => onQueryChange(e.target.value)}
       />
       {visibleBookmarks.length === 0 ? (
         <div className="download-meta">
-          {query.trim() ? 'Aramayla eşleşen yer imi yok.' : 'Kayıtlı yer imi yok. Ctrl+D ile ekleyin.'}
+          {t(query.trim() ? 'drawer.noBmSearch' : 'drawer.noBm')}
         </div>
       ) : (
         visibleBookmarks.slice(0, listLimit * BOOKMARK_PAGE).map((bm) => (
@@ -528,8 +554,8 @@ export const BookmarksDrawer = forwardRef<HTMLDivElement, BookmarksDrawerProps>(
             <button
               type="button"
               className="micro-btn"
-              aria-label={`${bm.title} yer imini sil`}
-              title="Yer imini kaldır"
+              aria-label={t('drawer.deleteBmAria', { title: bm.title })}
+              title={t('drawer.deleteBmTitle')}
               onClick={() => void window.orbit.deleteBookmark(bm.id)}
             >
               <X size={11} />

@@ -1,19 +1,19 @@
 import React from 'react';
 import { Monitor, Moon, Palette, Sun } from 'lucide-react';
+import type { MessageKey } from '../../../shared/i18n';
 import type { ThemeMode, Workspace, WorkspaceAppearance } from '../../../shared/types';
-import { RITIM_PALETTES } from '../../../shared/themeModel';
+import { getPaletteLabel, RITIM_PALETTES } from '../../../shared/themeModel';
 import { ZOOM_STEPS } from '../../../shared/zoom';
 import { useResolvedThemeMode } from '../../hooks';
+import { useI18n } from '../../i18n';
 import { Switch } from '../Switch';
 import { RemovableChips, SettingGroup, SettingRow, useSettings } from './parts';
 
-const MODES: ReadonlyArray<{ id: ThemeMode; label: string; Icon: typeof Moon }> = [
-  { id: 'dark', label: 'Koyu', Icon: Moon },
-  { id: 'light', label: 'Açık', Icon: Sun },
-  { id: 'system', label: 'Sistem', Icon: Monitor },
+const MODES: ReadonlyArray<{ id: ThemeMode; labelKey: MessageKey; Icon: typeof Moon }> = [
+  { id: 'dark', labelKey: 'wsModal.modeDark', Icon: Moon },
+  { id: 'light', labelKey: 'wsModal.modeLight', Icon: Sun },
+  { id: 'system', labelKey: 'wsModal.modeSystem', Icon: Monitor },
 ];
-
-const percent = (zoom: number) => `%${Math.round(zoom * 100)}`;
 
 interface AppearanceSectionProps {
   workspace: Workspace;
@@ -21,13 +21,21 @@ interface AppearanceSectionProps {
 }
 
 export const AppearanceSection: React.FC<AppearanceSectionProps> = ({ workspace, onOpenThemeStudio }) => {
+  const { lang, t } = useI18n();
   const { settings, update, run } = useSettings();
   const { appearance } = workspace;
   const { customTheme } = appearance;
   const resolvedMode = useResolvedThemeMode(appearance.mode);
 
+  const percent = (zoom: number) => {
+    const value = Math.round(zoom * 100);
+    return lang === 'tr' ? `%${value}` : `${value}%`;
+  };
+
   const setAppearance = (next: WorkspaceAppearance) =>
-    void run('Tema kaydedilemedi.', () => window.orbit.updateWorkspace({ id: workspace.id, appearance: next }));
+    void run(t('settings.appearance.themeSaveErr'), () =>
+      window.orbit.updateWorkspace({ id: workspace.id, appearance: next })
+    );
 
   const zoomedSites = Object.entries(settings.siteZoomFactors).sort(([a], [b]) => a.localeCompare(b));
   const removeSiteZoom = (host: string) => {
@@ -37,10 +45,13 @@ export const AppearanceSection: React.FC<AppearanceSectionProps> = ({ workspace,
 
   return (
     <>
-      <SettingGroup title="Tema" desc={`Her alanın kendi teması vardır. Burada “${workspace.name}” alanını düzenliyorsunuz.`}>
-        <SettingRow title="Renk modu" keywords="koyu açık karanlık gece dark light sistem tema">
-          <div className="segmented" role="group" aria-label="Renk modu">
-            {MODES.map(({ id, label, Icon }) => (
+      <SettingGroup
+        title={t('settings.appearance.themeGroup')}
+        desc={t('settings.appearance.themeGroupDesc', { name: workspace.name })}
+      >
+        <SettingRow title={t('settings.appearance.colorMode')} keywords={t('settings.appearance.colorModeKw')}>
+          <div className="segmented" role="group" aria-label={t('settings.appearance.colorMode')}>
+            {MODES.map(({ id, labelKey, Icon }) => (
               <button
                 key={id}
                 type="button"
@@ -50,14 +61,16 @@ export const AppearanceSection: React.FC<AppearanceSectionProps> = ({ workspace,
                   setAppearance({ ...appearance, mode: id, customTheme: { ...customTheme, bg: null, paper: null } })
                 }
               >
-                <Icon size={12} /> {label}
+                <Icon size={12} /> {t(labelKey)}
               </button>
             ))}
           </div>
         </SettingRow>
         <SettingRow
-          title="Renk paleti"
-          keywords={`tema renk ${RITIM_PALETTES.map((p) => p.label).join(' ')}`}
+          title={t('settings.appearance.palette')}
+          keywords={t('settings.appearance.paletteKw', {
+            names: RITIM_PALETTES.map((p) => getPaletteLabel(p.id, lang)).join(' '),
+          })}
           below={
             <div className="palette-grid">
               {RITIM_PALETTES.map((p) => {
@@ -83,7 +96,7 @@ export const AppearanceSection: React.FC<AppearanceSectionProps> = ({ workspace,
                         style={{ background: isLight ? p.accentLight : p.accentDark }}
                       />
                     </span>
-                    <span>{p.label}</span>
+                    <span>{getPaletteLabel(p.id, lang)}</span>
                   </button>
                 );
               })}
@@ -91,37 +104,37 @@ export const AppearanceSection: React.FC<AppearanceSectionProps> = ({ workspace,
           }
         />
         <SettingRow
-          title="Tema Stüdyosu"
-          desc="Ortam ışığı, buzlu cam, özel renkler ve kayıtlı şablonlar."
-          keywords="özelleştir theme studio şablon alan simge"
+          title={t('settings.appearance.studioTitle')}
+          desc={t('settings.appearance.studioDesc')}
+          keywords={t('settings.appearance.studioKw')}
         >
           <button type="button" className="btn sm" onClick={onOpenThemeStudio}>
-            <Palette size={13} /> Stüdyoyu aç
+            <Palette size={13} /> {t('settings.appearance.openStudio')}
           </button>
         </SettingRow>
       </SettingGroup>
 
-      <SettingGroup title="Pencere ve sayfalar">
+      <SettingGroup title={t('settings.appearance.windowGroup')}>
         <SettingRow
-          title="Kenar çubuğunu otomatik gizle"
-          desc="Tüm genişlik sayfaya kalır. Fareyi sol kenara yaklaştırınca kenar çubuğu açılır."
-          keywords="odak modu sidebar yan menü"
+          title={t('settings.appearance.autoHideTitle')}
+          desc={t('settings.appearance.autoHideDesc')}
+          keywords={t('settings.appearance.autoHideKw')}
         >
           <Switch
             checked={settings.sidebarAutoHide}
-            label="Kenar çubuğunu otomatik gizle"
+            label={t('settings.appearance.autoHideTitle')}
             onChange={(sidebarAutoHide) => update({ sidebarAutoHide })}
           />
         </SettingRow>
         <SettingRow
-          title="Varsayılan sayfa yakınlaştırması"
-          desc="Kendi ayarı olmayan tüm sitelerde kullanılır."
-          keywords="zoom yazı boyutu büyüt küçült"
+          title={t('settings.appearance.zoomTitle')}
+          desc={t('settings.appearance.zoomDesc')}
+          keywords={t('settings.appearance.zoomKw')}
         >
           <select
             className="select-input"
             value={settings.defaultZoom}
-            aria-label="Varsayılan sayfa yakınlaştırması"
+            aria-label={t('settings.appearance.zoomTitle')}
             onChange={(e) => update({ defaultZoom: Number(e.target.value) })}
           >
             {(ZOOM_STEPS.includes(settings.defaultZoom) ? ZOOM_STEPS : [settings.defaultZoom, ...ZOOM_STEPS]).map((z) => (
@@ -133,13 +146,13 @@ export const AppearanceSection: React.FC<AppearanceSectionProps> = ({ workspace,
         </SettingRow>
         {zoomedSites.length > 0 && (
           <SettingRow
-            title="Siteye özel yakınlaştırmalar"
-            desc="Kaldırdığınız site varsayılan yakınlaştırmaya döner."
+            title={t('settings.appearance.siteZoomsTitle')}
+            desc={t('settings.appearance.siteZoomsDesc')}
             keywords="zoom"
             below={
               <RemovableChips
                 items={zoomedSites.map(([host, zoom]) => ({ id: host, label: `${host} ${percent(zoom)}` }))}
-                removeLabel={(label) => `${label} yakınlaştırmasını kaldır`}
+                removeLabel={(label) => t('settings.appearance.removeSiteZoom', { label })}
                 onRemove={removeSiteZoom}
               />
             }

@@ -1,6 +1,7 @@
 import React, { useEffect, useId, useState } from 'react';
 import { Palette, Plus, Search, Shield, ShieldCheck, X } from 'lucide-react';
 import type { SuggestionItem, Workspace, WorkspaceShortcut } from '../../shared/types';
+import { useI18n } from '../i18n';
 import { WorkspaceIcon } from './WorkspaceIcon';
 import { optionId, SuggestionList } from './SuggestionList';
 import { completionText, moveSelection } from '../suggestionNav';
@@ -24,6 +25,7 @@ export const NewTabPage: React.FC<NewTabPageProps> = ({
   onEditWorkspace,
   onUpdateShortcuts,
 }) => {
+  const { lang, locale, t } = useI18n();
   const [query, setQuery] = useState('');
   const [focused, setFocused] = useState(false);
   const [selectedId, setSelectedId] = useState<string | null>(null);
@@ -93,7 +95,7 @@ export const NewTabPage: React.FC<NewTabPageProps> = ({
 
   const handleAddShortcut = async (e: React.FormEvent) => {
     e.preventDefault();
-    const check = checkShortcutUrl(scUrl, workspace.shortcuts.length);
+    const check = checkShortcutUrl(scUrl, workspace.shortcuts.length, lang);
     if (!check.ok) {
       setScError(check.error);
       return;
@@ -107,7 +109,7 @@ export const NewTabPage: React.FC<NewTabPageProps> = ({
     try {
       await onUpdateShortcuts(next);
     } catch (err) {
-      setScError(ipcErrorText('Kısayol kaydedilemedi.', err));
+      setScError(ipcErrorText(t('newtab.saveShortcutErr'), err));
       return;
     }
     setScTitle('');
@@ -120,12 +122,12 @@ export const NewTabPage: React.FC<NewTabPageProps> = ({
     try {
       await onUpdateShortcuts(workspace.shortcuts.filter((s) => s.id !== id));
     } catch (err) {
-      setScError(ipcErrorText('Kısayol kaldırılamadı.', err));
+      setScError(ipcErrorText(t('newtab.removeShortcutErr'), err));
     }
   };
 
-  const timeStr = now.toLocaleTimeString('tr-TR', { hour: '2-digit', minute: '2-digit' });
-  const dateStr = now.toLocaleDateString('tr-TR', {
+  const timeStr = now.toLocaleTimeString(locale, { hour: '2-digit', minute: '2-digit' });
+  const dateStr = now.toLocaleDateString(locale, {
     weekday: 'long',
     day: 'numeric',
     month: 'long',
@@ -145,14 +147,14 @@ export const NewTabPage: React.FC<NewTabPageProps> = ({
               />
               <span>
                 {workspace.ephemeral
-                  ? 'Gizli geçici alan (RAM)'
+                  ? t('newtab.privateLabel')
                   : workspace.isolated
-                    ? 'İzole alan'
-                    : 'Ortak oturum'}
+                    ? t('newtab.isolatedLabel')
+                    : t('newtab.sharedLabel')}
               </span>
               <span>·</span>
               <button type="button" className="newtab-theme-link" onClick={onEditWorkspace}>
-                <Palette size={11} /> Tema
+                <Palette size={11} /> {t('newtab.themeBtn')}
               </button>
             </div>
             <h1 className="newtab-title">{workspace.name}</h1>
@@ -170,7 +172,7 @@ export const NewTabPage: React.FC<NewTabPageProps> = ({
             <input
               autoFocus
               role="combobox"
-              aria-label="Web'de ara veya bir adres yaz"
+              aria-label={t('newtab.searchAria')}
               aria-autocomplete="list"
               aria-expanded={showDropdown && suggestions.length > 0}
               aria-controls={listId}
@@ -185,15 +187,9 @@ export const NewTabPage: React.FC<NewTabPageProps> = ({
                 setFocused(true);
               }}
               onKeyDown={handleKeyDown}
-              placeholder="Web'de ara veya bir adres yaz..."
+              placeholder={t('newtab.searchPlaceholder')}
             />
-            <span
-              title={
-                workspace.isolated
-                  ? 'Çerez ve girişler yalnızca bu alanda kalır'
-                  : 'Ortak oturum'
-              }
-            >
+            <span title={workspace.isolated ? t('newtab.isolatedTooltip') : t('newtab.sharedLabel')}>
               {workspace.isolated ? <ShieldCheck size={13} /> : <Shield size={13} />}
             </span>
           </form>
@@ -211,13 +207,16 @@ export const NewTabPage: React.FC<NewTabPageProps> = ({
 
         <div className="shortcuts-section">
           <div className="shortcuts-head">
-            <span>Hızlı erişim</span>
-            <button type="button" className="btn sm" onClick={() => {
+            <span>{t('newtab.quickAccess')}</span>
+            <button
+              type="button"
+              className="btn sm"
+              onClick={() => {
                 setAdding((v) => !v);
                 setScError(null);
               }}
             >
-              <Plus size={12} /> {adding ? 'Kapat' : 'Kısayol ekle'}
+              <Plus size={12} /> {adding ? t('common.close') : t('newtab.addShortcut')}
             </button>
           </div>
 
@@ -226,16 +225,16 @@ export const NewTabPage: React.FC<NewTabPageProps> = ({
               <input
                 className="text-input"
                 style={{ flex: '1 1 130px', height: 32 }}
-                aria-label="Kısayol başlığı"
-                placeholder="Başlık (ör. Notion)"
+                aria-label={t('newtab.shortcutTitleAria')}
+                placeholder={t('newtab.shortcutTitlePh')}
                 value={scTitle}
                 onChange={(e) => setScTitle(e.target.value)}
               />
               <input
                 className="text-input"
                 style={{ flex: '2 1 200px', height: 32 }}
-                aria-label="Kısayol adresi"
-                placeholder="Adres (ör. notion.so)"
+                aria-label={t('newtab.shortcutUrlAria')}
+                placeholder={t('newtab.shortcutUrlPh')}
                 aria-invalid={Boolean(scError)}
                 aria-describedby={scError ? scErrorId : undefined}
                 value={scUrl}
@@ -245,7 +244,7 @@ export const NewTabPage: React.FC<NewTabPageProps> = ({
                 }}
               />
               <button type="submit" className="btn primary sm">
-                Ekle
+                {t('newtab.addBtn')}
               </button>
             </form>
           )}
@@ -266,8 +265,8 @@ export const NewTabPage: React.FC<NewTabPageProps> = ({
                   <button
                     type="button"
                     className="shortcut-remove"
-                    aria-label={`${sc.title} kısayolunu kaldır`}
-                    title="Kısayolu kaldır"
+                    aria-label={t('newtab.removeShortcutAria', { title: sc.title })}
+                    title={t('newtab.removeShortcutTitle')}
                     onClick={() => void handleRemoveShortcut(sc.id)}
                   >
                     <X size={11} />

@@ -14,12 +14,14 @@ import {
   type WindowOpenHandlerResponse,
 } from 'electron';
 import path from 'node:path';
+import { DEFAULT_UI_LANGUAGE, t } from '../shared/i18n';
 import type {
   AuthPromptRequest,
   FindResultState,
   PasswordAccountOption,
   Tab,
   TabErrorState,
+  UiLanguage,
   ViewportBounds,
 } from '../shared/types';
 import { MAX_SPLIT_RATIO, MIN_SPLIT_RATIO } from '../shared/splitView';
@@ -77,6 +79,7 @@ export interface ViewManagerCallbacks {
   onAuthRequired: (req: AuthPromptRequest) => void;
   onAuthCancelled: (requestId: string) => void;
   onToast: (message: string) => void;
+  getLanguage?: () => UiLanguage;
   /** Ask the user whether to leave a page that has unsaved changes (true = leave). */
   confirmLeavePage: (tabId: string) => boolean;
   /** The page's WebContents is gone (close confirmed by the user, or window.close()). */
@@ -125,8 +128,6 @@ function isWebBlobUrl(url: string): boolean {
     return false;
   }
 }
-
-const TOO_MANY_TABS_MESSAGE = 'Bu sayfa çok fazla sekme açmaya çalıştı, fazlası engellendi.';
 
 function allowPopup(
   partition: string,
@@ -831,7 +832,7 @@ export class ViewManager {
       if (!url || url === 'about:blank') {
         if (!this.attachedViewIds.has(tab.id)) return { action: 'deny' };
         if (!this.pageOpenLimiter.tryAcquire(tab.id)) {
-          this.callbacks.onToast(TOO_MANY_TABS_MESSAGE);
+          this.callbacks.onToast(t(this.callbacks.getLanguage?.() ?? DEFAULT_UI_LANGUAGE, 'view.tooManyTabs'));
           return { action: 'deny' };
         }
         return allowPopup(partition, 900, 700);
@@ -839,7 +840,8 @@ export class ViewManager {
 
       // Safe OS external protocol handoff (always prompts user with target URL, never remembered)
       if (isAllowedExternalScheme(url)) {
-        const origin = (!wc.isDestroyed() ? extractHostname(wc.getURL()) : null) || 'Bu sayfa';
+        const lang = this.callbacks.getLanguage?.() ?? DEFAULT_UI_LANGUAGE;
+        const origin = (!wc.isDestroyed() ? extractHostname(wc.getURL()) : null) || t(lang, 'common.thisPage');
         void this.sessionPolicy.openExternalWithPrompt(origin, url);
         return { action: 'deny' };
       }
@@ -852,7 +854,7 @@ export class ViewManager {
 
       // Sign-in popups count too: their URL is chosen by the page, so any site can ask for them
       if (!this.pageOpenLimiter.tryAcquire(tab.id)) {
-        this.callbacks.onToast(TOO_MANY_TABS_MESSAGE);
+        this.callbacks.onToast(t(this.callbacks.getLanguage?.() ?? DEFAULT_UI_LANGUAGE, 'view.tooManyTabs'));
         return { action: 'deny' };
       }
 
@@ -863,7 +865,7 @@ export class ViewManager {
 
       const request = toPageRequest(referrer, postBody);
       if (request === null) {
-        this.callbacks.onToast('Dosya gönderen form yeni sekmede açılamadı. Formu aynı sekmede göndermeyi deneyin.');
+        this.callbacks.onToast(t(this.callbacks.getLanguage?.() ?? DEFAULT_UI_LANGUAGE, 'view.formFileNewTab'));
         return { action: 'deny' };
       }
 
@@ -892,7 +894,8 @@ export class ViewManager {
         const committed = childWin.webContents.getURL();
         const navUrl = !committed || committed === 'about:blank' ? openerUrl : committed;
         const title = explicitTitle ?? childWin.webContents.getTitle();
-        childWin.setTitle(formatAuthPopupWindowTitle(navUrl, title));
+        const lang = this.callbacks.getLanguage?.() ?? DEFAULT_UI_LANGUAGE;
+        childWin.setTitle(formatAuthPopupWindowTitle(navUrl, title, lang));
       };
       syncPopupTitle('');
       childWin.on('page-title-updated', (event, title) => {
@@ -905,9 +908,10 @@ export class ViewManager {
       });
       childWin.webContents.setWindowOpenHandler(({ url }) => {
         if (isAllowedExternalScheme(url)) {
+          const lang = this.callbacks.getLanguage?.() ?? DEFAULT_UI_LANGUAGE;
           const origin =
             (!childWin.isDestroyed() ? extractHostname(childWin.webContents.getURL()) : null) ||
-            'Bu sayfa';
+            t(lang, 'common.thisPage');
           void this.sessionPolicy.openExternalWithPrompt(origin, url);
           return { action: 'deny' };
         }
@@ -920,13 +924,14 @@ export class ViewManager {
       this.attachNavigationGuards(childWin.webContents);
       childWin.webContents.on('will-prevent-unload', (event) => {
         if (childWin.isDestroyed()) return;
-        const title = childWin.webContents.getTitle() || 'Bu sayfa';
+        const lang = this.callbacks.getLanguage?.() ?? DEFAULT_UI_LANGUAGE;
+        const title = childWin.webContents.getTitle() || t(lang, 'common.thisPage');
         const choice = dialog.showMessageBoxSync(childWin, {
           type: 'question',
-          title: 'Sayfadan ayrılmak istiyor musunuz?',
-          message: `"${title}" sayfasındaki değişiklikler kaydedilmemiş olabilir.`,
-          detail: 'Ayrılırsanız kaydedilmemiş değişiklikler kaybolur.',
-          buttons: ['Ayrıl', 'Sayfada Kal'],
+          title: t(lang, 'view.leaveTitle'),
+          message: t(lang, 'view.leaveMessage', { title }),
+          detail: t(lang, 'view.leaveDetail'),
+          buttons: [t(lang, 'view.leaveConfirm'), t(lang, 'view.leaveStay')],
           defaultId: 1,
           cancelId: 1,
           noLink: true,
@@ -942,6 +947,7 @@ export class ViewManager {
         this.callbacks.onPopupCreated?.(popupId, tab.id, childWin.webContents);
       }
       childWin.webContents.on('context-menu', (_e, params) => {
+        const lang = this.callbacks.getLanguage?.() ?? DEFAULT_UI_LANGUAGE;
         const isTopEditable = hasPagePreload && params.isEditable && !params.frame?.parent;
         const isTopPassword = isTopEditable && params.formControlType === 'input-password';
         showWebPageContextMenu(
@@ -951,7 +957,7 @@ export class ViewManager {
           (extUrl) => {
             const origin =
               (!childWin.isDestroyed() ? extractHostname(childWin.webContents.getURL()) : null) ||
-              'Bu sayfa';
+              t(lang, 'common.thisPage');
             void this.sessionPolicy.openExternalWithPrompt(origin, extUrl, true);
           },
           isTopEditable ? this.callbacks.getSavedAccounts(popupId) : [],
@@ -962,7 +968,8 @@ export class ViewManager {
           (imgUrl) => {
             this.sessionPolicy.allowUserDownload(partition, imgUrl);
             if (!childWin.isDestroyed()) childWin.webContents.downloadURL(imgUrl);
-          }
+          },
+          lang
         );
       });
     });
@@ -1042,7 +1049,8 @@ export class ViewManager {
     wc.on('page-title-updated', (_e, title) => {
       const current = this.callbacks.getTab(tab.id);
       if (!current) return;
-      const next = title || current.url || 'Yeni Sekme';
+      const lang = this.callbacks.getLanguage?.() ?? DEFAULT_UI_LANGUAGE;
+      const next = title || current.url || t(lang, 'common.newTab');
       if (current.title !== next) {
         current.title = next;
         if (current.url) {
@@ -1154,10 +1162,11 @@ export class ViewManager {
       const current = this.callbacks.getTab(tab.id);
       if (!current) return;
       current.loading = false;
+      const lang = this.callbacks.getLanguage?.() ?? DEFAULT_UI_LANGUAGE;
       this.callbacks.onTabError(tab.id, {
         kind: 'load-failed',
         code: errorCode,
-        description: errorDescription || 'Sayfa yüklenemedi',
+        description: errorDescription || t(lang, 'view.loadFailed'),
         url: stripUrlCredentials(validatedURL || current.url),
       });
     });
@@ -1171,9 +1180,10 @@ export class ViewManager {
       this.destroyView(tab.id, false);
       current.loading = false;
       current.sleeping = true;
+      const lang = this.callbacks.getLanguage?.() ?? DEFAULT_UI_LANGUAGE;
       this.callbacks.onTabError(tab.id, {
         kind: 'crashed',
-        description: `Sekme işlemi beklenmedik şekilde sonlandı (${details.reason}).`,
+        description: t(lang, 'view.crashed', { reason: details.reason }),
         url: current.url,
       });
     });
@@ -1206,6 +1216,7 @@ export class ViewManager {
 
     // Full editing + spellcheck + image + link context menu
     wc.on('context-menu', (_e, params) => {
+      const lang = this.callbacks.getLanguage?.() ?? DEFAULT_UI_LANGUAGE;
       const isTopEditable = params.isEditable && !params.frame?.parent;
       const isTopPassword = isTopEditable && params.formControlType === 'input-password';
       showWebPageContextMenu(
@@ -1215,7 +1226,7 @@ export class ViewManager {
           this.callbacks.onOpenPageUrlInTab(tab.id, url, activate);
         },
         (extUrl) => {
-          const origin = (!wc.isDestroyed() ? extractHostname(wc.getURL()) : null) || 'Bu sayfa';
+          const origin = (!wc.isDestroyed() ? extractHostname(wc.getURL()) : null) || t(lang, 'common.thisPage');
           void this.sessionPolicy.openExternalWithPrompt(origin, extUrl, true);
         },
         // Logins are filled into the top frame only, so a field of an iframe gets no such items
@@ -1227,7 +1238,8 @@ export class ViewManager {
         (imgUrl) => {
           this.sessionPolicy.allowUserDownload(partition, imgUrl);
           if (!wc.isDestroyed()) wc.downloadURL(imgUrl);
-        }
+        },
+        lang
       );
     });
 
@@ -1266,14 +1278,15 @@ export class ViewManager {
       if (!targetUrl) return;
       if (isAllowedExternalScheme(targetUrl)) {
         event.preventDefault();
-        const origin = (!targetWc.isDestroyed() ? extractHostname(targetWc.getURL()) : null) || 'Bu sayfa';
+        const lang = this.callbacks.getLanguage?.() ?? DEFAULT_UI_LANGUAGE;
+        const origin = (!targetWc.isDestroyed() ? extractHostname(targetWc.getURL()) : null) || t(lang, 'common.thisPage');
         void this.sessionPolicy.openExternalWithPrompt(origin, targetUrl);
         return;
       }
       const isMainFrame = event.isMainFrame ?? true;
       if (/^file:/i.test(targetUrl)) {
         event.preventDefault();
-        this.callbacks.onToast('Web sayfalarının yerel dosyalara yönlendirmesi engellendi.');
+        this.callbacks.onToast(t(this.callbacks.getLanguage?.() ?? DEFAULT_UI_LANGUAGE, 'view.localFileBlocked'));
         return;
       }
       if (isMainFrame) {

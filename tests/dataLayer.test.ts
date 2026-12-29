@@ -392,7 +392,7 @@ for (const code of ['EBUSY', 'EPERM', 'EACCES']) {
     assert.equal(state.workspaces[0].name, 'Eski', 'falls back to .bak in memory');
     assert.equal(fs.readFileSync(statePath, 'utf-8'), before, 'state.json must be untouched');
     assert.deepEqual(filesStartingWith(dir, 'state.json.corrupt-'), []);
-    assert.match(engine.getStartupNotice() ?? '', /yedek/);
+    assert.match(engine.getStartupNotice() ?? '', /backup/);
     engine.clearStartupNotice();
     assert.equal(engine.getStartupNotice(), null);
 
@@ -447,17 +447,17 @@ test('Storage: startup notice names the recovery source and stays empty for heal
   assert.equal(load().notice, null);
 
   fs.writeFileSync(statePath, '{ broken');
-  assert.match(load().notice ?? '', /son yedekten geri yüklendi/);
+  assert.match(load().notice ?? '', /restored from the last backup/);
   assert.equal(filesStartingWith(dir, 'state.json.corrupt-').length, 1);
 
   fs.writeFileSync(statePath, '{ broken');
   fs.writeFileSync(backupPath, '{ broken too');
-  assert.match(load().notice ?? '', /anlık yedekten geri yüklendi/);
+  assert.match(load().notice ?? '', /restored from the snapshot/);
   assert.equal(filesStartingWith(dir, 'state.json.bak.corrupt-').length, 1);
 
   fs.writeFileSync(statePath, '{ broken');
   for (const f of fs.readdirSync(path.join(dir, 'snapshots'))) fs.rmSync(path.join(dir, 'snapshots', f));
-  assert.match(load().notice ?? '', /varsayılan düzenle/);
+  assert.match(load().notice ?? '', /default layout/);
 });
 
 test('Storage: the raw file is kept when sanitizing drops content or the version is newer', (t) => {
@@ -489,7 +489,7 @@ test('Storage: the raw file is kept when sanitizing drops content or the version
     ...base,
     tabs: [...base.tabs, { id: 'tab-orphan', workspaceId: 'ws-yok', title: 'Kayıp', url: 'https://kayip.com/' }],
   });
-  assert.match(loadRaw(orphan).getStartupNotice() ?? '', /atlandı/);
+  assert.match(loadRaw(orphan).getStartupNotice() ?? '', /skipped/);
   assert.equal(fs.readFileSync(path.join(dir, copies()[0]), 'utf-8'), orphan);
 
   loadRaw(orphan);
@@ -503,7 +503,7 @@ test('Storage: the raw file is kept when sanitizing drops content or the version
     loadRaw(JSON.stringify({ ...base, ...extra }));
   }
   const newer = JSON.stringify({ ...base, version: 3, gelecek: true });
-  assert.match(loadRaw(newer).getStartupNotice() ?? '', /daha yeni/);
+  assert.match(loadRaw(newer).getStartupNotice() ?? '', /newer version/);
 
   const contents = copies().map((f) => fs.readFileSync(path.join(dir, f), 'utf-8'));
   assert.equal(contents.length, 3, 'at most 3 copies are kept');
@@ -538,7 +538,7 @@ test('Storage: a failed save stays pending and is retried with backoff until it 
   }
   assert.equal(errors.length, 1, 'one message per failure streak');
   assert.equal(statuses.length, 1);
-  assert.match(engine.getLastSaveError() ?? '', /Kaydetme hatası/);
+  assert.match(engine.getLastSaveError() ?? '', /Save error/);
 
   recover();
   t.mock.timers.tick(30000);
@@ -1155,5 +1155,5 @@ test('Shortcut form: only web addresses are accepted, up to the limit', () => {
   }
   assert.equal(checkShortcutUrl('a.com', MAX_SHORTCUTS - 1).ok, true);
   const full = checkShortcutUrl('a.com', MAX_SHORTCUTS);
-  assert.match(full.ok ? '' : full.error, /En fazla 50/);
+  assert.match(full.ok ? '' : full.error, /Up to 50/);
 });

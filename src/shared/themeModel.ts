@@ -1,9 +1,11 @@
+import { DEFAULT_UI_LANGUAGE, t, type MessageKey } from './i18n';
 import type {
   AmbientMode,
   AmbientStop,
   CustomThemeConfig,
   RitimPaletteId,
   ThemeMode,
+  UiLanguage,
   WorkspaceAppearance,
   WorkspaceShortcut,
 } from './types';
@@ -25,7 +27,7 @@ export interface RitimPaletteMeta {
 export const RITIM_PALETTES: readonly RitimPaletteMeta[] = [
   {
     id: 'youtube',
-    label: 'Sade Mat',
+    label: 'Matte Neutral',
     swatchDark: '#0f0f0f',
     swatchLight: '#f9f9f9',
     accentDark: '#f1f1f1',
@@ -33,7 +35,7 @@ export const RITIM_PALETTES: readonly RitimPaletteMeta[] = [
   },
   {
     id: 'forest',
-    label: 'Orman',
+    label: 'Forest',
     swatchDark: '#292e2b',
     swatchLight: '#f1f3f0',
     accentDark: '#a4c5ac',
@@ -41,7 +43,7 @@ export const RITIM_PALETTES: readonly RitimPaletteMeta[] = [
   },
   {
     id: 'ocean',
-    label: 'Okyanus',
+    label: 'Ocean',
     swatchDark: '#111a29',
     swatchLight: '#f2f6fc',
     accentDark: '#87b8ff',
@@ -49,7 +51,7 @@ export const RITIM_PALETTES: readonly RitimPaletteMeta[] = [
   },
   {
     id: 'lavender',
-    label: 'Lavanta',
+    label: 'Lavender',
     swatchDark: '#2d2932',
     swatchLight: '#f2f0f5',
     accentDark: '#b9a9d0',
@@ -57,7 +59,7 @@ export const RITIM_PALETTES: readonly RitimPaletteMeta[] = [
   },
   {
     id: 'amber',
-    label: 'Kehribar',
+    label: 'Amber',
     swatchDark: '#302c28',
     swatchLight: '#f4f1ed',
     accentDark: '#cdb293',
@@ -73,7 +75,7 @@ export const RITIM_PALETTES: readonly RitimPaletteMeta[] = [
   },
   {
     id: 'night',
-    label: 'Gece',
+    label: 'Night',
     swatchDark: '#12121f',
     swatchLight: '#f1f1f8',
     accentDark: '#9d9bff',
@@ -82,47 +84,61 @@ export const RITIM_PALETTES: readonly RitimPaletteMeta[] = [
 ];
 
 export const LUCIDE_WORKSPACE_ICONS = [
-  { id: 'compass', label: 'Keşfet' },
-  { id: 'home', label: 'Kişisel' },
-  { id: 'briefcase', label: 'İş' },
+  { id: 'compass', label: 'Explore' },
+  { id: 'home', label: 'Personal' },
+  { id: 'briefcase', label: 'Work' },
   { id: 'mail', label: 'Mail' },
-  { id: 'inbox', label: 'Gelen Kutusu' },
-  { id: 'message-circle', label: 'Sohbet' },
-  { id: 'book-open', label: 'Araştırma' },
-  { id: 'graduation-cap', label: 'Akademik' },
-  { id: 'code-2', label: 'Geliştirme' },
+  { id: 'inbox', label: 'Inbox' },
+  { id: 'message-circle', label: 'Chat' },
+  { id: 'book-open', label: 'Research' },
+  { id: 'graduation-cap', label: 'Academic' },
+  { id: 'code-2', label: 'Development' },
   { id: 'terminal', label: 'Terminal' },
-  { id: 'database', label: 'Veri' },
-  { id: 'cpu', label: 'Sistem' },
-  { id: 'layers', label: 'Projeler' },
-  { id: 'rocket', label: 'Başlat' },
-  { id: 'sparkles', label: 'Yaratıcı' },
-  { id: 'pen-tool', label: 'Tasarım' },
-  { id: 'calendar', label: 'Takvim' },
-  { id: 'file-text', label: 'Notlar' },
-  { id: 'folder', label: 'Arşiv' },
-  { id: 'bookmark', label: 'Okuma' },
-  { id: 'shopping-bag', label: 'Alışveriş' },
-  { id: 'credit-card', label: 'Finans' },
-  { id: 'trending-up', label: 'Analiz' },
-  { id: 'users', label: 'Ekip' },
+  { id: 'database', label: 'Data' },
+  { id: 'cpu', label: 'System' },
+  { id: 'layers', label: 'Projects' },
+  { id: 'rocket', label: 'Launch' },
+  { id: 'sparkles', label: 'Creative' },
+  { id: 'pen-tool', label: 'Design' },
+  { id: 'calendar', label: 'Calendar' },
+  { id: 'file-text', label: 'Notes' },
+  { id: 'folder', label: 'Archive' },
+  { id: 'bookmark', label: 'Reading' },
+  { id: 'shopping-bag', label: 'Shopping' },
+  { id: 'credit-card', label: 'Finance' },
+  { id: 'trending-up', label: 'Analytics' },
+  { id: 'users', label: 'Team' },
   { id: 'globe', label: 'Web' },
-  { id: 'music', label: 'Müzik' },
-  { id: 'headphones', label: 'Ses' },
+  { id: 'music', label: 'Music' },
+  { id: 'headphones', label: 'Audio' },
   { id: 'film', label: 'Video' },
-  { id: 'camera', label: 'Fotoğraf' },
-  { id: 'gamepad-2', label: 'Oyun' },
-  { id: 'coffee', label: 'Günlük' },
-  { id: 'heart', label: 'Favori' },
-  { id: 'star', label: 'Önemli' },
-  { id: 'flame', label: 'Odak' },
-  { id: 'zap', label: 'Hızlı' },
-  { id: 'shield', label: 'Gizli' },
-  { id: 'lock', label: 'Kasa' },
-  { id: 'wrench', label: 'Araçlar' },
-  { id: 'sun', label: 'Gündüz' },
-  { id: 'moon', label: 'Gece' },
+  { id: 'camera', label: 'Photo' },
+  { id: 'gamepad-2', label: 'Gaming' },
+  { id: 'coffee', label: 'Daily' },
+  { id: 'heart', label: 'Favorite' },
+  { id: 'star', label: 'Important' },
+  { id: 'flame', label: 'Focus' },
+  { id: 'zap', label: 'Fast' },
+  { id: 'shield', label: 'Private' },
+  { id: 'lock', label: 'Vault' },
+  { id: 'wrench', label: 'Tools' },
+  { id: 'sun', label: 'Day' },
+  { id: 'moon', label: 'Night' },
 ] as const;
+
+export function getPaletteLabel(id: RitimPaletteId, lang: UiLanguage = DEFAULT_UI_LANGUAGE): string {
+  return t(lang, `palette.${id}` as MessageKey);
+}
+
+export function getWorkspaceIconLabel(id: string, lang: UiLanguage = DEFAULT_UI_LANGUAGE): string {
+  const key = `icon.${id}` as MessageKey;
+  return LUCIDE_WORKSPACE_ICONS.some((icon) => icon.id === id) ? t(lang, key) : id;
+}
+
+export function getStudioPresetLabel(id: string, lang: UiLanguage = DEFAULT_UI_LANGUAGE): string {
+  const key = `preset.${id}` as MessageKey;
+  return STUDIO_PRESETS.some((preset) => preset.id === id) ? t(lang, key) : id;
+}
 
 export const OPTIONAL_EMOJIS = [
   '✉️',
@@ -231,7 +247,7 @@ export interface StudioPreset {
 export const STUDIO_PRESETS: readonly StudioPreset[] = [
   {
     id: 'obsidian-pure',
-    label: 'Saf Obsidyen',
+    label: 'Pure Obsidian',
     palette: 'youtube',
     mode: 'dark',
     config: {
@@ -252,7 +268,7 @@ export const STUDIO_PRESETS: readonly StudioPreset[] = [
   },
   {
     id: 'matcha-mist',
-    label: 'Matcha Sisi',
+    label: 'Matcha Mist',
     palette: 'forest',
     mode: 'dark',
     config: {
@@ -302,7 +318,7 @@ export const STUDIO_PRESETS: readonly StudioPreset[] = [
   },
   {
     id: 'cyber-ocean',
-    label: 'Derin Okyanus',
+    label: 'Deep Ocean',
     palette: 'ocean',
     mode: 'dark',
     config: {
@@ -326,7 +342,7 @@ export const STUDIO_PRESETS: readonly StudioPreset[] = [
   },
   {
     id: 'midnight-rose',
-    label: 'Gece Gülü',
+    label: 'Midnight Rose',
     palette: 'lavender',
     mode: 'dark',
     config: {
@@ -351,7 +367,7 @@ export const STUDIO_PRESETS: readonly StudioPreset[] = [
   },
   {
     id: 'warm-paper',
-    label: 'Sıcak Kağıt',
+    label: 'Warm Paper',
     palette: 'amber',
     mode: 'light',
     config: {

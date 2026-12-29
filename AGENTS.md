@@ -63,7 +63,7 @@ Level: **serbest**
 - **Views:** use `WebContentsView` only (no `BrowserView`, no `<webview>`). It draws above HTML, so every overlay calls
   `setOverlayOpen(true)`; toasts and drawers live in the sidebar or top strip.
 - **Launching:** only through `scripts/launch.js`, which clears `ELECTRON_RUN_AS_NODE`.
-- **UI:** all user-facing text is Turkish; shortcuts must work on Turkish Q; matte surfaces stay the default; `src/shared/`
+- **UI:** all user-facing text defaults to English (`en`) and supports live `en`/`tr` switching through `src/shared/i18n/` (keep both catalogs in sync); shortcuts must work on Turkish Q; matte surfaces stay the default; `src/shared/`
   has no DOM access. Do **not** add a Workspace Quick Note / sticky-note widget (the user declined it).
 - **Large files**, read in ranges: `src/renderer/styles.css`, `src/main/browserController.ts`, `tests/core.test.ts`,
   `src/renderer/App.tsx`, `src/renderer/components/{Sidebar,WorkspaceModal}.tsx`, `src/main/storage.ts`.

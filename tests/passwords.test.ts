@@ -944,30 +944,34 @@ test('BrowserController.importPasswordsFromCsv confirms, handles conflicts, and 
   }
 });
 
-test('passwordImportText formats Turkish summary messages cleanly', () => {
+test('passwordImportText formats summary messages cleanly in English and Turkish', () => {
   assert.equal(
     passwordImportText({ ok: true, added: 5, updated: 0, skipped: 0 }),
-    '5 şifre içe aktarıldı.'
+    'Imported 5 passwords.'
   );
   assert.equal(
     passwordImportText({ ok: true, added: 5, updated: 0, skipped: 2 }),
-    '5 şifre içe aktarıldı (2 atlandı).'
+    'Imported 5 passwords (2 skipped).'
   );
   assert.equal(
     passwordImportText({ ok: true, added: 3, updated: 2, skipped: 1 }),
-    '3 şifre eklendi, 2 güncellendi (1 atlandı).'
+    'Added 3 passwords, updated 2 (1 skipped).'
   );
   assert.equal(
     passwordImportText({ ok: true, added: 0, updated: 4, skipped: 0 }),
-    '4 kayıtlı şifre güncellendi.'
+    'Updated 4 saved passwords.'
   );
   assert.equal(
     passwordImportText({ ok: true, added: 0, updated: 0, skipped: 3 }),
-    'Yeni şifre eklenmedi (3 atlandı).'
+    'No new passwords were added (3 skipped).'
   );
   assert.equal(
     passwordImportText({ ok: true, added: 10, updated: 0, skipped: 5, limitReached: true }),
-    '10 şifre içe aktarıldı, 5 atlandı (maksimum şifre sınırına ulaşıldı).'
+    'Imported 10 passwords, skipped 5 (maximum password limit reached).'
+  );
+  assert.equal(
+    passwordImportText({ ok: true, added: 3, updated: 2, skipped: 1 }, 'tr'),
+    '3 şifre eklendi, 2 güncellendi (1 atlandı).'
   );
 });
 
@@ -1227,7 +1231,7 @@ test('manual add and edit confirm before overwriting a conflicting login', async
         ...blank,
       });
       assert.equal(added.ok, true);
-      assert.match(stub.dialogs.at(-1)?.detail ?? '', /2FA anahtarı korunur/);
+      assert.match(stub.dialogs.at(-1)?.detail ?? '', /2FA key.*kept/);
       assert.deepEqual(await c.revealPassword(ali.id), {
         status: 'revealed',
         password: 'AliPassword!3',
@@ -1247,7 +1251,7 @@ test('manual add and edit confirm before overwriting a conflicting login', async
     assert.equal(c.getPasswords().entries.length, 1);
     assert.equal(c.getPasswords().entries[0].username, 'ali');
     assert.equal((await c.revealPassword(veli.id)).password, 'VeliPassword!2');
-    assert.match(stub.dialogs.at(-1)?.detail ?? '', /birlikte silinir/);
+    assert.match(stub.dialogs.at(-1)?.detail ?? '', /delete the existing account's password, note, and 2FA key/);
   } finally {
     cleanup();
   }
@@ -1370,7 +1374,7 @@ test('exports report undecryptable entries and TOTP secrets instead of silently 
     stub.dialogAnswers = [0]; // Dışa Aktar
     const csvRes = await c.exportPasswordsToCsv(csvOut);
     assert.deepEqual(csvRes, { ok: true, count: 1, skipped: 1, skippedTotp: 1 });
-    assert.match(stub.dialogs.at(-1)?.detail ?? '', /1 şifre.*çözülemedi/);
+    assert.match(stub.dialogs.at(-1)?.detail ?? '', /1 passwords could not be decrypted/);
 
     const encOut = path.join(dir, 'partial.orbitpw');
     const encRes = await c.exportPasswordsToEncryptedFile(encOut, 'parola-1234');
@@ -1567,24 +1571,24 @@ test('context menu hides password items on about:blank popups and hides generato
 
     // Main tab plain text input: fill appears, generator does NOT
     wc.emit('context-menu', {}, { ...baseParams, formControlType: 'input-text' });
-    assert.equal(stub.menu.some((i) => i.label === 'Kayıtlı Şifreyi Doldur'), true);
-    assert.equal(stub.menu.some((i) => i.label === 'Güçlü Şifre Oluştur ve Doldur'), false);
+    assert.equal(stub.menu.some((i) => i.label === 'Fill Saved Password'), true);
+    assert.equal(stub.menu.some((i) => i.label === 'Generate && Fill Strong Password'), false);
 
     // Main tab password input: both fill and generator appear
     wc.emit('context-menu', {}, { ...baseParams, formControlType: 'input-password' });
-    assert.equal(stub.menu.some((i) => i.label === 'Kayıtlı Şifreyi Doldur'), true);
-    assert.equal(stub.menu.some((i) => i.label === 'Güçlü Şifre Oluştur ve Doldur'), true);
+    assert.equal(stub.menu.some((i) => i.label === 'Fill Saved Password'), true);
+    assert.equal(stub.menu.some((i) => i.label === 'Generate && Fill Strong Password'), true);
 
     // generateAndFillPassword toast reflects real preload result (false vs true)
     toasts.length = 0;
     c.generateAndFillPassword(tab.id);
     report(wc, PAGE_IPC.FILL_GENERATED_RESULT, false);
-    assert.match(toasts.at(-1) ?? '', /uygun yeni şifre alanı bulunamadı/);
-    assert.equal((toasts.at(-1) ?? '').includes('alana dolduruldu'), false);
+    assert.match(toasts.at(-1) ?? '', /no matching new-password field found/);
+    assert.equal((toasts.at(-1) ?? '').includes('filled into the field'), false);
 
     c.generateAndFillPassword(tab.id);
     report(wc, PAGE_IPC.FILL_GENERATED_RESULT, true);
-    assert.match(toasts.at(-1) ?? '', /alana dolduruldu/);
+    assert.match(toasts.at(-1) ?? '', /filled into the field/);
 
     // about:blank popup (no page preload) navigated later to https://sso.example: neither fill nor generate appears
     const blankWc = new (wc.constructor as new () => StubWebContents)();
@@ -1598,8 +1602,8 @@ test('context menu hides password items on about:blank popups and hides generato
     blankWc.commit('https://sso.example/login');
     stub.menu = [];
     blankWc.emit('context-menu', {}, { ...baseParams, formControlType: 'input-password' });
-    assert.equal(stub.menu.some((i) => i.label === 'Kayıtlı Şifreyi Doldur'), false);
-    assert.equal(stub.menu.some((i) => i.label === 'Güçlü Şifre Oluştur ve Doldur'), false);
+    assert.equal(stub.menu.some((i) => i.label === 'Fill Saved Password'), false);
+    assert.equal(stub.menu.some((i) => i.label === 'Generate && Fill Strong Password'), false);
   } finally {
     cleanup();
   }

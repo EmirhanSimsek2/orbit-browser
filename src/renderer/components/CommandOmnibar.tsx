@@ -2,6 +2,7 @@ import React, { useId, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { CornerDownLeft, Search, Terminal } from 'lucide-react';
 import type { SearchEngineId, SuggestionItem, Workspace } from '../../shared/types';
 import { matchesSearch } from '../../shared/text';
+import { useI18n } from '../i18n';
 import { completionText, moveSelection } from '../suggestionNav';
 import { useSuggestions } from '../useSuggestions';
 import { Dialog } from './Dialog';
@@ -50,6 +51,7 @@ export const CommandOmnibar: React.FC<CommandOmnibarProps> = ({
   onOpenInNewTab,
   onActivateTab,
 }) => {
+  const { t } = useI18n();
   const [value, setValue] = useState(initialValue);
   // Tracked by id so the user's pick survives when remote suggestions reorder the list
   const [selectedId, setSelectedId] = useState<string | null>(null);
@@ -160,7 +162,7 @@ export const CommandOmnibar: React.FC<CommandOmnibarProps> = ({
 
   return (
     <Dialog
-      label="Adres, arama ve komut çubuğu"
+      label={t('omnibar.dialogLabel')}
       backdropClassName="omnibar-overlay"
       cardClassName="omnibar-box"
       onClose={onClose}
@@ -176,7 +178,7 @@ export const CommandOmnibar: React.FC<CommandOmnibarProps> = ({
           className="omnibar-field"
           data-autofocus
           role="combobox"
-          aria-label={isCommandMode ? 'Komut ara' : 'Ara veya adres yaz'}
+          aria-label={t(isCommandMode ? 'omnibar.cmdAria' : 'omnibar.searchAria')}
           aria-autocomplete="list"
           aria-expanded={optionCount > 0}
           aria-controls={listId}
@@ -186,10 +188,10 @@ export const CommandOmnibar: React.FC<CommandOmnibarProps> = ({
           value={value}
           placeholder={
             isCommandMode
-              ? 'Komut ara (ör. split, uyut, tema, gizle)...'
+              ? t('omnibar.cmdPh')
               : mode === 'new-tab'
-                ? `${ENGINE_NAMES[searchEngine]} ile ara veya adres gir (Yeni sekme)...`
-                : `${workspace.name} alanında ara, adres yaz veya komut için ">" yaz...`
+                ? t('omnibar.newTabPh', { engine: ENGINE_NAMES[searchEngine] })
+                : t('omnibar.wsPh', { workspace: workspace.name })
           }
           onChange={(e) => changeValue(e.target.value)}
           onKeyDown={handleKeyDown}
@@ -200,9 +202,9 @@ export const CommandOmnibar: React.FC<CommandOmnibarProps> = ({
       </form>
 
       {isCommandMode ? (
-        <div className="suggest-list" role="listbox" id={listId} aria-label="Komutlar">
+        <div className="suggest-list" role="listbox" id={listId} aria-label={t('omnibar.cmdsAria')}>
           {filteredCommands.length === 0 ? (
-            <div className="suggest-empty">Eşleşen komut bulunamadı.</div>
+            <div className="suggest-empty">{t('omnibar.noCmd')}</div>
           ) : (
             filteredCommands.map((cmd, idx) => (
               <button

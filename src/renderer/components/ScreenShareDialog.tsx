@@ -1,6 +1,7 @@
 import React, { useState } from 'react';
 import { MonitorUp, X } from 'lucide-react';
 import type { ScreenShareAnswer, ScreenShareRequest } from '../../shared/types';
+import { useI18n } from '../i18n';
 import { Dialog } from './Dialog';
 
 interface ScreenShareDialogProps {
@@ -10,16 +11,17 @@ interface ScreenShareDialogProps {
 
 /** Render with `key={request.requestId}` so a choice never carries over to the next question. */
 export const ScreenShareDialog: React.FC<ScreenShareDialogProps> = ({ request, onResolve }) => {
+  const { t } = useI18n();
   const [sourceId, setSourceId] = useState<string | null>(null);
   const [systemAudio, setSystemAudio] = useState(false);
   const groups = [
-    { title: 'Ekranlar', items: request.sources.filter((s) => s.kind === 'screen') },
-    { title: 'Pencereler', items: request.sources.filter((s) => s.kind === 'window') },
+    { id: 'screen', title: t('share.screens'), items: request.sources.filter((s) => s.kind === 'screen') },
+    { id: 'window', title: t('share.windows'), items: request.sources.filter((s) => s.kind === 'window') },
   ].filter((group) => group.items.length > 0);
 
   return (
     <Dialog
-      label="Ekran Paylaşımı"
+      label={t('share.title')}
       backdropClassName="modal-backdrop is-top"
       cardStyle={{ maxWidth: 720 }}
       onClose={() => onResolve(null)}
@@ -31,20 +33,20 @@ export const ScreenShareDialog: React.FC<ScreenShareDialogProps> = ({ request, o
       <div className="modal-head">
         <h2>
           <MonitorUp size={16} style={{ color: 'var(--accent)' }} />
-          Ekran Paylaşımı
+          {t('share.title')}
         </h2>
-        <button type="button" className="micro-btn" aria-label="İptal" onClick={() => onResolve(null)}>
+        <button type="button" className="micro-btn" aria-label={t('common.cancel')} onClick={() => onResolve(null)}>
           <X size={16} />
         </button>
       </div>
       <div className="modal-body">
         <p className="share-intro">
           <strong>{request.host}</strong>
-          {request.embedderHost ? ` (${request.embedderHost} sayfasının içinde)` : ''} ekranınızı görmek istiyor.
-          Seçtiğiniz ekranda veya pencerede görünen her şey paylaşılır.
+          {request.embedderHost ? ` ${t('share.introEmbedded', { embedder: request.embedderHost })}` : ''}{' '}
+          {t('share.intro')}
         </p>
         {groups.map((group) => (
-          <fieldset key={group.title} className="share-group">
+          <fieldset key={group.id} className="share-group">
             <legend className="field-label">{group.title}</legend>
             <div className="share-grid">
               {group.items.map((source) => (
@@ -67,7 +69,7 @@ export const ScreenShareDialog: React.FC<ScreenShareDialogProps> = ({ request, o
         {request.wantsAudio && (
           <label className="share-audio">
             <input type="checkbox" checked={systemAudio} onChange={(e) => setSystemAudio(e.target.checked)} />
-            Bilgisayarda çalan tüm sesleri de paylaş
+            {t('share.audio')}
           </label>
         )}
       </div>
@@ -75,10 +77,10 @@ export const ScreenShareDialog: React.FC<ScreenShareDialogProps> = ({ request, o
         <span />
         <div style={{ display: 'flex', gap: 8 }}>
           <button type="button" className="btn" data-autofocus onClick={() => onResolve(null)}>
-            İptal
+            {t('common.cancel')}
           </button>
           <button type="submit" className="btn primary" disabled={!sourceId}>
-            Paylaş
+            {t('share.shareButton')}
           </button>
         </div>
       </div>

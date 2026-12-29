@@ -1,13 +1,15 @@
 import React, { useEffect } from 'react';
 import { Bookmark, Clock, Globe, Layers, Search } from 'lucide-react';
+import type { MessageKey } from '../../shared/i18n';
 import type { SuggestionItem } from '../../shared/types';
+import { useI18n } from '../i18n';
 
-const BADGES: Partial<Record<SuggestionItem['kind'], string>> = {
-  tab: 'Sekmeye geç',
-  bookmark: 'Yer İmi',
-  history: 'Geçmiş',
-  shortcut: 'Kısayol',
-  url: 'Git',
+const BADGE_KEYS: Partial<Record<SuggestionItem['kind'], MessageKey>> = {
+  tab: 'suggest.tab',
+  bookmark: 'suggest.bookmark',
+  history: 'suggest.history',
+  shortcut: 'suggest.shortcut',
+  url: 'suggest.url',
 };
 
 function SuggestionIcon({ item }: { item: SuggestionItem }) {
@@ -50,33 +52,37 @@ export const SuggestionList: React.FC<SuggestionListProps> = ({
   selectedIdx,
   onPick,
 }) => {
+  const { t } = useI18n();
   useScrollToOption(id, selectedIdx);
   return (
-    <div className={className} role="listbox" id={id} aria-label="Öneriler">
-      {items.map((item, idx) => (
-        <button
-          key={item.id}
-          id={optionId(id, idx)}
-          type="button"
-          role="option"
-          tabIndex={-1}
-          aria-selected={idx === selectedIdx}
-          className={`suggest-row ${idx === selectedIdx ? 'active' : ''}`}
-          onMouseDown={(e) => {
-            e.preventDefault();
-            if (e.button === 0) onPick(item);
-          }}
-        >
-          <span className="suggest-ico">
-            <SuggestionIcon item={item} />
-          </span>
-          <span className="suggest-text">
-            <span className="suggest-title">{item.title}</span>
-            {item.subtitle && <span className="suggest-sub">— {item.subtitle}</span>}
-          </span>
-          {BADGES[item.kind] && <span className="suggest-badge">{BADGES[item.kind]}</span>}
-        </button>
-      ))}
+    <div className={className} role="listbox" id={id} aria-label={t('suggest.ariaLabel')}>
+      {items.map((item, idx) => {
+        const badgeKey = BADGE_KEYS[item.kind];
+        return (
+          <button
+            key={item.id}
+            id={optionId(id, idx)}
+            type="button"
+            role="option"
+            tabIndex={-1}
+            aria-selected={idx === selectedIdx}
+            className={`suggest-row ${idx === selectedIdx ? 'active' : ''}`}
+            onMouseDown={(e) => {
+              e.preventDefault();
+              if (e.button === 0) onPick(item);
+            }}
+          >
+            <span className="suggest-ico">
+              <SuggestionIcon item={item} />
+            </span>
+            <span className="suggest-text">
+              <span className="suggest-title">{item.title}</span>
+              {item.subtitle && <span className="suggest-sub">— {item.subtitle}</span>}
+            </span>
+            {badgeKey && <span className="suggest-badge">{t(badgeKey)}</span>}
+          </button>
+        );
+      })}
     </div>
   );
 };

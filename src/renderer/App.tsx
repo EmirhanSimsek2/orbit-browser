@@ -16,6 +16,7 @@ import {
   Square,
   X,
 } from 'lucide-react';
+import { DEFAULT_UI_LANGUAGE, t as translate, type MessageKey } from '../shared/i18n';
 import type {
   AuthPromptRequest,
   ScreenShareRequest,
@@ -29,6 +30,7 @@ import type {
 } from '../shared/types';
 import { MAX_SPLIT_RATIO, MIN_SPLIT_RATIO, resolveActiveSplitPair } from '../shared/splitView';
 import { useOptimisticNumber, useStableCallback } from './hooks';
+import { I18nProvider } from './i18n';
 import { ipcErrorText, unhandledIpcToastText, type IpcRejectionState } from './ipcError';
 import { describeTabError } from './netErrors';
 import { shareState } from './stateSharing';
@@ -102,6 +104,12 @@ export const App: React.FC = () => {
   const findOpenRef = useRef(false);
   findOpenRef.current = findOpen;
 
+  const lang = state?.settings.language ?? DEFAULT_UI_LANGUAGE;
+  const t = useCallback(
+    (key: MessageKey, params?: Record<string, string | number>) => translate(lang, key, params),
+    [lang]
+  );
+
   const showToast = useCallback((msg: string) => {
     setToast(msg);
     if (toastTimerRef.current) window.clearTimeout(toastTimerRef.current);
@@ -112,7 +120,8 @@ export const App: React.FC = () => {
   useEffect(() => {
     let last: IpcRejectionState | null = null;
     const onUnhandledRejection = (event: PromiseRejectionEvent) => {
-      const decision = unhandledIpcToastText(event.reason, last, Date.now());
+      const currentLang = stateRef.current?.settings.language ?? DEFAULT_UI_LANGUAGE;
+      const decision = unhandledIpcToastText(event.reason, last, Date.now(), currentLang);
       if (!decision) return;
       last = decision.next;
       event.preventDefault();
@@ -219,7 +228,10 @@ export const App: React.FC = () => {
     window.orbit
       .getState()
       .then((s) => setState((prev) => prev ?? s)) // a broadcast may have arrived first
-      .catch((err) => setLoadError(ipcErrorText('Tarayıcı durumu okunamadı.', err)));
+      .catch((err) => {
+        const currentLang = stateRef.current?.settings.language ?? DEFAULT_UI_LANGUAGE;
+        setLoadError(ipcErrorText(translate(currentLang, 'ipc.stateLoadFailed'), err));
+      });
   }, []);
 
   // Subscribe to main process events ONCE
@@ -240,7 +252,10 @@ export const App: React.FC = () => {
       .then((list) => {
         if (!bookmarksPushed) setBookmarks(list);
       })
-      .catch(() => showToast('Yer imleri okunamadı.'));
+      .catch(() => {
+        const currentLang = stateRef.current?.settings.language ?? DEFAULT_UI_LANGUAGE;
+        showToast(translate(currentLang, 'ipc.bookmarksLoadFailed'));
+      });
 
     const unsubState = window.orbit.onStateChanged((next) => setState((prev) => shareState(prev, next)));
     const unsubMax = window.orbit.onWindowMaximizedChanged((m) => setIsMaximized(m));
@@ -498,14 +513,19 @@ export const App: React.FC = () => {
     const count = await window.orbit.sleepInactiveTabs();
     const stats = await window.orbit.getMemoryStats();
     setMemory(stats);
-    showToast(count > 0 ? `${count} pasif sekme uyutuldu.` : 'Uyutulacak pasif sekme yok.');
+    const currentLang = stateRef.current?.settings.language ?? DEFAULT_UI_LANGUAGE;
+    showToast(
+      count > 0
+        ? translate(currentLang, 'app.tabsSleptToast', { count })
+        : translate(currentLang, 'app.noTabsToSleepToast')
+    );
   }, [showToast]);
 
   const handleToggleAdblockForCurrentSite = useStableCallback(async () => {
     if (!state) return;
     if (!state.settings.adBlockerEnabled) {
       await window.orbit.updateSettings({ adBlockerEnabled: true });
-      showToast('Reklam engelleyici açıldı.');
+      showToast(t('app.adblockEnabledToast'));
       return;
     }
     if (activeTab?.url) {
@@ -513,7 +533,9 @@ export const App: React.FC = () => {
         const host = new URL(activeTab.url).hostname.toLowerCase();
         const paused = await window.orbit.toggleAdblockSite(host);
         showToast(
-          paused ? `${host} için engelleyici duraklatıldı.` : `${host} tekrar korunuyor.`
+          paused
+            ? t('app.adblockPausedSiteToast', { host })
+            : t('app.adblockResumedSiteToast', { host })
         );
         return;
       } catch {
@@ -521,7 +543,7 @@ export const App: React.FC = () => {
       }
     }
     await window.orbit.updateSettings({ adBlockerEnabled: false });
-    showToast('Reklam engelleyici kapatıldı.');
+    showToast(t('app.adblockDisabledToast'));
   });
 
   const handleToggleSplit = useCallback(() => {
@@ -539,9 +561,9 @@ export const App: React.FC = () => {
     const list: PaletteCommand[] = [
       {
         id: 'cmd-new-tab',
-        label: 'Yeni sekme aç',
+        label: t('cmd.newTab'),
         hint: 'Ctrl+T',
-        keywords: 'new tab yeni sekme',
+        keywords: t('cmd.newTabKw'),
         run: () => {
           if (activeTab?.url) {
             openOmnibarWith('', 'new-tab');
@@ -552,64 +574,64 @@ export const App: React.FC = () => {
       },
       {
         id: 'cmd-split',
-        label: activeSplitPair ? 'Bölünmüş ekranı kapat' : 'Bölünmüş ekranı aç',
-        keywords: 'split view böl yan yana iki sekme',
+        label: t(activeSplitPair ? 'cmd.closeSplit' : 'cmd.openSplit'),
+        keywords: t('cmd.splitKw'),
         run: handleToggleSplit,
       },
       ...(activeSplitPair
         ? [
             {
               id: 'cmd-swap-split',
-              label: 'Bölünmüş ekran panellerinin yerini değiştir',
-              keywords: 'swap split değiştir',
+              label: t('cmd.swapSplit'),
+              keywords: t('cmd.swapSplitKw'),
               run: () => void window.orbit.swapSplitPanes(),
             },
           ]
         : []),
       {
         id: 'cmd-theme',
-        label: 'Aktif alanın temasını düzenle (Tema Stüdyosu)',
-        keywords: 'tema theme studio renk palet',
+        label: t('cmd.theme'),
+        keywords: t('cmd.themeKw'),
         run: () => openWsModal('edit', activeWorkspace),
       },
       {
         id: 'cmd-new-ws',
-        label: 'Yeni alan oluştur',
-        keywords: 'workspace yeni alan container',
+        label: t('cmd.newWs'),
+        keywords: t('cmd.newWsKw'),
         run: () => openWsModal('create'),
       },
       {
         id: 'cmd-new-ephemeral-ws',
-        label: 'Yeni gizli alan aç',
+        label: t('cmd.newPrivateWs'),
         hint: 'Ctrl+Shift+N',
-        keywords: 'gizli incognito geçici private ram',
+        keywords: t('cmd.newPrivateWsKw'),
         run: async () => {
           await window.orbit.createEphemeralWorkspace();
-          showToast('Geçici gizli alan açıldı.');
+          showToast(t('app.privateWsToast'));
         },
       },
       ...(activeTab?.url
         ? [
             {
               id: 'cmd-bookmark',
-              label: 'Bu sayfayı yer imlerine ekle / kaldır',
+              label: t('cmd.bookmark'),
               hint: 'Ctrl+D',
-              keywords: 'yer imi bookmark kaydet yıldız',
+              keywords: t('cmd.bookmarkKw'),
               run: () => void window.orbit.toggleBookmark(),
             },
           ]
         : []),
       {
         id: 'cmd-open-bookmarks',
-        label: 'Yer imlerini aç',
+        label: t('cmd.openBookmarks'),
         hint: 'Ctrl+Shift+O',
-        keywords: 'yer imleri bookmarks',
+        keywords: t('cmd.openBookmarksKw'),
         run: () => openDrawer('bookmarks'),
       },
       {
         id: 'cmd-new-folder',
-        label: 'Yeni sekme klasörü oluştur',
-        keywords: 'klasör folder grup tab',
+        label: t('cmd.newFolder'),
+        keywords: t('cmd.newFolderKw'),
         run: () => {
           keepShellFocusRef.current = true;
           revealSidebar();
@@ -620,20 +642,16 @@ export const App: React.FC = () => {
         ? [
             {
               id: 'cmd-essential',
-              label: activeTab.essential
-                ? 'Aktif sekmeyi Essentials\'tan çıkar'
-                : 'Aktif sekmeyi Essentials\'a ekle (tüm alanlarda sabit)',
-              keywords: 'essential sabit üst ikon',
+              label: t(activeTab.essential ? 'cmd.removeEssential' : 'cmd.addEssential'),
+              keywords: t('cmd.essentialKw'),
               run: () => void window.orbit.toggleEssentialTab(activeTab.id),
             },
           ]
         : []),
       {
         id: 'cmd-autohide',
-        label: state.settings.sidebarAutoHide
-          ? 'Otomatik gizlenen kenar çubuğunu kapat'
-          : 'Otomatik gizlenen kenar çubuğunu aç (Odak Modu)',
-        keywords: 'auto hide odak gizle kenar çubuğu',
+        label: t(state.settings.sidebarAutoHide ? 'cmd.autohideOff' : 'cmd.autohideOn'),
+        keywords: t('cmd.autohideKw'),
         run: () =>
           void window.orbit.updateSettings({
             sidebarAutoHide: !state.settings.sidebarAutoHide,
@@ -641,9 +659,9 @@ export const App: React.FC = () => {
       },
       {
         id: 'cmd-collapse',
-        label: 'Kenar çubuğunu daralt / genişlet',
+        label: t('cmd.collapse'),
         hint: 'Alt+S',
-        keywords: 'sidebar daralt genişlet',
+        keywords: t('cmd.collapseKw'),
         run: () =>
           void window.orbit.updateSettings({
             sidebarCollapsed: !state.settings.sidebarCollapsed,
@@ -651,60 +669,60 @@ export const App: React.FC = () => {
       },
       {
         id: 'cmd-sleep',
-        label: 'Pasif sekmeleri uyut (RAM boşalt)',
-        keywords: 'ram uyut sleep bellek',
+        label: t('cmd.sleep'),
+        keywords: t('cmd.sleepKw'),
         run: () => void handleSleepInactive(),
       },
       {
         id: 'cmd-snapshot',
-        label: 'Şimdi anlık yedek al',
-        keywords: 'yedek backup snapshot kaydet',
+        label: t('cmd.snapshot'),
+        keywords: t('cmd.snapshotKw'),
         run: async () => {
           const snap = await window.orbit.createSnapshot('manual');
-          showToast(snap ? 'Anlık yedek oluşturuldu.' : 'Yedek alınamadı.');
+          showToast(t(snap ? 'app.snapshotCreatedToast' : 'app.snapshotFailedToast'));
         },
       },
       {
         id: 'cmd-settings',
-        label: 'Ayarları aç',
-        keywords: 'ayarlar settings tercihler seçenekler',
+        label: t('cmd.settings'),
+        keywords: t('cmd.settingsKw'),
         run: () => openSettings('appearance'),
       },
       {
         id: 'cmd-backups',
-        label: 'Yedekleri aç',
-        keywords: 'yedek backup geri yükle içe dışa aktar ayarlar',
+        label: t('cmd.backups'),
+        keywords: t('cmd.backupsKw'),
         run: () => openSettings('backup'),
       },
       {
         id: 'cmd-shortcuts',
-        label: 'Klavye kısayollarını göster',
-        keywords: 'kısayol klavye shortcuts tuş yardım ayarlar',
+        label: t('cmd.shortcuts'),
+        keywords: t('cmd.shortcutsKw'),
         run: () => openSettings('shortcuts'),
       },
       {
         id: 'cmd-passwords',
-        label: 'Şifreleri yönet',
-        keywords: 'şifre parola passwords kasa',
+        label: t('cmd.passwords'),
+        keywords: t('cmd.passwordsKw'),
         run: () => openSettings('passwords'),
       },
       {
         id: 'cmd-passwords-import',
-        label: 'Şifreleri CSV dosyasından içe aktar',
-        keywords: 'şifre parola aktar import csv chrome edge firefox',
+        label: t('cmd.passwordsImport'),
+        keywords: t('cmd.passwordsImportKw'),
         run: async () => {
           const res = await window.orbit.importPasswords();
-          if (res.ok) showToast(passwordImportText(res));
+          if (res.ok) showToast(passwordImportText(res, lang));
           else if (res.error) showToast(res.error);
         },
       },
       {
         id: 'cmd-password-generate',
-        label: 'Güçlü şifre oluştur ve panoya kopyala',
-        keywords: 'şifre üret oluştur parola generate random',
+        label: t('cmd.passwordGenerate'),
+        keywords: t('cmd.passwordGenerateKw'),
         run: async () => {
           if (await window.orbit.generateAndCopyPassword()) {
-            showToast('Güçlü şifre oluşturuldu; 1 dakika sonra panodan silinir.');
+            showToast(t('app.pwGeneratedCopiedToast'));
           }
         },
       },
@@ -712,26 +730,26 @@ export const App: React.FC = () => {
         ? [
             {
               id: 'cmd-password-fill-active',
-              label: `Bu site için kayıtlı şifreyi doldur (${state.activeTabPasswordCount})`,
-              keywords: 'şifre doldur fill giriş login',
+              label: t('cmd.passwordFillActive', { count: state.activeTabPasswordCount }),
+              keywords: t('cmd.passwordFillKw'),
               run: () => void window.orbit.showActiveTabPasswords(),
             },
           ]
         : []),
       {
         id: 'cmd-find',
-        label: 'Sayfada ara',
+        label: t('cmd.find'),
         hint: 'Ctrl+F',
-        keywords: 'find ara bul',
+        keywords: t('cmd.findKw'),
         run: openFind,
       },
       ...(activeTab?.url
         ? [
             {
               id: 'cmd-print',
-              label: 'Sayfayı yazdır / PDF olarak kaydet',
+              label: t('cmd.print'),
               hint: 'Ctrl+P',
-              keywords: 'yazdır print pdf kaydet',
+              keywords: t('cmd.printKw'),
               run: () => void window.orbit.print(activeTab.id),
             },
           ]
@@ -741,9 +759,9 @@ export const App: React.FC = () => {
         .filter(({ w }) => w.id !== activeWorkspace.id)
         .map(({ w, idx }) => ({
           id: `cmd-ws-${w.id}`,
-          label: `Alana geç: ${w.name}`,
+          label: t('cmd.switchWs', { name: w.name }),
           hint: `Alt+${idx + 1}`,
-          keywords: `workspace geç ${w.name}`,
+          keywords: t('cmd.switchWsKw', { name: w.name }),
           run: () => void window.orbit.switchWorkspace(w.id),
         })),
     ];
@@ -763,6 +781,8 @@ export const App: React.FC = () => {
     openDrawer,
     revealSidebar,
     showToast,
+    lang,
+    t,
   ]);
 
   // Stable identities, so the memoised Sidebar only re-renders when its data changes
@@ -786,13 +806,15 @@ export const App: React.FC = () => {
 
   if (showLoadError) {
     return (
-      <ErrorScreen
-        title="Tarayıcı açılamadı"
-        text="Sekmeleriniz ve çalışma alanlarınız yüklenemedi. Verileriniz silinmedi; yeniden deneyin."
-        detail={loadError ?? undefined}
-        retryLabel="Tekrar dene"
-        onRetry={loadState}
-      />
+      <I18nProvider lang={lang}>
+        <ErrorScreen
+          title={t('errorScreen.loadTitle')}
+          text={t('errorScreen.loadText')}
+          detail={loadError ?? undefined}
+          retryLabel={t('errorScreen.retry')}
+          onRetry={loadState}
+        />
+      </I18nProvider>
     );
   }
 
@@ -816,29 +838,25 @@ export const App: React.FC = () => {
       );
     }
     if (tab.error) {
-      const { text, code } = describeTabError(tab.error);
+      const { text, code } = describeTabError(tab.error, lang);
       return (
         <div className="status-canvas">
           <div className="status-card">
             <div style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
               <AlertTriangle size={20} style={{ color: 'var(--danger-text)' }} />
-              <h2>
-                {tab.error.kind === 'crashed'
-                  ? 'Sekme beklenmedik şekilde kapandı'
-                  : 'Sayfaya ulaşılamadı'}
-              </h2>
+              <h2>{t(tab.error.kind === 'crashed' ? 'errorScreen.tabCrashed' : 'errorScreen.pageUnreachable')}</h2>
             </div>
             <p>{text}</p>
             <p style={{ fontSize: 'var(--fs-xs)' }}>
               {tab.error.url}
-              {code ? ` · Hata kodu: ${code}` : ''}
+              {code ? ` · ${t('errorScreen.errorCode', { code })}` : ''}
             </p>
             <div style={{ display: 'flex', gap: 8, marginTop: 6 }}>
               <button className="btn primary sm" onClick={() => void window.orbit.reload(tab.id)}>
-                <RotateCw size={13} /> Yeniden Dene
+                <RotateCw size={13} /> {t('errorScreen.retry')}
               </button>
               <button className="btn sm" onClick={() => void window.orbit.navigate('', tab.id)}>
-                Yeni Sekmeye Dön
+                {t('errorScreen.backToNewTab')}
               </button>
             </div>
           </div>
@@ -851,13 +869,13 @@ export const App: React.FC = () => {
           <div className="status-card">
             <div style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
               <Moon size={20} style={{ color: 'var(--accent)' }} />
-              <h2>Sekme uykuda (0 RAM)</h2>
+              <h2>{t('errorScreen.tabSleeping')}</h2>
             </div>
             <p>{tab.title}</p>
             <p style={{ fontSize: 'var(--fs-xs)' }}>{tab.url}</p>
             <div style={{ display: 'flex', gap: 8, marginTop: 6 }}>
               <button className="btn primary sm" onClick={() => void window.orbit.wakeTab(tab.id)}>
-                Sekmeyi Uyandır
+                {t('errorScreen.wakeTab')}
               </button>
             </div>
           </div>
@@ -879,387 +897,385 @@ export const App: React.FC = () => {
   const isHttps = (activeTab?.url || '').startsWith('https://');
 
   return (
-    <div className="app-shell">
-      {/* Main keeps the page below this line while it is shown */}
-      {!showChrome && state.fullscreenHintHost && (
-        <div className="fullscreen-hint" role="status">
-          <span className="host">
-            <bdi>{state.fullscreenHintHost}</bdi>
-          </span>
-          <span>tam ekranda · çıkmak için Esc</span>
-        </div>
-      )}
-      {showChrome && (
-        <div className="win-strip">
-          <div className="win-strip-left no-drag">
-            <button
-              className="micro-btn"
-              aria-label="Kenar çubuğunu daralt veya genişlet"
-              title="Kenar Çubuğunu Daralt/Genişlet (Alt+S veya Ctrl+Shift+B)"
-              onClick={() => {
-                if (state.settings.sidebarAutoHide) {
-                  void window.orbit.updateSettings({ sidebarAutoHide: false, sidebarCollapsed: false });
-                } else {
-                  void window.orbit.updateSettings({
-                    sidebarCollapsed: !state.settings.sidebarCollapsed,
-                  });
-                }
-              }}
-            >
-              <PanelLeft size={14} />
-            </button>
-            <button
-              className={`micro-btn ${state.settings.sidebarAutoHide ? 'is-accent' : ''}`}
-              aria-label="Otomatik gizlenen kenar çubuğu odak modu"
-              aria-pressed={state.settings.sidebarAutoHide}
-              title={
-                state.settings.sidebarAutoHide
-                  ? 'Otomatik gizlenen odak modu açık (kapatmak için tıkla)'
-                  : 'Otomatik gizlenen kenar çubuğu (fareyi sol kenara yaklaştırınca açılır)'
-              }
-              onClick={() => {
-                const next = !state.settings.sidebarAutoHide;
-                setAutoHideRevealed(false);
-                void window.orbit.updateSettings({ sidebarAutoHide: next });
-              }}
-            >
-              <EyeOff size={13.5} />
-            </button>
-            <button
-              className="micro-btn"
-              aria-label="Geri"
-              title="Geri (Alt+Sol)"
-              disabled={!activeTab?.canGoBack}
-              onClick={() => void window.orbit.goBack(activeTab?.id)}
-            >
-              <ArrowLeft size={14} />
-            </button>
-            <button
-              className="micro-btn"
-              aria-label="İleri"
-              title="İleri (Alt+Sağ)"
-              disabled={!activeTab?.canGoForward}
-              onClick={() => void window.orbit.goForward(activeTab?.id)}
-            >
-              <ArrowRight size={14} />
-            </button>
-            <button
-              className="micro-btn"
-              aria-label={activeTab?.loading ? 'Yüklemeyi durdur' : 'Sayfayı yenile'}
-              title={activeTab?.loading ? 'Durdur' : 'Yenile (Ctrl+R)'}
-              disabled={!activeTab?.url}
-              onClick={() => {
-                if (activeTab?.loading) void window.orbit.stop(activeTab.id);
-                else void window.orbit.reload(activeTab?.id);
-              }}
-            >
-              {activeTab?.loading ? <X size={13.5} /> : <RotateCw size={13} />}
-            </button>
-            <button
-              className={`micro-btn ${activeSplitPair ? 'is-accent' : ''}`}
-              aria-label={activeSplitPair ? 'Bölünmüş ekranı kapat' : 'Bölünmüş ekranı aç'}
-              aria-pressed={Boolean(activeSplitPair)}
-              title={activeSplitPair ? 'Bölünmüş ekranı kapat' : 'Bölünmüş ekran'}
-              onClick={handleToggleSplit}
-            >
-              <Columns2 size={13.5} />
-            </button>
-            {activeSplitPair && (
+    <I18nProvider lang={lang}>
+      <div className="app-shell">
+        {/* Main keeps the page below this line while it is shown */}
+        {!showChrome && state.fullscreenHintHost && (
+          <div className="fullscreen-hint" role="status">
+            <span className="host">
+              <bdi>{state.fullscreenHintHost}</bdi>
+            </span>
+            <span>{t('app.fullscreenHint')}</span>
+          </div>
+        )}
+        {showChrome && (
+          <div className="win-strip">
+            <div className="win-strip-left no-drag">
               <button
                 className="micro-btn"
-                aria-label="Bölünmüş panellerin yerini değiştir"
-                title="Bölünmüş panellerin yerini değiştir"
-                onClick={() => void window.orbit.swapSplitPanes()}
+                aria-label={t('app.toggleSidebarAria')}
+                title={t('app.toggleSidebarTitle')}
+                onClick={() => {
+                  if (state.settings.sidebarAutoHide) {
+                    void window.orbit.updateSettings({ sidebarAutoHide: false, sidebarCollapsed: false });
+                  } else {
+                    void window.orbit.updateSettings({
+                      sidebarCollapsed: !state.settings.sidebarCollapsed,
+                    });
+                  }
+                }}
               >
-                <ArrowLeftRight size={13} />
+                <PanelLeft size={14} />
               </button>
-            )}
-          </div>
-
-          <div className="win-strip-mid">
-            {showTopDomainPill && !toast && (
               <button
-                type="button"
-                className="strip-domain-pill no-drag"
-                title="Adres çubuğunu aç (Ctrl+L) · Komut Paleti (Ctrl+K)"
-                onClick={() => openOmnibarWith(activeTab?.url || '')}
+                className={`micro-btn ${state.settings.sidebarAutoHide ? 'is-accent' : ''}`}
+                aria-label={t('app.autohideAria')}
+                aria-pressed={state.settings.sidebarAutoHide}
+                title={t(state.settings.sidebarAutoHide ? 'app.autohideOnTitle' : 'app.autohideOffTitle')}
+                onClick={() => {
+                  const next = !state.settings.sidebarAutoHide;
+                  setAutoHideRevealed(false);
+                  void window.orbit.updateSettings({ sidebarAutoHide: next });
+                }}
               >
-                {isHttps ? <Lock size={11} /> : <Globe size={11} />}
-                <span>{activeHostLabel || activeWorkspace.name}</span>
+                <EyeOff size={13.5} />
               </button>
-            )}
-            {showTopDomainPill && !toast && activeTab && (
-              <MediaAccessButton tab={activeTab} className="micro-btn is-accent no-drag" />
-            )}
-            {toastInStrip && toast && (
-              <div className="strip-toast no-drag" role="status" aria-live="polite" title={toast}>
-                {toast}
-              </div>
-            )}
-          </div>
-
-          <div className="win-strip-right no-drag">
-            {activeTab?.url && zoomPercent !== homeZoomPercent && (
               <button
-                className="zoom-pill"
-                aria-label={`Yakınlaştırma yüzde ${zoomPercent}, sıfırla`}
-                title="Yakınlaştırmayı sıfırla (Ctrl+0)"
-                onClick={() => void window.orbit.setZoom('reset', activeTab.id)}
+                className="micro-btn"
+                aria-label={t('menu.page.back')}
+                title={t('app.backTitle')}
+                disabled={!activeTab?.canGoBack}
+                onClick={() => void window.orbit.goBack(activeTab?.id)}
               >
-                %{zoomPercent}
+                <ArrowLeft size={14} />
               </button>
-            )}
-            <button
-              className="win-ctrl"
-              aria-label="Pencereyi küçült"
-              title="Küçült"
-              onClick={() => void window.orbit.windowAction('minimize')}
-            >
-              <Minus size={14} />
-            </button>
-            <button
-              className="win-ctrl"
-              aria-label={isMaximized ? 'Pencereyi önceki boyutuna döndür' : 'Pencereyi ekranı kapla'}
-              title={isMaximized ? 'Önceki Boyut' : 'Ekranı Kapla'}
-              onClick={() => void window.orbit.windowAction('maximize')}
-            >
-              {isMaximized ? <Copy size={11.5} /> : <Square size={11.5} />}
-            </button>
-            <button
-              className="win-ctrl close"
-              aria-label="Pencereyi kapat"
-              title="Kapat"
-              onClick={() => void window.orbit.windowAction('close')}
-            >
-              <X size={14} />
-            </button>
+              <button
+                className="micro-btn"
+                aria-label={t('menu.page.forward')}
+                title={t('app.forwardTitle')}
+                disabled={!activeTab?.canGoForward}
+                onClick={() => void window.orbit.goForward(activeTab?.id)}
+              >
+                <ArrowRight size={14} />
+              </button>
+              <button
+                className="micro-btn"
+                aria-label={t(activeTab?.loading ? 'app.stopAria' : 'app.reloadAria')}
+                title={t(activeTab?.loading ? 'app.stopTitle' : 'app.reloadTitle')}
+                disabled={!activeTab?.url}
+                onClick={() => {
+                  if (activeTab?.loading) void window.orbit.stop(activeTab.id);
+                  else void window.orbit.reload(activeTab?.id);
+                }}
+              >
+                {activeTab?.loading ? <X size={13.5} /> : <RotateCw size={13} />}
+              </button>
+              <button
+                className={`micro-btn ${activeSplitPair ? 'is-accent' : ''}`}
+                aria-label={t(activeSplitPair ? 'app.closeSplitAria' : 'app.openSplitAria')}
+                aria-pressed={Boolean(activeSplitPair)}
+                title={t(activeSplitPair ? 'app.closeSplitAria' : 'app.splitTitle')}
+                onClick={handleToggleSplit}
+              >
+                <Columns2 size={13.5} />
+              </button>
+              {activeSplitPair && (
+                <button
+                  className="micro-btn"
+                  aria-label={t('app.swapSplitTitle')}
+                  title={t('app.swapSplitTitle')}
+                  onClick={() => void window.orbit.swapSplitPanes()}
+                >
+                  <ArrowLeftRight size={13} />
+                </button>
+              )}
+            </div>
+
+            <div className="win-strip-mid">
+              {showTopDomainPill && !toast && (
+                <button
+                  type="button"
+                  className="strip-domain-pill no-drag"
+                  title={t('app.domainPillTitle')}
+                  onClick={() => openOmnibarWith(activeTab?.url || '')}
+                >
+                  {isHttps ? <Lock size={11} /> : <Globe size={11} />}
+                  <span>{activeHostLabel || activeWorkspace.name}</span>
+                </button>
+              )}
+              {showTopDomainPill && !toast && activeTab && (
+                <MediaAccessButton tab={activeTab} className="micro-btn is-accent no-drag" />
+              )}
+              {toastInStrip && toast && (
+                <div className="strip-toast no-drag" role="status" aria-live="polite" title={toast}>
+                  {toast}
+                </div>
+              )}
+            </div>
+
+            <div className="win-strip-right no-drag">
+              {activeTab?.url && zoomPercent !== homeZoomPercent && (
+                <button
+                  className="zoom-pill"
+                  aria-label={t('app.zoomAria', { percent: zoomPercent })}
+                  title={t('app.zoomTitle')}
+                  onClick={() => void window.orbit.setZoom('reset', activeTab.id)}
+                >
+                  {lang === 'tr' ? `%${zoomPercent}` : `${zoomPercent}%`}
+                </button>
+              )}
+              <button
+                className="win-ctrl"
+                aria-label={t('app.minAria')}
+                title={t('app.minTitle')}
+                onClick={() => void window.orbit.windowAction('minimize')}
+              >
+                <Minus size={14} />
+              </button>
+              <button
+                className="win-ctrl"
+                aria-label={t(isMaximized ? 'app.restoreAria' : 'app.maxAria')}
+                title={t(isMaximized ? 'app.restoreTitle' : 'app.maxTitle')}
+                onClick={() => void window.orbit.windowAction('maximize')}
+              >
+                {isMaximized ? <Copy size={11.5} /> : <Square size={11.5} />}
+              </button>
+              <button
+                className="win-ctrl close"
+                aria-label={t('app.closeAria')}
+                title={t('common.close')}
+                onClick={() => void window.orbit.windowAction('close')}
+              >
+                <X size={14} />
+              </button>
+            </div>
           </div>
-        </div>
-      )}
+        )}
 
-      {showChrome && (state.lastSaveError || state.startupNotice || state.passwordOffers.length > 0) && (
-        <TopNotices
-          saveError={state.lastSaveError ?? null}
-          startupNotice={state.startupNotice ?? null}
-          passwordOffers={state.passwordOffers}
-          onToast={showToast}
-        />
-      )}
-
-      <div
-        className={`shell-body ${sidebarHiddenByAutoHide ? 'autohide-closed' : ''}`}
-        style={!showChrome ? { padding: 0 } : undefined}
-      >
-        {showChrome && sidebarHiddenByAutoHide && (
-          <div
-            className="autohide-edge"
-            title="Kenar çubuğunu göster"
-            onMouseEnter={revealAutoHideSidebar}
+        {showChrome && (state.lastSaveError || state.startupNotice || state.passwordOffers.length > 0) && (
+          <TopNotices
+            saveError={state.lastSaveError ?? null}
+            startupNotice={state.startupNotice ?? null}
+            passwordOffers={state.passwordOffers}
+            onToast={showToast}
           />
         )}
 
-        {showChrome && (
-          <div
-            ref={sidebarHostRef}
-            inert={sidebarHiddenByAutoHide}
-            className={`sidebar-host ${state.settings.sidebarAutoHide ? 'is-autohide' : ''} ${sidebarHiddenByAutoHide ? 'is-hidden' : ''} ${sidebarWidth.local !== null ? 'is-resizing' : ''}`}
-            style={{
-              width: sidebarHiddenByAutoHide
-                ? 0
-                : state.settings.sidebarCollapsed && !state.settings.sidebarAutoHide
-                  ? 58
-                  : effectiveSidebarWidth + 8,
-            }}
-            onMouseEnter={state.settings.sidebarAutoHide ? revealAutoHideSidebar : undefined}
-            onMouseLeave={state.settings.sidebarAutoHide ? scheduleAutoHideClose : undefined}
-          >
-            <Sidebar
-              workspaces={state.workspaces}
-              activeWorkspace={activeWorkspace}
-              activeTab={activeTab}
-              folders={state.folders}
-              tabs={state.tabs}
-              bookmarks={bookmarks}
-              width={effectiveSidebarWidth}
-              collapsed={state.settings.sidebarCollapsed && !state.settings.sidebarAutoHide}
-              adBlockerEnabled={state.settings.adBlockerEnabled}
-              adBlockAllowlist={state.settings.adBlockAllowlist}
-              activeTabPasswordCount={state.activeTabPasswordCount}
-              downloads={state.downloads}
-              memory={memory}
-              toast={toastInStrip ? null : toast}
-              findOpen={findOpen}
-              findFocusSeq={findFocusSeq}
-              findQuery={findQuery}
-              findResult={findResult}
-              folderCreateTrigger={folderCreateTrigger}
-              drawerCommand={drawerCommand}
-              onOpenOmnibar={handleOpenAddress}
-              onRequestNewTab={handleRequestNewTab}
-              onFindQueryChange={handleFindQueryChange}
-              onFindStep={handleFindStep}
-              onCloseFind={handleCloseFind}
-              onSelectWorkspace={handleSelectWorkspace}
-              onOpenNewWorkspace={handleOpenNewWorkspace}
-              onEditWorkspace={handleEditWorkspace}
-              onOpenSettings={handleOpenSettings}
-              onSleepInactive={handleSleepInactive}
-              onToggleAdblockForCurrentSite={handleToggleAdblockForCurrentSite}
-              onStartResize={handleStartResize}
-              onResizeTo={resizeSidebarTo}
-              onToast={showToast}
+        <div
+          className={`shell-body ${sidebarHiddenByAutoHide ? 'autohide-closed' : ''}`}
+          style={!showChrome ? { padding: 0 } : undefined}
+        >
+          {showChrome && sidebarHiddenByAutoHide && (
+            <div
+              className="autohide-edge"
+              title={t('app.showSidebarTitle')}
+              onMouseEnter={revealAutoHideSidebar}
             />
-          </div>
+          )}
+
+          {showChrome && (
+            <div
+              ref={sidebarHostRef}
+              inert={sidebarHiddenByAutoHide}
+              className={`sidebar-host ${state.settings.sidebarAutoHide ? 'is-autohide' : ''} ${sidebarHiddenByAutoHide ? 'is-hidden' : ''} ${sidebarWidth.local !== null ? 'is-resizing' : ''}`}
+              style={{
+                width: sidebarHiddenByAutoHide
+                  ? 0
+                  : state.settings.sidebarCollapsed && !state.settings.sidebarAutoHide
+                    ? 58
+                    : effectiveSidebarWidth + 8,
+              }}
+              onMouseEnter={state.settings.sidebarAutoHide ? revealAutoHideSidebar : undefined}
+              onMouseLeave={state.settings.sidebarAutoHide ? scheduleAutoHideClose : undefined}
+            >
+              <Sidebar
+                workspaces={state.workspaces}
+                activeWorkspace={activeWorkspace}
+                activeTab={activeTab}
+                folders={state.folders}
+                tabs={state.tabs}
+                bookmarks={bookmarks}
+                width={effectiveSidebarWidth}
+                collapsed={state.settings.sidebarCollapsed && !state.settings.sidebarAutoHide}
+                adBlockerEnabled={state.settings.adBlockerEnabled}
+                adBlockAllowlist={state.settings.adBlockAllowlist}
+                activeTabPasswordCount={state.activeTabPasswordCount}
+                downloads={state.downloads}
+                memory={memory}
+                toast={toastInStrip ? null : toast}
+                findOpen={findOpen}
+                findFocusSeq={findFocusSeq}
+                findQuery={findQuery}
+                findResult={findResult}
+                folderCreateTrigger={folderCreateTrigger}
+                drawerCommand={drawerCommand}
+                onOpenOmnibar={handleOpenAddress}
+                onRequestNewTab={handleRequestNewTab}
+                onFindQueryChange={handleFindQueryChange}
+                onFindStep={handleFindStep}
+                onCloseFind={handleCloseFind}
+                onSelectWorkspace={handleSelectWorkspace}
+                onOpenNewWorkspace={handleOpenNewWorkspace}
+                onEditWorkspace={handleEditWorkspace}
+                onOpenSettings={handleOpenSettings}
+                onSleepInactive={handleSleepInactive}
+                onToggleAdblockForCurrentSite={handleToggleAdblockForCurrentSite}
+                onStartResize={handleStartResize}
+                onResizeTo={resizeSidebarTo}
+                onToast={showToast}
+              />
+            </div>
+          )}
+
+          <main className="viewport-frame" ref={viewportRef}>
+            {/* Live Webpage Backdrop when Omnibar, Theme Studio, or Settings overlay is open */}
+            {anyOverlayOpen && pageBackdrop && (
+              <img className="viewport-snapshot" src={pageBackdrop} alt="" />
+            )}
+
+            {activeSplitPair ? (
+              <>
+                <div
+                  className="split-pane"
+                  style={{ left: 0, width: `calc(${activeSplitPair.ratio * 100}% - 4px)` }}
+                  onMouseDown={() => {
+                    if (activeTab?.id !== activeSplitPair.left.id) {
+                      void window.orbit.activateTab(activeSplitPair.left.id);
+                    }
+                  }}
+                >
+                  {renderNonWebTabSurface(activeSplitPair.left)}
+                </div>
+
+                <div
+                  className="split-divider"
+                  style={{ left: `calc(${activeSplitPair.ratio * 100}% - 4px)` }}
+                  role="separator"
+                  aria-orientation="vertical"
+                  aria-label={t('app.splitDividerAria')}
+                  aria-valuemin={MIN_SPLIT_RATIO * 100}
+                  aria-valuemax={MAX_SPLIT_RATIO * 100}
+                  aria-valuenow={Math.round(activeSplitPair.ratio * 100)}
+                  tabIndex={0}
+                  title={t('app.splitDividerTitle')}
+                  onMouseDown={handleStartSplitResize}
+                  onKeyDown={(e) => {
+                    if (e.altKey || e.ctrlKey) return;
+                    if (e.key === 'ArrowLeft') resizeSplitTo(activeSplitPair.ratio - 0.02);
+                    else if (e.key === 'ArrowRight') resizeSplitTo(activeSplitPair.ratio + 0.02);
+                    else return;
+                    e.preventDefault();
+                  }}
+                />
+
+                <div
+                  className="split-pane"
+                  style={{
+                    left: `calc(${activeSplitPair.ratio * 100}% + 4px)`,
+                    width: `calc(${(1 - activeSplitPair.ratio) * 100}% - 4px)`,
+                  }}
+                  onMouseDown={() => {
+                    if (activeTab?.id !== activeSplitPair.right.id) {
+                      void window.orbit.activateTab(activeSplitPair.right.id);
+                    }
+                  }}
+                >
+                  {renderNonWebTabSurface(activeSplitPair.right)}
+                </div>
+              </>
+            ) : (
+              activeTab && renderNonWebTabSurface(activeTab)
+            )}
+          </main>
+        </div>
+
+        {wsModal && (
+          <WorkspaceModal
+            mode={wsModal.mode}
+            workspace={wsModal.workspace}
+            canDelete={
+              Boolean(wsModal.workspace?.ephemeral) ||
+              state.workspaces.filter((w) => !w.ephemeral).length > 1
+            }
+            themeTemplates={state.themeTemplates}
+            onClose={() => setWsModal(null)}
+            onPreviewAppearance={setPreviewAppearance}
+            onSave={async (data) => {
+              if (wsModal.mode === 'create') {
+                await window.orbit.createWorkspace(data);
+                showToast(t('app.wsCreatedToast', { name: data.name }));
+              } else if (wsModal.workspace) {
+                // null: the user declined main's warning about switching to the shared session
+                const saved = await window.orbit.updateWorkspace({ id: wsModal.workspace.id, ...data });
+                if (!saved) return false;
+                showToast(t('app.wsSavedToast', { name: data.name }));
+              }
+              return true;
+            }}
+            onDelete={window.orbit.deleteWorkspace}
+            onClearSession={window.orbit.clearWorkspaceSession}
+            onClearPermissions={window.orbit.clearWorkspacePermissions}
+            onSaveTemplate={window.orbit.saveThemeTemplate}
+            onDeleteTemplate={async (templateId) => {
+              await window.orbit.deleteThemeTemplate(templateId);
+              showToast(t('app.tplDeletedToast'));
+            }}
+            onToast={showToast}
+          />
         )}
 
-        <main className="viewport-frame" ref={viewportRef}>
-          {/* Live Webpage Backdrop when Omnibar, Theme Studio, or Settings overlay is open */}
-          {anyOverlayOpen && pageBackdrop && (
-            <img className="viewport-snapshot" src={pageBackdrop} alt="" />
-          )}
+        {settingsSection && (
+          <SettingsPage
+            settings={state.settings}
+            workspaces={state.workspaces}
+            activeWorkspace={activeWorkspace}
+            memory={memory}
+            initialSection={settingsSection}
+            onOpenThemeStudio={() => {
+              setSettingsSection(null);
+              openWsModal('edit', activeWorkspace);
+            }}
+            onSleepInactive={handleSleepInactive}
+            onClose={() => setSettingsSection(null)}
+            onToast={showToast}
+          />
+        )}
 
-          {activeSplitPair ? (
-            <>
-              <div
-                className="split-pane"
-                style={{ left: 0, width: `calc(${activeSplitPair.ratio * 100}% - 4px)` }}
-                onMouseDown={() => {
-                  if (activeTab?.id !== activeSplitPair.left.id) {
-                    void window.orbit.activateTab(activeSplitPair.left.id);
-                  }
-                }}
-              >
-                {renderNonWebTabSurface(activeSplitPair.left)}
-              </div>
+        {omnibar.open && (
+          <CommandOmnibar
+            key={omnibar.seq}
+            workspace={activeWorkspace}
+            mode={omnibar.mode}
+            searchEngine={state.settings.searchEngine}
+            initialValue={omnibar.initial}
+            commands={paletteCommands}
+            onClose={closeOmnibar}
+            onNavigate={(input) => void window.orbit.navigate(input, activeTab?.id)}
+            onOpenInNewTab={(input) => void window.orbit.createTab(activeWorkspace.id, input, true)}
+            onActivateTab={(tabId) => void window.orbit.activateTab(tabId)}
+          />
+        )}
 
-              <div
-                className="split-divider"
-                style={{ left: `calc(${activeSplitPair.ratio * 100}% - 4px)` }}
-                role="separator"
-                aria-orientation="vertical"
-                aria-label="Bölünmüş ekran oranı"
-                aria-valuemin={MIN_SPLIT_RATIO * 100}
-                aria-valuemax={MAX_SPLIT_RATIO * 100}
-                aria-valuenow={Math.round(activeSplitPair.ratio * 100)}
-                tabIndex={0}
-                title="Bölme oranını sürükleyerek veya ok tuşlarıyla değiştir"
-                onMouseDown={handleStartSplitResize}
-                onKeyDown={(e) => {
-                  if (e.altKey || e.ctrlKey) return;
-                  if (e.key === 'ArrowLeft') resizeSplitTo(activeSplitPair.ratio - 0.02);
-                  else if (e.key === 'ArrowRight') resizeSplitTo(activeSplitPair.ratio + 0.02);
-                  else return;
-                  e.preventDefault();
-                }}
-              />
+        {authRequest && (
+          <AuthDialog
+            key={authRequest.requestId}
+            request={authRequest}
+            waiting={visibleAuth.length - 1}
+            onResolve={(credentials) => resolveAuth(authRequest.requestId, credentials)}
+          />
+        )}
 
-              <div
-                className="split-pane"
-                style={{
-                  left: `calc(${activeSplitPair.ratio * 100}% + 4px)`,
-                  width: `calc(${(1 - activeSplitPair.ratio) * 100}% - 4px)`,
-                }}
-                onMouseDown={() => {
-                  if (activeTab?.id !== activeSplitPair.right.id) {
-                    void window.orbit.activateTab(activeSplitPair.right.id);
-                  }
-                }}
-              >
-                {renderNonWebTabSurface(activeSplitPair.right)}
-              </div>
-            </>
-          ) : (
-            activeTab && renderNonWebTabSurface(activeTab)
-          )}
-        </main>
+        {shareRequest && (
+          <ScreenShareDialog
+            key={shareRequest.requestId}
+            request={shareRequest}
+            onResolve={(answer) => {
+              setShareRequest(null);
+              void window.orbit.respondScreenShare(shareRequest.requestId, answer);
+            }}
+          />
+        )}
       </div>
-
-      {wsModal && (
-        <WorkspaceModal
-          mode={wsModal.mode}
-          workspace={wsModal.workspace}
-          canDelete={
-            Boolean(wsModal.workspace?.ephemeral) ||
-            state.workspaces.filter((w) => !w.ephemeral).length > 1
-          }
-          themeTemplates={state.themeTemplates}
-          onClose={() => setWsModal(null)}
-          onPreviewAppearance={setPreviewAppearance}
-          onSave={async (data) => {
-            if (wsModal.mode === 'create') {
-              await window.orbit.createWorkspace(data);
-              showToast(`"${data.name}" alanı oluşturuldu.`);
-            } else if (wsModal.workspace) {
-              // null: the user declined main's warning about switching to the shared session
-              const saved = await window.orbit.updateWorkspace({ id: wsModal.workspace.id, ...data });
-              if (!saved) return false;
-              showToast(`"${data.name}" kaydedildi.`);
-            }
-            return true;
-          }}
-          onDelete={window.orbit.deleteWorkspace}
-          onClearSession={window.orbit.clearWorkspaceSession}
-          onClearPermissions={window.orbit.clearWorkspacePermissions}
-          onSaveTemplate={window.orbit.saveThemeTemplate}
-          onDeleteTemplate={async (templateId) => {
-            await window.orbit.deleteThemeTemplate(templateId);
-            showToast('Tema şablonu silindi.');
-          }}
-          onToast={showToast}
-        />
-      )}
-
-      {settingsSection && (
-        <SettingsPage
-          settings={state.settings}
-          workspaces={state.workspaces}
-          activeWorkspace={activeWorkspace}
-          memory={memory}
-          initialSection={settingsSection}
-          onOpenThemeStudio={() => {
-            setSettingsSection(null);
-            openWsModal('edit', activeWorkspace);
-          }}
-          onSleepInactive={handleSleepInactive}
-          onClose={() => setSettingsSection(null)}
-          onToast={showToast}
-        />
-      )}
-
-      {omnibar.open && (
-        <CommandOmnibar
-          key={omnibar.seq}
-          workspace={activeWorkspace}
-          mode={omnibar.mode}
-          searchEngine={state.settings.searchEngine}
-          initialValue={omnibar.initial}
-          commands={paletteCommands}
-          onClose={closeOmnibar}
-          onNavigate={(input) => void window.orbit.navigate(input, activeTab?.id)}
-          onOpenInNewTab={(input) => void window.orbit.createTab(activeWorkspace.id, input, true)}
-          onActivateTab={(tabId) => void window.orbit.activateTab(tabId)}
-        />
-      )}
-
-      {authRequest && (
-        <AuthDialog
-          key={authRequest.requestId}
-          request={authRequest}
-          waiting={visibleAuth.length - 1}
-          onResolve={(credentials) => resolveAuth(authRequest.requestId, credentials)}
-        />
-      )}
-
-      {shareRequest && (
-        <ScreenShareDialog
-          key={shareRequest.requestId}
-          request={shareRequest}
-          onResolve={(answer) => {
-            setShareRequest(null);
-            void window.orbit.respondScreenShare(shareRequest.requestId, answer);
-          }}
-        />
-      )}
-    </div>
+    </I18nProvider>
   );
 };

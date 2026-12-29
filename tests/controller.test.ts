@@ -138,7 +138,7 @@ test('running downloads are named before quitting', () => {
     });
     [...stub.downloadListeners.values()][0]({}, item);
     assert.equal(c.confirmQuit(), false);
-    assert.match(stub.dialogs[0].detail ?? '', /1 indirme/);
+    assert.match(stub.dialogs[0].detail ?? '', /1 active download/);
     item.emit('done', {}, 'completed');
     assert.equal(c.confirmQuit(), true);
   } finally {
@@ -195,7 +195,7 @@ test('a page cannot open unlimited tabs, and a background page cannot steal the 
       });
     }
     assert.equal(c.getState().tabs.length, before + 6);
-    assert.ok(log.toasts.some((m) => m.includes('çok fazla sekme')));
+    assert.ok(log.toasts.some((m) => m.includes('too many tabs')));
     const state = c.getState();
     const ws = state.workspaces.find((w) => w.id === state.activeWorkspaceId);
     assert.equal(ws?.activeTabId, visible.id);
@@ -211,7 +211,7 @@ test('a workspace is not deleted when its safety snapshot cannot be written', ()
     storage.createSnapshot = () => null;
     assert.equal(c.deleteWorkspace(target), false);
     assert.ok(c.getState().workspaces.some((w) => w.id === target));
-    assert.ok(log.toasts.some((m) => m.includes('yedeği alınamadı')));
+    assert.ok(log.toasts.some((m) => m.includes('safety backup')));
   } finally {
     cleanup();
   }
@@ -469,7 +469,7 @@ test('a form posted to a new tab keeps its data and referrer; one with files is 
     open('https://shop.example/');
     post([{ type: 'file', filePath: 'C:\\secret.txt' }]);
     assert.equal(c.getState().tabs.length, before + 1);
-    assert.match(log.toasts.at(-1) ?? '', /Dosya gönderen form/);
+    assert.match(log.toasts.at(-1) ?? '', /form with files/);
   } finally {
     cleanup();
   }
@@ -503,7 +503,7 @@ test('a link of an Essential opens in the active workspace unless that has anoth
     c.activateTab(tab.id);
     follow();
     assert.equal(newest().workspaceId, home.id);
-    assert.match(log.toasts.at(-1) ?? '', /Essentials/);
+    assert.match(log.toasts.at(-1) ?? '', /Essential/);
   } finally {
     cleanup();
   }
@@ -565,7 +565,7 @@ test('sign-in popups count against the limit of pages a site may open', () => {
     );
     assert.equal(answers.filter((a) => a.action === 'allow').length, 6);
     assert.equal(answers[9].action, 'deny');
-    assert.ok(log.toasts.some((m) => m.includes('çok fazla sekme')));
+    assert.ok(log.toasts.some((m) => m.includes('too many tabs')));
   } finally {
     cleanup();
   }
@@ -588,7 +588,7 @@ test('clearing a session closes its pages first, then reloads the visible one', 
     const done = c.clearWorkspaceSession(ws.id);
     await new Promise((resolve) => setTimeout(resolve, 30));
 
-    assert.match(stub.dialogs[0].detail ?? '', /yeniden yüklenir/);
+    assert.match(stub.dialogs[0].detail ?? '', /will reload/);
     assert.deepEqual(stub.timeline.slice(-1), [`cleared persist:ws-${ws.id}`]);
     assert.equal(stub.timeline.filter((e) => e.startsWith('closed')).length, 2);
 
@@ -607,7 +607,7 @@ test('clearing a session closes its pages first, then reloads the visible one', 
     assert.equal(stub.views.length, views + 1);
     assert.deepEqual(stub.views[views].webContents.loadedUrls, ['https://elsewhere.example/']);
     assert.equal(liveTab(c, background.tab.id).sleeping, true);
-    assert.deepEqual(log.toasts, ['Oturum ve çerezler temizlendi.']);
+    assert.deepEqual(log.toasts, ['Session and cookies cleared.']);
   } finally {
     cleanup();
   }
@@ -622,20 +622,20 @@ test('a session that could not be cleared is reported, never announced as cleare
 
     stub.dialogAnswers = [0];
     await c.clearWorkspaceSession(ws.id);
-    assert.match(log.toasts.at(-1) ?? '', /tamamı silinemedi/);
+    assert.match(log.toasts.at(-1) ?? '', /Could not clear all/);
 
     stub.dialogAnswers = [0]; // Sil ve Geç
     assert.equal(await c.updateWorkspaceWithPrompt({ id: ws.id, isolated: false }), null);
     assert.equal(c.getState().workspaces.find((w) => w.id === ws.id)?.isolated, true);
-    assert.match(log.toasts.at(-1) ?? '', /izole kaldı/);
+    assert.match(log.toasts.at(-1) ?? '', /stayed isolated/);
 
     const showMessageBox = t.mock.method(dialog, 'showMessageBox', async () => ({
       response: 0, checkboxChecked: true,
     }));
     assert.equal(await c.confirmAndDeleteWorkspace(ws.id), true);
     showMessageBox.mock.restore();
-    assert.match(log.toasts.at(-1) ?? '', /tamamı silinemedi/);
-    assert.equal(log.toasts.some((m) => /temizlendi|verileri silindi/.test(m)), false);
+    assert.match(log.toasts.at(-1) ?? '', /some session data could not be cleared/);
+    assert.equal(log.toasts.some((m) => /Session and cookies cleared|session data deleted/.test(m)), false);
   } finally {
     cleanup();
   }
@@ -747,7 +747,7 @@ test('Essentials cannot be opened or split inside a private workspace', () => {
     c.openSplitView(tab.id);
     assert.equal(active().activeTabId, own.id);
     assert.equal(active().splitTabIds ?? null, null);
-    assert.equal(log.toasts.filter((m) => m.includes('gizli alanda açılamaz')).length, 3);
+    assert.equal(log.toasts.filter((m) => m.includes('cannot be opened in a private workspace')).length, 3);
   } finally {
     cleanup();
   }
@@ -907,7 +907,7 @@ test('the external app prompt shows the whole address, or how much of it is hidd
   assert.equal(joined(formatExternalUrlForPrompt(exact)), exact);
   const long = `mailto:${'a'.repeat(1000)}${'b'.repeat(193)}?cc=end`; // 1207
   const shown = formatExternalUrlForPrompt(long);
-  assert.equal(joined(shown), `${long.slice(0, 700)}… (307 karakter gizlendi) …${long.slice(-200)}`);
+  assert.equal(joined(shown), `${long.slice(0, 700)}… (307 characters hidden) …${long.slice(-200)}`);
   // Windows cuts longer lines of the dialog
   assert.ok([exact, long].every((u) => formatExternalUrlForPrompt(u).split('\n').every((l) => l.length <= 40)));
 
@@ -973,8 +973,8 @@ test('a long site name cannot hide the real domain in a native dialog', async ()
     await tick();
 
     assert.deepEqual(stub.dialogs.map((d) => d.title), [
-      'Site İzni İsteği', 'Site İzni İsteği', 'Kamera / Mikrofon Erişimi',
-      'Harici Uygulama Açma İsteği', 'İndirilen Dosyayı Aç',
+      'Site Permission Request', 'Site Permission Request', 'Camera / Microphone Access',
+      'External App Request', 'Open Downloaded File',
     ]);
     const texts = stub.dialogs.map((d) => `${d.message} ${d.detail}`);
     texts.push(formatAuthPopupWindowTitle(`https://${fake}/`, 'Google'));
@@ -1036,7 +1036,7 @@ test('downloads of a private workspace are listed and cleared only there, and go
 
     stub.dialogAnswers = [0]; // Kapat
     assert.equal(await c.confirmAndDeleteWorkspace(priv.id), true);
-    assert.match(stub.dialogs.at(-1)?.detail ?? '', /indirmeler iptal edilir.*diskte kalır/);
+    assert.match(stub.dialogs.at(-1)?.detail ?? '', /downloads are cancelled.*remain on disk/);
     assert.deepEqual([running.cancelled, paused.cancelled], [1, 1]);
     assert.deepEqual(names(), []);
     assert.equal(startDownload(secret, 'late.zip').wasPrevented(), true, 'from a page still closing');
@@ -1169,7 +1169,7 @@ test('a private workspace offers spelling suggestions but cannot write to the di
       });
       return stub.menu.map((i) => i.label ?? '').filter((l) => /gizl/.test(l));
     };
-    assert.deepEqual(labels(open('https://a.example/').wc), ['gizli', '"gizlli" sözlüğe ekle']);
+    assert.deepEqual(labels(open('https://a.example/').wc), ['gizli', 'Add "gizlli" to dictionary']);
     const priv = c.createEphemeralWorkspace();
     c.switchWorkspace(priv.id);
     assert.deepEqual(labels(open('https://a.example/', priv.id).wc), ['gizli']);
@@ -1196,7 +1196,7 @@ test('a permission prompt names the embedding page, and "Şimdi Değil" is not r
     assert.equal(await ask(false), false); // Esc
     const prompt = stub.dialogs[0];
     assert.match(prompt.message ?? '', /map\.example.*news\.example/);
-    assert.deepEqual(prompt.buttons, ['İzin Ver', 'Reddet', 'Şimdi Değil']);
+    assert.deepEqual(prompt.buttons, ['Allow', 'Deny', 'Not Now']);
     assert.deepEqual([prompt.defaultId, prompt.cancelId], [2, 2]);
     assert.equal(saved().includes('map.example'), false);
 
@@ -1604,7 +1604,7 @@ test('ephemeral workspace tabs cannot move to normal workspaces or vice versa', 
     assert.equal(liveTab(c, privTab.id).workspaceId, privWs.id);
     assert.equal(liveTab(c, normalTab.id).workspaceId, normalWs.id);
     assert.equal(JSON.stringify(c.toPersistedState()).includes('secret.example'), false);
-    assert.equal(log.toasts.filter((m) => m.includes('taşınamaz')).length, 2);
+    assert.equal(log.toasts.filter((m) => m.includes('cannot be moved')).length, 2);
 
     // Taking a tab out of Essentials puts it into the active workspace: not into a private one
     const essential = open('https://mail.example/', normalWs.id).tab;
@@ -1616,7 +1616,7 @@ test('ephemeral workspace tabs cannot move to normal workspaces or vice versa', 
 
     // Context menu hides move targets for ephemeral workspaces
     c.showTabContextMenu(privTab.id);
-    assert.equal(stub.menu.some((i) => i.label?.includes('Başka Alana Taşı')), false);
+    assert.equal(stub.menu.some((i) => i.label?.includes('Move to Another Workspace')), false);
   } finally {
     cleanup();
   }
@@ -1650,7 +1650,7 @@ test('will-redirect enforces protocol and external-app guards, and pendingAuth i
     wc.emit('will-redirect', { preventDefault: () => (mailPrevented = true), isMainFrame: true }, 'mailto:a@example.com');
     await tick();
     assert.equal(mailPrevented, true);
-    assert.equal(stub.dialogs.at(-1)?.title, 'Harici Uygulama Açma İsteği');
+    assert.equal(stub.dialogs.at(-1)?.title, 'External App Request');
 
     // Cap excess concurrent HTTP auth prompts on a single tab
     let cancelled = 0;
@@ -1924,7 +1924,7 @@ test('O2: changing a tab session with typed text asks first (move, essentials, w
     assert.match(stub.dialogs[4].detail ?? '', /form-1\.example/);
     assert.match(stub.dialogs[4].detail ?? '', /form-5\.example/);
     assert.doesNotMatch(stub.dialogs[4].detail ?? '', /form-6\.example/);
-    assert.match(stub.dialogs[4].detail ?? '', /ve 1 sekme daha/);
+    assert.match(stub.dialogs[4].detail ?? '', /and 1 more tabs/);
     assert.equal(c.getState().workspaces.find((w) => w.id === shared1.id)?.isolated, false);
     assert.equal(editedWcs[0].destroyed, false);
 
@@ -1976,7 +1976,7 @@ test('O3: popup window handles will-prevent-unload with stay/leave dialog parent
     popupWc.close({ waitForBeforeUnload: true });
     assert.equal(stub.dialogs.length, 1);
     assert.equal(stub.dialogs[0].parent, childWin);
-    assert.equal(stub.dialogs[0].title, 'Sayfadan ayrılmak istiyor musunuz?');
+    assert.equal(stub.dialogs[0].title, 'Leave this page?');
     assert.match(stub.dialogs[0].message ?? '', /Giriş/);
     assert.equal(stub.dialogs[0].defaultId, 1);
     assert.equal(stub.dialogs[0].cancelId, 1);
@@ -2035,14 +2035,14 @@ test('O7: getHistory validates limit, serves more than 60 entries, and groups hi
   assert.deepEqual(
     groups.map((g) => ({ label: g.label, urls: g.items.map((i) => i.url) })),
     [
-      { label: 'Bugün', urls: ['https://today-a.example'] },
-      { label: 'Dün', urls: ['https://yesterday-a.example', 'https://yesterday-b.example'] },
+      { label: 'Today', urls: ['https://today-a.example'] },
+      { label: 'Yesterday', urls: ['https://yesterday-a.example', 'https://yesterday-b.example'] },
       {
-        label: new Date(2026, 5, 13).toLocaleDateString('tr-TR', { day: 'numeric', month: 'long' }),
+        label: new Date(2026, 5, 13).toLocaleDateString('en-US', { day: 'numeric', month: 'long' }),
         urls: ['https://older.example'],
       },
       {
-        label: new Date(2025, 11, 31).toLocaleDateString('tr-TR', { day: 'numeric', month: 'long', year: 'numeric' }),
+        label: new Date(2025, 11, 31).toLocaleDateString('en-US', { day: 'numeric', month: 'long', year: 'numeric' }),
         urls: ['https://last-year.example'],
       },
     ]
@@ -2051,7 +2051,7 @@ test('O7: getHistory validates limit, serves more than 60 entries, and groups hi
   // Midnight across New Year
   const newYear = new Date(2026, 0, 1, 0, 0, 5).getTime();
   const nyGroups = groupHistoryByDay([make('https://ny.example', new Date(2025, 11, 31, 23, 59, 55))], newYear);
-  assert.equal(nyGroups[0].label, 'Dün');
+  assert.equal(nyGroups[0].label, 'Yesterday');
 });
 
 test('O8: crashing a tab saves navigation history so reload restores Back, unless the saved active entry does not match tab.url', async () => {

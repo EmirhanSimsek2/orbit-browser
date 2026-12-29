@@ -113,16 +113,16 @@ describe('clientCertificate', () => {
     assert.equal(dlg.defaultId, 0);
     assert.equal(dlg.cancelId, 0);
     assert.equal(dlg.noLink, true);
-    assert.equal(dlg.buttons?.[0], 'Sertifika gönderme');
+    assert.equal(dlg.buttons?.[0], 'Do not send a certificate');
     assert.match(dlg.message ?? '', /client\.badssl\.com/);
     assert.equal((dlg.message ?? '').includes(':443'), false);
-    assert.equal((dlg.message ?? '').includes('sayfasının içinde'), false);
-    assert.match(dlg.detail ?? '', /adınızı veya kimliğinizi/);
-    assert.match(dlg.detail ?? '', /diske kaydetmez/);
-    assert.match(dlg.detail ?? '', /yeniden başlatılana kadar/);
+    assert.equal((dlg.message ?? '').includes('inside '), false);
+    assert.match(dlg.detail ?? '', /name or identity/);
+    assert.match(dlg.detail ?? '', /does not save this choice to disk/);
+    assert.match(dlg.detail ?? '', /until Orbit restarts/);
     assert.match(dlg.detail ?? '', /User 1/);
     assert.match(dlg.detail ?? '', /Issuer CA 1/);
-    assert.match(dlg.detail ?? '', /15\.06\.2028/);
+    assert.match(dlg.detail ?? '', /2028-06-15/);
   });
 
   it('opens a dialog for IPv4 host:port (127.0.0.1:8443) and keeps non-default ports', async () => {
@@ -142,7 +142,7 @@ describe('clientCertificate', () => {
     assert.equal(chosen, cert);
     assert.equal(stub.dialogs.length, 1);
     assert.match(stub.dialogs[0].message ?? '', /127\.0\.0\.1:8443/);
-    assert.equal((stub.dialogs[0].message ?? '').includes('sayfasının içinde'), false);
+    assert.equal((stub.dialogs[0].message ?? '').includes('inside '), false);
   });
 
   it('sends the user-chosen certificate and parents popup dialogs to the popup window', async () => {
@@ -265,9 +265,9 @@ describe('clientCertificate', () => {
     assert.equal(chosen1, certs[1]);
     assert.equal(stub.dialogs.length, 3);
     assert.equal(stub.dialogs[0].buttons?.length, 1 + CERTS_PER_DIALOG + 1);
-    assert.equal(stub.dialogs[0].buttons?.at(-1), 'Diğerleri…');
+    assert.equal(stub.dialogs[0].buttons?.at(-1), 'More…');
     assert.equal(stub.dialogs[1].buttons?.length, 1 + 2 + 1);
-    assert.equal(stub.dialogs[1].buttons?.at(-1), 'Diğerleri…');
+    assert.equal(stub.dialogs[1].buttons?.at(-1), 'More…');
 
     // Also verify selecting a certificate on the second page (cert #5)
     stub.dialogAnswers = [CERTS_PER_DIALOG + 1, 1];

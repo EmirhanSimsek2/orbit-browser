@@ -76,8 +76,8 @@ test('D13: unhandledIpcToastText formats IPC rejections, ignores other errors, a
   const ipcErr = new Error("Error invoking remote method 'orbit:close-tab': Error: disk full");
   const first = unhandledIpcToastText(ipcErr, null, 1_000);
   assert.deepEqual(first, {
-    text: 'İşlem tamamlanamadı. (disk full)',
-    next: { lastText: 'İşlem tamamlanamadı. (disk full)', lastAt: 1_000 },
+    text: 'Action could not be completed. (disk full)',
+    next: { lastText: 'Action could not be completed. (disk full)', lastAt: 1_000 },
   });
 
   // Same text within 5 s is suppressed
@@ -87,13 +87,17 @@ test('D13: unhandledIpcToastText formats IPC rejections, ignores other errors, a
   const otherIpcErr = new Error("Error invoking remote method 'orbit:save': Error: permission denied");
   const second = unhandledIpcToastText(otherIpcErr, first.next, 2_000);
   assert.deepEqual(second, {
-    text: 'İşlem tamamlanamadı. (permission denied)',
-    next: { lastText: 'İşlem tamamlanamadı. (permission denied)', lastAt: 2_000 },
+    text: 'Action could not be completed. (permission denied)',
+    next: { lastText: 'Action could not be completed. (permission denied)', lastAt: 2_000 },
   });
 
   // Same text again after 5 s is shown again
   const afterWindow = unhandledIpcToastText(otherIpcErr, second.next, 2_000 + IPC_TOAST_DEDUPE_MS);
-  assert.equal(afterWindow?.text, 'İşlem tamamlanamadı. (permission denied)');
+  assert.equal(afterWindow?.text, 'Action could not be completed. (permission denied)');
+
+  // Turkish locale formatting
+  const firstTr = unhandledIpcToastText(ipcErr, null, 1_000, 'tr');
+  assert.equal(firstTr?.text, 'İşlem tamamlanamadı. (disk full)');
 
   // Non-IPC rejections are ignored
   for (const nonIpc of [new Error('Failed to fetch'), 'plain string', null, undefined, {}]) {

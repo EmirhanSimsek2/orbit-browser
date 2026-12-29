@@ -3,10 +3,12 @@ import { execFile } from 'node:child_process';
 import fs from 'node:fs/promises';
 import path from 'node:path';
 import { promisify } from 'node:util';
+import { DEFAULT_UI_LANGUAGE, t } from '../shared/i18n';
 import type {
   DefaultBrowserRegistration,
   DefaultBrowserResult,
   DefaultBrowserStatus,
+  UiLanguage,
 } from '../shared/types';
 import { normalizeFilePathForCompare } from './fileUtils';
 
@@ -37,7 +39,10 @@ export interface LaunchCommandTarget {
 }
 
 /** Build the HKCU Windows registry entries that register Orbit Browser in Default Apps. */
-export function buildOrbitRegistryEntries(target: LaunchCommandTarget): RegistryEntry[] {
+export function buildOrbitRegistryEntries(
+  target: LaunchCommandTarget,
+  lang: UiLanguage = DEFAULT_UI_LANGUAGE
+): RegistryEntry[] {
   const launchBase = target.isPackaged
     ? `"${target.execPath}"`
     : `"${target.execPath}" "${target.appPath}"`;
@@ -61,7 +66,7 @@ export function buildOrbitRegistryEntries(target: LaunchCommandTarget): Registry
     {
       key: capsRoot,
       name: 'ApplicationDescription',
-      value: 'Workspace ve sekme uyutma odaklı özelleştirilebilir masaüstü tarayıcısı',
+      value: t(lang, 'defaultBrowser.appDesc'),
     },
     { key: capsRoot, name: 'ApplicationIcon', value: iconValue },
     { key: `${capsRoot}\\StartMenu`, name: 'StartMenuInternet', value: ORBIT_APP_KEY },
@@ -82,8 +87,8 @@ export function buildOrbitRegistryEntries(target: LaunchCommandTarget): Registry
     { key: `${urlProgRoot}\\shell`, value: 'open' },
     { key: `${urlProgRoot}\\shell\\open\\command`, value: launchWithTarget },
 
-    { key: htmlProgRoot, value: 'Orbit Browser HTML Belgesi' },
-    { key: htmlProgRoot, name: 'FriendlyTypeName', value: 'Orbit Browser HTML Belgesi' },
+    { key: htmlProgRoot, value: t(lang, 'defaultBrowser.htmlDoc') },
+    { key: htmlProgRoot, name: 'FriendlyTypeName', value: t(lang, 'defaultBrowser.htmlDoc') },
     { key: `${htmlProgRoot}\\DefaultIcon`, value: iconValue },
     { key: `${htmlProgRoot}\\shell`, value: 'open' },
     { key: `${htmlProgRoot}\\shell\\open\\command`, value: launchWithTarget }
@@ -209,8 +214,12 @@ export async function checkRegistration(
   return { registration: 'stale', canAutoRepair: states.includes('gone') || states.includes('outdated') };
 }
 
-async function writeRegistration(target: LaunchCommandTarget, registry: RegistryAccess): Promise<void> {
-  for (const entry of buildOrbitRegistryEntries(target)) await registry.write(entry);
+async function writeRegistration(
+  target: LaunchCommandTarget,
+  registry: RegistryAccess,
+  lang: UiLanguage = DEFAULT_UI_LANGUAGE
+): Promise<void> {
+  for (const entry of buildOrbitRegistryEntries(target, lang)) await registry.write(entry);
   // Only refreshes Explorer's icons and names; the entries work without it
   await registry.notifyChanged().catch(() => undefined);
 }
@@ -280,13 +289,15 @@ export async function getDefaultBrowserStatus(): Promise<DefaultBrowserStatus> {
   return { supported: true, registration, isDefault };
 }
 
-export async function registerDefaultBrowser(): Promise<{ ok: boolean; error?: string }> {
+export async function registerDefaultBrowser(
+  lang: UiLanguage = DEFAULT_UI_LANGUAGE
+): Promise<{ ok: boolean; error?: string }> {
   if (process.platform !== 'win32') {
-    return { ok: false, error: 'Bu özellik yalnızca Windows üzerinde desteklenir.' };
+    return { ok: false, error: t(lang, 'defaultBrowser.windowsOnly') };
   }
 
   try {
-    await writeRegistration(currentLaunchTarget(), windowsRegistry);
+    await writeRegistration(currentLaunchTarget(), windowsRegistry, lang);
     return { ok: true };
   } catch (err) {
     return {
@@ -297,13 +308,17 @@ export async function registerDefaultBrowser(): Promise<{ ok: boolean; error?: s
 }
 
 /** The user's own repair: also replaces the registration of another copy. */
-export async function repairDefaultBrowser(): Promise<DefaultBrowserResult> {
-  const result = await registerDefaultBrowser();
+export async function repairDefaultBrowser(
+  lang: UiLanguage = DEFAULT_UI_LANGUAGE
+): Promise<DefaultBrowserResult> {
+  const result = await registerDefaultBrowser(lang);
   return { ...result, status: await getDefaultBrowserStatus() };
 }
 
-export async function registerAndOpenDefaultBrowserSettings(): Promise<DefaultBrowserResult> {
-  const reg = await registerDefaultBrowser();
+export async function registerAndOpenDefaultBrowserSettings(
+  lang: UiLanguage = DEFAULT_UI_LANGUAGE
+): Promise<DefaultBrowserResult> {
+  const reg = await registerDefaultBrowser(lang);
   if (!reg.ok) {
     return {
       ok: false,

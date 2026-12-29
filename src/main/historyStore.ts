@@ -1,5 +1,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
+import { DEFAULT_UI_LANGUAGE, t } from '../shared/i18n';
+import type { UiLanguage } from '../shared/types';
 import {
   foldForSearch,
   sanitizePageUrl,
@@ -105,7 +107,8 @@ export class HistoryStore {
 
   constructor(
     dataDir: string,
-    private onSaveFailed: () => void = () => undefined
+    private onSaveFailed: () => void = () => undefined,
+    private getLanguage: () => UiLanguage = () => DEFAULT_UI_LANGUAGE
   ) {
     this.filePath = path.join(dataDir, 'history.json');
     this.backupPath = `${this.filePath}.bak`;
@@ -179,13 +182,13 @@ export class HistoryStore {
     const fallback = this.readHistoryFile(this.backupPath);
     if (fallback.status === 'ok') {
       this.setEntries(fallback.entries);
-      if (primary.status === 'corrupt') this.notice = 'Geçmiş dosyası bozulmuştu; geçmiş yedekten geri yüklendi.';
+      if (primary.status === 'corrupt') this.notice = t(this.getLanguage(), 'history.corruptRecovered');
       if (!this.unreadPath) this.saveImmediate(false);
       return;
     }
     if (fallback.status === 'unreadable') this.unreadPath ??= this.backupPath;
     if (primary.status === 'corrupt') {
-      this.notice = 'Geçmiş dosyası bozuk olduğu için okunamadı; dosya silinmedi, kenara ayrıldı.';
+      this.notice = t(this.getLanguage(), 'history.corruptQuarantined');
     }
   }
 
@@ -231,7 +234,7 @@ export class HistoryStore {
     if (existing) {
       existing.visitCount = Math.min(99999, existing.visitCount + 1);
       existing.lastVisitedAt = now;
-      if (title && title.trim() && title.trim() !== 'Yeni Sekme') {
+      if (title && title.trim() && title.trim() !== 'Yeni Sekme' && title.trim() !== 'New Tab') {
         existing.title = title.trim().slice(0, 200);
       }
     } else {

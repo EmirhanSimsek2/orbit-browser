@@ -1,5 +1,6 @@
 import { BlockList, isIP } from 'node:net';
-import type { SearchEngineId } from '../shared/types';
+import { DEFAULT_UI_LANGUAGE, t } from '../shared/i18n';
+import type { SearchEngineId, UiLanguage } from '../shared/types';
 
 export type NavigationIntent =
   | { kind: 'newtab' }
@@ -151,10 +152,11 @@ export function formatSiteForPrompt(site: string): string {
  * Windows cuts a line without spaces at the dialog's width ("..."), so it is split into lines that
  * fit even when they hold only the widest letters.
  */
-export function formatExternalUrlForPrompt(url: string): string {
+export function formatExternalUrlForPrompt(url: string, lang: UiLanguage = DEFAULT_UI_LANGUAGE): string {
   const lines = (text: string) => (text.match(/.{1,40}/gsu) ?? []).join('\n');
   if (url.length <= 1000) return lines(url);
-  return `${lines(url.slice(0, 700))}\n… (${url.length - 900} karakter gizlendi) …\n${lines(url.slice(-200))}`;
+  const hidden = t(lang, 'url.hiddenChars', { count: url.length - 900 });
+  return `${lines(url.slice(0, 700))}\n… ${hidden} …\n${lines(url.slice(-200))}`;
 }
 
 const NON_TLD_FILE_EXTENSIONS = new Set([
@@ -282,7 +284,8 @@ export function resolveDirectNavigationUrl(raw: string): string | null {
  */
 export function resolveUserNavigation(
   raw: string,
-  searchEngine: SearchEngineId
+  searchEngine: SearchEngineId,
+  lang: UiLanguage = DEFAULT_UI_LANGUAGE
 ): NavigationIntent {
   const input = raw.trim();
   if (!input || input === 'orbit://newtab' || input === 'about:blank') {
@@ -291,7 +294,7 @@ export function resolveUserNavigation(
 
   // Block dangerous script/data schemes typed or pasted
   if (/^(javascript|vbscript|data):/i.test(input)) {
-    return { kind: 'blocked', reason: 'Güvenlik nedeniyle bu protokol engellendi.' };
+    return { kind: 'blocked', reason: t(lang, 'url.blockedProtocol') };
   }
 
   // External safe schemes (mailto:, tel:)
@@ -304,7 +307,7 @@ export function resolveUserNavigation(
     try {
       return { kind: 'web', url: new URL(fixTurkishCapitalI(input)).toString() };
     } catch {
-      return { kind: 'blocked', reason: 'Geçersiz adres biçimi.' };
+      return { kind: 'blocked', reason: t(lang, 'url.invalidFormat') };
     }
   }
 
@@ -315,7 +318,7 @@ export function resolveUserNavigation(
 
   // Never hand credentials or another protocol's address to the search engine
   if (/^[a-z][a-z0-9+.-]*:\/\//i.test(input) || /^[^\s:@/]+:\S*@[^\s@]+$/.test(input)) {
-    return { kind: 'blocked', reason: 'Bu adres açılamıyor. Gizlilik için arama motoruna da gönderilmedi.' };
+    return { kind: 'blocked', reason: t(lang, 'url.cannotOpen') };
   }
 
   return { kind: 'web', url: buildSearchUrl(input, searchEngine) };

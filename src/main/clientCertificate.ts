@@ -1,4 +1,6 @@
 import { BrowserWindow, dialog, session, type Certificate, type Event, type WebContents } from 'electron';
+import { DEFAULT_UI_LANGUAGE, t } from '../shared/i18n';
+import type { UiLanguage } from '../shared/types';
 import { formatSiteForPrompt } from './urlUtils';
 
 /** After this many declines on one page within the window, silence further prompts on it for 60 s. */
@@ -23,6 +25,7 @@ export interface ClientCertificateHandlerOptions {
   now?: () => number;
   cooldownMs?: number;
   maxDeclinesBeforeCooldown?: number;
+  getLanguage?: () => UiLanguage;
 }
 
 interface PendingRequest {
@@ -58,32 +61,32 @@ function sanitizeCertText(raw: string | undefined, maxLen: number): string {
   return `${chars.slice(0, maxLen - 1).join('').trimEnd()}…`;
 }
 
-function formatCertExpiry(validExpiry: number): string {
+function formatCertExpiry(validExpiry: number, lang: UiLanguage): string {
   if (typeof validExpiry !== 'number' || !Number.isFinite(validExpiry) || validExpiry <= 0) {
-    return 'Bilinmiyor';
+    return t(lang, 'cert.unknownExpiry');
   }
   const d = new Date(validExpiry * 1000);
-  if (Number.isNaN(d.getTime())) return 'Bilinmiyor';
+  if (Number.isNaN(d.getTime())) return t(lang, 'cert.unknownExpiry');
   const day = String(d.getUTCDate()).padStart(2, '0');
   const month = String(d.getUTCMonth() + 1).padStart(2, '0');
-  return `${day}.${month}.${d.getUTCFullYear()}`;
+  return lang === 'tr' ? `${day}.${month}.${d.getUTCFullYear()}` : `${d.getUTCFullYear()}-${month}-${day}`;
 }
 
-function certSubject(cert: Certificate, maxLen: number): string {
+function certSubject(cert: Certificate, maxLen: number, lang: UiLanguage): string {
   return (
     sanitizeCertText(
       cert.subjectName || cert.subject?.commonName || cert.subject?.organizations?.[0],
       maxLen
-    ) || 'Adsız sertifika'
+    ) || t(lang, 'cert.unnamed')
   );
 }
 
-function certIssuer(cert: Certificate, maxLen: number): string {
+function certIssuer(cert: Certificate, maxLen: number, lang: UiLanguage): string {
   return (
     sanitizeCertText(
       cert.issuerName || cert.issuer?.commonName || cert.issuer?.organizations?.[0],
       maxLen
-    ) || 'Bilinmeyen düzenleyici'
+    ) || t(lang, 'cert.unknownIssuer')
   );
 }
 
@@ -162,36 +165,46 @@ function buildDialogOptions(
   requestHost: string,
   embedderHost: string | null,
   certificates: Certificate[],
-  offset: number
+  offset: number,
+  lang: UiLanguage
 ): { options: Electron.MessageBoxOptions; page: Certificate[]; hasMore: boolean } {
   const page = certificates.slice(offset, offset + CERTS_PER_DIALOG);
   const hasMore = certificates.length > CERTS_PER_DIALOG;
 
   const message = embedderHost
-    ? `${formatSiteForPrompt(requestHost)} (${formatSiteForPrompt(embedderHost)} sayfasının içinde) sizden istemci sertifikası istiyor`
-    : `${formatSiteForPrompt(requestHost)} sizden istemci sertifikası istiyor`;
+    ? t(lang, 'cert.messageEmbedded', {
+        host: formatSiteForPrompt(requestHost),
+        embedder: formatSiteForPrompt(embedderHost),
+      })
+    : t(lang, 'cert.message', { host: formatSiteForPrompt(requestHost) });
 
-  const lines = [
-    'Bir istemci sertifikası göndermek siteye adınızı veya kimliğinizi gösterebilir. Orbit bu seçimi diske kaydetmez; "Sertifika gönderme" bu oturumda bu site için Orbit yeniden başlatılana kadar geçerlidir.',
-    '',
-  ];
+  const lines = [t(lang, 'cert.detailIntro'), ''];
   if (hasMore) {
-    lines.push(`Sertifikalar (${offset + 1}–${offset + page.length} / ${certificates.length}):`);
+    lines.push(
+      t(lang, 'cert.listHeader', {
+        start: offset + 1,
+        end: offset + page.length,
+        total: certificates.length,
+      })
+    );
   }
   page.forEach((cert, i) => {
     const index = offset + i + 1;
-    lines.push(`${index}. ${certSubject(cert, MAX_DETAIL_NAME_LEN)}`);
+    lines.push(`${index}. ${certSubject(cert, MAX_DETAIL_NAME_LEN, lang)}`);
     lines.push(
-      `   Düzenleyen: ${certIssuer(cert, MAX_DETAIL_NAME_LEN)} · Geçerlilik sonu: ${formatCertExpiry(cert.validExpiry)}`
+      t(lang, 'cert.issuerExpiry', {
+        issuer: certIssuer(cert, MAX_DETAIL_NAME_LEN, lang),
+        expiry: formatCertExpiry(cert.validExpiry, lang),
+      })
     );
   });
 
   const buttons = [
-    'Sertifika gönderme',
-    ...page.map((cert, i) => `${offset + i + 1}. ${certSubject(cert, MAX_BUTTON_NAME_LEN)}`),
+    t(lang, 'cert.sendNone'),
+    ...page.map((cert, i) => `${offset + i + 1}. ${certSubject(cert, MAX_BUTTON_NAME_LEN, lang)}`),
   ];
   if (hasMore) {
-    buttons.push('Diğerleri…');
+    buttons.push(t(lang, 'cert.more'));
   }
 
   return {
@@ -199,7 +212,7 @@ function buildDialogOptions(
     hasMore,
     options: {
       type: 'question',
-      title: 'İstemci Sertifikası İsteği',
+      title: t(lang, 'cert.title'),
       message,
       detail: lines.join('\n'),
       buttons,
@@ -224,6 +237,7 @@ export function createClientCertificateHandler(
   const cooldownMs = options.cooldownMs ?? CLIENT_CERT_DECLINE_COOLDOWN_MS;
   const maxDeclinesBeforeCooldown =
     options.maxDeclinesBeforeCooldown ?? MAX_DECLINES_BEFORE_COOLDOWN;
+  const getLanguage = options.getLanguage ?? (() => DEFAULT_UI_LANGUAGE);
 
   const sessionIds = new WeakMap<object, number>();
   let nextSessionId = 1;
@@ -285,7 +299,8 @@ export function createClientCertificateHandler(
         group.requestHost,
         embedderHost,
         certificates,
-        offset
+        offset,
+        getLanguage()
       );
 
       let response: number;

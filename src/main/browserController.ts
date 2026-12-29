@@ -1,6 +1,7 @@
 import { app, BaseWindow, dialog, net, session, type Input } from 'electron';
 import fs from 'node:fs';
 import path from 'node:path';
+import { intlLang, localeTag, t, type MessageKey } from '../shared/i18n';
 import type {
   AuthPromptRequest,
   BookmarkItem,
@@ -31,6 +32,7 @@ import type {
   Tab,
   TabFolder,
   TotpCodeResult,
+  UiLanguage,
   UpdateWorkspaceInput,
   ViewportBounds,
   Workspace,
@@ -243,8 +245,10 @@ export class BrowserController {
       pinned: Boolean(c.pinned),
     }));
 
-    this.history = new HistoryStore(this.storage.dataDir, () =>
-      this.onToast('Geçmiş diske kaydedilemedi. Orbit yeniden deneyecek.')
+    this.history = new HistoryStore(
+      this.storage.dataDir,
+      () => this.onToast(this.tr('history.saveFailedToast')),
+      () => this.getLanguage()
     );
     this.faviconStore = new FaviconStore(this.storage.dataDir);
     this.seedFaviconStoreFromLegacy(initial);
@@ -252,13 +256,14 @@ export class BrowserController {
       this.hydrateTabFavicon(tab);
     }
 
-    this.passwordStore = new PasswordStore(this.storage.dataDir);
+    this.passwordStore = new PasswordStore(this.storage.dataDir, () => this.getLanguage());
     this.passwords = new PasswordManager(this.passwordStore, {
       isSavingEnabled: () => this.settings.savePasswords,
       onOffersChanged: () => {
         if (!this.shuttingDown) this.scheduleBroadcast();
       },
       onToast: (msg) => this.onToast(msg),
+      getLanguage: () => this.getLanguage(),
     });
 
     this.screenShare = new ScreenSharePrompt({
@@ -310,7 +315,7 @@ export class BrowserController {
         const leavesWorkspace = Boolean(src?.essential) && ws.id !== this.activeWorkspaceId;
         this.createTabFromSafeUrl(ws.id, url, activate, request);
         if (leavesWorkspace) {
-          this.onToast(`Bağlantı "${ws.name}" alanında açıldı: Essentials sekmesinin oturumu orada.`);
+          this.onToast(this.tr('ctrl.essentialOpenedInWs', { workspace: ws.name }));
         }
       },
       onTabRuntimeChanged: (_tabId, persist) => {
@@ -356,13 +361,12 @@ export class BrowserController {
         this.onAuthRequired(req);
         // The shell shows the prompt only while its tab is visible, so it cannot pose as another page
         if (!this.getProtectedVisibleTabIds().has(req.tabId)) {
-          this.onToast(
-            `Arka plandaki bir sekme (${req.pageHost || req.host}) oturum bilgisi istiyor. Yanıtlamak için o sekmeye geçin.`
-          );
+          this.onToast(this.tr('ctrl.bgAuthPrompt', { site: req.pageHost || req.host }));
         }
       },
       onAuthCancelled: (requestId) => this.onAuthCancelled(requestId),
       onToast: (msg) => this.onToast(msg),
+      getLanguage: () => this.getLanguage(),
       confirmLeavePage: (tabId) => this.confirmLeavePage(tabId),
       onPageClosed: (tabId) => {
         if (!this.shuttingDown) this.finalizeCloseTab(tabId);
@@ -476,15 +480,23 @@ export class BrowserController {
     };
   }
 
+  getLanguage(): UiLanguage {
+    return this.settings.language;
+  }
+
+  private tr(key: MessageKey, params?: Record<string, string | number>): string {
+    return t(this.settings.language, key, params);
+  }
+
   private confirmLeavePage(tabId: string): boolean {
     const tab = this.tabs.find((t) => t.id === tabId);
     // Synchronous on purpose: Electron needs the answer before the event handler returns
     const choice = dialog.showMessageBoxSync(this.window, {
       type: 'question',
-      title: 'Sayfadan ayrılmak istiyor musunuz?',
-      message: `"${tab?.title || 'Bu sayfa'}" sayfasındaki değişiklikler kaydedilmemiş olabilir.`,
-      detail: 'Ayrılırsanız kaydedilmemiş değişiklikler kaybolur.',
-      buttons: ['Ayrıl', 'Sayfada Kal'],
+      title: this.tr('view.leaveTitle'),
+      message: this.tr('view.leaveMessage', { title: tab?.title || this.tr('common.thisPage') }),
+      detail: this.tr('view.leaveDetail'),
+      buttons: [this.tr('view.leaveConfirm'), this.tr('view.leaveStay')],
       defaultId: 1,
       cancelId: 1,
       noLink: true,
@@ -495,10 +507,10 @@ export class BrowserController {
   private confirmSleepWithInput(tab: Tab): boolean {
     const choice = dialog.showMessageBoxSync(this.window, {
       type: 'question',
-      title: 'Sekme uyutulsun mu?',
-      message: `"${tab.title || 'Bu sayfa'}" sayfasına yazdıklarınız gönderilmemiş olabilir.`,
-      detail: 'Uyutulan sayfa yeniden yüklenir ve yazdıklarınız kaybolur.',
-      buttons: ['Uyut', 'Açık Bırak'],
+      title: this.tr('ctrl.sleepUnsavedTitle'),
+      message: this.tr('ctrl.sleepUnsavedMessage', { title: tab.title || this.tr('common.thisPage') }),
+      detail: this.tr('ctrl.sleepUnsavedDetail'),
+      buttons: [this.tr('ctrl.sleepButton'), this.tr('ctrl.keepAwakeButton')],
       defaultId: 1,
       cancelId: 1,
       noLink: true,
@@ -508,9 +520,9 @@ export class BrowserController {
 
   private formatUnsavedTabLines(tabs: Tab[]): string[] {
     const MAX_NAMES = 5;
-    const lines = ['Yazdıklarınız gönderilmemiş olabilir:'];
+    const lines = [this.tr('ctrl.unsavedListHeader')];
     for (const tab of tabs.slice(0, MAX_NAMES)) lines.push(`• ${(tab.title || tab.url).slice(0, 80)}`);
-    if (tabs.length > MAX_NAMES) lines.push(`• ve ${tabs.length - MAX_NAMES} sekme daha`);
+    if (tabs.length > MAX_NAMES) lines.push(this.tr('ctrl.unsavedListMore', { count: tabs.length - MAX_NAMES }));
     return lines;
   }
 
@@ -518,9 +530,9 @@ export class BrowserController {
     const choice = dialog.showMessageBoxSync(this.window, {
       type: 'question',
       title,
-      message: `"${tab.title || 'Bu sayfa'}" sayfasına yazdıklarınız gönderilmemiş olabilir.`,
-      detail: 'Bu işlem sekmenin oturumunu değiştirir; sayfa yeniden yüklenir ve yazdıklarınız kaybolur.',
-      buttons: [proceedLabel, 'Kal'],
+      message: this.tr('ctrl.sleepUnsavedMessage', { title: tab.title || this.tr('common.thisPage') }),
+      detail: this.tr('ctrl.sessionChangeDetail'),
+      buttons: [proceedLabel, this.tr('ctrl.stayButton')],
       defaultId: 1,
       cancelId: 1,
       noLink: true,
@@ -539,14 +551,14 @@ export class BrowserController {
     }
     if (downloads > 0) {
       if (lines.length > 0) lines.push('');
-      lines.push(`Süren ${downloads} indirme iptal edilir.`);
+      lines.push(this.tr('ctrl.quitDownloads', { count: downloads }));
     }
     const choice = dialog.showMessageBoxSync(this.window, {
       type: 'question',
-      title: 'Orbit kapatılsın mı?',
-      message: 'Orbit kapatılırsa bunlar kaybolur.',
+      title: this.tr('ctrl.quitTitle'),
+      message: this.tr('ctrl.quitMessage'),
       detail: lines.join('\n'),
-      buttons: ['Kapat', 'İptal'],
+      buttons: [this.tr('common.close'), this.tr('common.cancel')],
       defaultId: 1,
       cancelId: 1,
       noLink: true,
@@ -811,7 +823,7 @@ export class BrowserController {
     return {
       id: opts?.id ?? createId('tab'),
       workspaceId,
-      title: opts?.title ?? (host || 'Yeni Sekme'),
+      title: opts?.title ?? (host || this.tr('common.newTab')),
       url: safeUrl,
       pinned: false,
       essential: false,
@@ -942,7 +954,9 @@ export class BrowserController {
 
     const ws: Workspace = {
       id: wsId,
-      name: input.name.trim().slice(0, 48) || (isEphemeral ? 'Gizli Alan' : 'Yeni Alan'),
+      name:
+        input.name.trim().slice(0, 48) ||
+        (isEphemeral ? this.tr('common.privateWorkspace') : this.tr('common.newWorkspace')),
       iconType: input.iconType === 'emoji' ? 'emoji' : 'lucide',
       icon: toStoredIcon(input.icon, input.iconType) || (isEphemeral ? 'eye-off' : 'compass'),
       iconColor: isValidHex(input.iconColor) ? input.iconColor.toLowerCase() : null,
@@ -970,7 +984,10 @@ export class BrowserController {
 
   createEphemeralWorkspace(): Workspace {
     const existingCount = this.workspaces.filter((w) => w.ephemeral).length;
-    const name = existingCount > 0 ? `Gizli Alan ${existingCount + 1}` : 'Gizli Alan';
+    const name =
+      existingCount > 0
+        ? this.tr('common.privateWorkspaceN', { n: existingCount + 1 })
+        : this.tr('common.privateWorkspace');
     return this.createWorkspace({
       name,
       iconType: 'lucide',
@@ -995,10 +1012,10 @@ export class BrowserController {
       if (edited.length > 0) {
         const res = await dialog.showMessageBox(this.window, {
           type: 'question',
-          title: 'İzole Oturuma Geç',
-          message: `"${ws.name}" artık izole oturumu kullanacak. Bu alandaki açık sayfalar yeniden yüklenir.`,
+          title: this.tr('ctrl.switchIsolatedTitle'),
+          message: this.tr('ctrl.switchIsolatedMessage', { name: ws.name }),
           detail: this.formatUnsavedTabLines(edited).join('\n'),
-          buttons: ['Geç', 'Kal'],
+          buttons: [this.tr('ctrl.switchButton'), this.tr('ctrl.stayButton')],
           defaultId: 1,
           cancelId: 1,
           noLink: true,
@@ -1008,16 +1025,19 @@ export class BrowserController {
       return this.updateWorkspace(input);
     }
 
-    const baseDetail =
-      'Çerezler, site izinleri ve geçmiş bu alana özeldi. Saklarsanız yalnızca alanı yeniden izole yaptığınızda geri gelir. Bu alandaki açık sayfalar yeniden yüklenir.';
+    const baseDetail = this.tr('ctrl.switchSharedDetail');
     const detail =
       edited.length > 0 ? `${baseDetail}\n\n${this.formatUnsavedTabLines(edited).join('\n')}` : baseDetail;
     const res = await dialog.showMessageBox(this.window, {
       type: 'question',
-      title: 'Ortak Oturuma Geç',
-      message: `"${ws.name}" artık ortak oturumu kullanacak. Bu alana özel eski veriler silinsin mi?`,
+      title: this.tr('ctrl.switchSharedTitle'),
+      message: this.tr('ctrl.switchSharedMessage', { name: ws.name }),
       detail,
-      buttons: ['Sil ve Geç', 'Sakla ve Geç', edited.length > 0 ? 'Kal' : 'İptal'],
+      buttons: [
+        this.tr('ctrl.deleteAndSwitch'),
+        this.tr('ctrl.keepAndSwitch'),
+        edited.length > 0 ? this.tr('ctrl.stayButton') : this.tr('common.cancel'),
+      ],
       defaultId: edited.length > 0 ? 2 : 1,
       cancelId: 2,
       noLink: true,
@@ -1031,7 +1051,7 @@ export class BrowserController {
     if (!cleared) {
       this.syncActiveView();
       this.broadcastImmediate();
-      this.onToast('Eski verilerin tamamı silinemedi, alan izole kaldı. Lütfen yeniden deneyin.');
+      this.onToast(this.tr('ctrl.switchSharedFailed'));
       return null;
     }
     this.forgetIsolatedRecords(ws.id);
@@ -1131,7 +1151,7 @@ export class BrowserController {
         .filter((s) => Boolean(s && s.url && sanitizePageUrl(s.url)))
         .map((s) => ({
           id: s.id || createId('sc'),
-          title: (s.title || 'Bağlantı').trim().slice(0, 32),
+          title: (s.title || this.tr('common.link')).trim().slice(0, 32),
           url: sanitizePageUrl(s.url)!,
         }));
     }
@@ -1175,7 +1195,7 @@ export class BrowserController {
         'before-delete-workspace'
       );
       if (!snapshot) {
-        this.onToast('Güvenlik yedeği alınamadığı için alan silinmedi.');
+        this.onToast(this.tr('ctrl.deleteWsNoBackup'));
         return null;
       }
     }
@@ -1277,14 +1297,14 @@ export class BrowserController {
 
     const confirmRes = await dialog.showMessageBox(this.window, {
       type: 'warning',
-      title: 'Oturum ve Çerezleri Temizle',
+      title: this.tr('ctrl.clearSessionTitle'),
       message: ws.isolated
-        ? `"${ws.name}" alanının oturumu temizlensin mi?`
-        : 'Ortak oturum çerezleri temizlensin mi?',
+        ? this.tr('ctrl.clearSessionIsoMsg', { name: ws.name })
+        : this.tr('ctrl.clearSessionSharedMsg'),
       detail: ws.isolated
-        ? 'Bu alandaki tüm hesap girişleri, çerezler ve site izinleri kalıcı olarak silinir. Geçmiş korunur, diğer alanlar etkilenmez.\n\nBu alandaki açık sayfalar yeniden yüklenir; kaydedilmemiş form verileri kaybolur.'
-        : 'Bu alan "Ortak Oturum" kullandığı için ortak oturumu paylaşan TÜM alanlardaki girişler, çerezler ve site izinleri temizlenir. Geçmiş korunur.\n\nOrtak oturumdaki açık sayfalar yeniden yüklenir; kaydedilmemiş form verileri kaybolur.',
-      buttons: ['Evet, Temizle', 'İptal'],
+        ? this.tr('ctrl.clearSessionIsoDetail')
+        : this.tr('ctrl.clearSessionSharedDetail'),
+      buttons: [this.tr('ctrl.yesClear'), this.tr('common.cancel')],
       defaultId: 1,
       cancelId: 1,
       noLink: true,
@@ -1299,11 +1319,7 @@ export class BrowserController {
     this.viewManager.clearPartitionFaviconCache(partition);
     this.syncActiveView();
     this.broadcastImmediate();
-    this.onToast(
-      cleared
-        ? 'Oturum ve çerezler temizlendi.'
-        : 'Oturum verilerinin tamamı silinemedi. Lütfen yeniden deneyin.'
-    );
+    this.onToast(this.tr(cleared ? 'ctrl.sessionCleared' : 'ctrl.sessionClearPartial'));
   }
 
   getSitePermissions(workspaceId: string): SitePermission[] {
@@ -1335,7 +1351,7 @@ export class BrowserController {
     for (const tab of this.tabs) {
       if (tab.mediaGrants?.length && this.getTabPartition(tab.id) === partition) this.reload(tab.id);
     }
-    this.onToast(`"${ws.name}" site izinleri sıfırlandı.`);
+    this.onToast(this.tr('ctrl.wsPermsReset', { name: ws.name }));
   }
 
   // --- Theme Templates ---
@@ -1345,11 +1361,12 @@ export class BrowserController {
     appearance: WorkspaceAppearance
   ): { ok: boolean; error?: string } {
     const name = rawName.replace(/\s+/g, ' ').trim().slice(0, 40);
-    if (!name) return { ok: false, error: 'Şablon için bir ad yazın.' };
+    if (!name) return { ok: false, error: this.tr('ctrl.templateNameRequired') };
 
     const clean = normalizeAppearance(appearance);
+    const loc = intlLang(this.settings.language);
     const idx = this.themeTemplates.findIndex(
-      (t) => t.name.toLocaleLowerCase('tr') === name.toLocaleLowerCase('tr')
+      (item) => item.name.toLocaleLowerCase(loc) === name.toLocaleLowerCase(loc)
     );
 
     if (idx >= 0) {
@@ -1359,7 +1376,7 @@ export class BrowserController {
         // Templates must never be lost silently, so refuse instead of dropping the oldest one
         return {
           ok: false,
-          error: `En fazla ${MAX_THEME_TEMPLATES} şablon saklanabilir. Önce birini silin.`,
+          error: this.tr('ctrl.templateLimitReached', { max: MAX_THEME_TEMPLATES }),
         };
       }
       this.themeTemplates.unshift({
@@ -1391,10 +1408,10 @@ export class BrowserController {
 
     let safeUrl = '';
     if (rawUrl) {
-      const intent = resolveUserNavigation(rawUrl, this.settings.searchEngine);
+      const intent = resolveUserNavigation(rawUrl, this.settings.searchEngine, this.settings.language);
       if (intent.kind === 'web') safeUrl = intent.url;
       else if (intent.kind === 'external') {
-        void this.sessionPolicy.openExternalWithPrompt('Adres Çubuğu', intent.url, true);
+        void this.sessionPolicy.openExternalWithPrompt(this.tr('common.addressBar'), intent.url, true);
       } else if (intent.kind === 'blocked') {
         this.onToast(intent.reason);
       }
@@ -1465,7 +1482,7 @@ export class BrowserController {
   /** An Essential runs in a normal session, so its visits would be recorded despite the private workspace. */
   private refuseEssentialInPrivate(...tabs: Array<Tab | undefined>): boolean {
     if (!this.getActiveWorkspace().ephemeral || !tabs.some((t) => t?.essential)) return false;
-    this.onToast('Essentials sekmeleri gizli alanda açılamaz. Önce normal bir alana geçin.');
+    this.onToast(this.tr('ctrl.essentialInPrivate'));
     return true;
   }
 
@@ -1602,7 +1619,7 @@ export class BrowserController {
     if (!tab) return;
     const ownerWs = this.workspaces.find((w) => w.id === tab.workspaceId);
     if (ownerWs?.ephemeral) {
-      this.onToast('Gizli alandaki sekmeler Essentials\'a eklenemez.');
+      this.onToast(this.tr('ctrl.privateNoEssential'));
       return;
     }
     // Taking it out of Essentials would move it into the active private workspace
@@ -1613,7 +1630,7 @@ export class BrowserController {
       const prevPartition = ownerWs ? this.getWorkspacePartition(ownerWs) : '';
       const nextPartition = this.getWorkspacePartition(nextWs);
       if (prevPartition !== nextPartition && this.viewManager.hasUnsavedInput(tab.id)) {
-        if (!this.confirmSessionChangeWithInput(tab, 'Essentials\'tan çıkarılsın mı?', 'Çıkar')) return;
+        if (!this.confirmSessionChangeWithInput(tab, this.tr('ctrl.removeEssentialTitle'), this.tr('ctrl.removeButton'))) return;
       }
     }
     tab.essential = nextEssential;
@@ -1657,7 +1674,7 @@ export class BrowserController {
     const folder: TabFolder = {
       id: createId('fld'),
       workspaceId: ws.id,
-      name: rawName.trim().slice(0, 36) || 'Yeni Klasör',
+      name: rawName.trim().slice(0, 36) || this.tr('common.newFolder'),
       collapsed: false,
     };
     this.folders.push(folder);
@@ -1809,7 +1826,7 @@ export class BrowserController {
       (workspaceId && this.workspaces.find((w) => w.id === workspaceId)) ||
       this.getActiveWorkspace();
     if (ws.ephemeral) {
-      this.onToast('Gizli alanda geçmiş tutulmaz.');
+      this.onToast(this.tr('ctrl.privateNoHistory'));
       return false;
     }
     const sharedNames = this.workspaces
@@ -1818,14 +1835,14 @@ export class BrowserController {
       .join(', ');
     const res = await dialog.showMessageBox(this.window, {
       type: 'warning',
-      title: 'Geçmişi Temizle',
+      title: this.tr('ctrl.clearHistoryTitle'),
       message: ws.isolated
-        ? `"${ws.name}" geçmişi temizlensin mi?`
-        : 'Ortak oturumun geçmişi temizlensin mi?',
+        ? this.tr('ctrl.clearHistoryIsoMsg', { name: ws.name })
+        : this.tr('ctrl.clearHistorySharedMsg'),
       detail: ws.isolated
-        ? 'Bu alanın geçmişi ve kapatılan sekme listesi kalıcı olarak silinir. Daha önce alınmış yedekler değişmez; onları Yedekleme ekranından tek tek silebilirsiniz.'
-        : `Ortak oturum kullanan TÜM alanların (${sharedNames}) geçmişi ve kapatılan sekme listesi kalıcı olarak silinir. Daha önce alınmış yedekler değişmez; onları Yedekleme ekranından tek tek silebilirsiniz.`,
-      buttons: ['Evet, Temizle', 'İptal'],
+        ? this.tr('ctrl.clearHistoryIsoDetail')
+        : this.tr('ctrl.clearHistorySharedDetail', { names: sharedNames }),
+      buttons: [this.tr('ctrl.yesClear'), this.tr('common.cancel')],
       defaultId: 1,
       cancelId: 1,
       noLink: true,
@@ -1856,7 +1873,11 @@ export class BrowserController {
       });
       this.persist(true, true);
     }
-    this.onToast(ws.isolated ? `"${ws.name}" geçmişi temizlendi.` : 'Ortak geçmiş temizlendi.');
+    this.onToast(
+      ws.isolated
+        ? this.tr('ctrl.historyClearedIso', { name: ws.name })
+        : this.tr('ctrl.historyClearedShared')
+    );
   }
 
   // --- Bookmarks & Import ---
@@ -1872,7 +1893,7 @@ export class BrowserController {
     const rawUrl = input?.url ?? active?.url ?? '';
     const safeUrl = sanitizePageUrl(rawUrl);
     if (!safeUrl) {
-      this.onToast('Yer imi eklemek için geçerli bir web sayfası açın.');
+      this.onToast(this.tr('ctrl.bookmarkNeedValidPage'));
       return { added: false };
     }
 
@@ -1889,12 +1910,12 @@ export class BrowserController {
       this.bookmarksVersion++;
       this.persist(true);
       this.broadcastImmediate();
-      this.onToast('Yer iminden kaldırıldı.');
+      this.onToast(this.tr('ctrl.bookmarkRemoved'));
       return { added: false };
     }
 
     if (this.bookmarks.length >= MAX_BOOKMARKS) {
-      this.onToast(`Maksimum yer imi sınırına (${MAX_BOOKMARKS}) ulaşıldı.`);
+      this.onToast(this.tr('ctrl.bookmarkLimit', { max: MAX_BOOKMARKS }));
       return { added: false };
     }
 
@@ -1912,7 +1933,7 @@ export class BrowserController {
     this.bookmarksVersion++;
     this.persist(true);
     this.broadcastImmediate();
-    this.onToast('Yer imlerine eklendi.');
+    this.onToast(this.tr('ctrl.bookmarkAdded'));
     return { added: true, bookmark };
   }
 
@@ -1970,19 +1991,19 @@ export class BrowserController {
     if (!tab || !targetWs || tab.workspaceId === targetWorkspaceId) return;
     if (tab.essential) {
       // Shown in every workspace; a move would only switch its session and sign it out
-      this.onToast('Essentials sekmeleri taşınamaz. Önce Essentials\'tan çıkarın.');
+      this.onToast(this.tr('ctrl.essentialCannotMove'));
       return;
     }
 
     const sourceWs = this.workspaces.find((w) => w.id === tab.workspaceId);
     if (sourceWs?.ephemeral || targetWs.ephemeral) {
-      this.onToast('Gizli alan ile diğer alanlar arasında sekme taşınamaz.');
+      this.onToast(this.tr('ctrl.privateCannotMove'));
       return;
     }
     const sourcePartition = sourceWs ? this.getWorkspacePartition(sourceWs) : '';
     const targetPartition = this.getWorkspacePartition(targetWs);
     if (sourcePartition !== targetPartition && this.viewManager.hasUnsavedInput(tab.id)) {
-      if (!this.confirmSessionChangeWithInput(tab, 'Sekme taşınsın mı?', 'Taşı')) return;
+      if (!this.confirmSessionChangeWithInput(tab, this.tr('ctrl.moveTabTitle'), this.tr('ctrl.moveButton'))) return;
     }
 
     this.rebindTabPartitionIfChanged(tab, sourcePartition, targetPartition);
@@ -2116,13 +2137,15 @@ export class BrowserController {
     if (!tab || !grants?.length) return false;
     const partition = this.getTabPartition(tabId);
     const sites = Array.from(new Set(grants.map((g) => formatSiteForPrompt(g.origin)))).join(', ');
-    const label = describeMediaGrants(grants);
+    const label = describeMediaGrants(grants, this.settings.language);
     const res = await dialog.showMessageBox(this.window, {
       type: 'question',
-      title: grants.some((g) => g.kind === 'screen') ? 'Ekran Erişimi' : 'Kamera / Mikrofon Erişimi',
-      message: `${label} erişimi kaldırılsın mı?`,
-      detail: `Erişim verilen site: ${sites}\n\nİzin unutulur ve sekme yeniden yüklenir. Site bir sonraki kullanımda yeniden sorar.`,
-      buttons: ['Kaldır ve Yenile', 'İptal'],
+      title: grants.some((g) => g.kind === 'screen')
+        ? this.tr('ctrl.mediaTitleScreen')
+        : this.tr('ctrl.mediaTitleAv'),
+      message: this.tr('ctrl.mediaRevokeMessage', { label }),
+      detail: this.tr('ctrl.mediaRevokeDetail', { sites }),
+      buttons: [this.tr('ctrl.revokeAndReload'), this.tr('common.cancel')],
       defaultId: 1,
       cancelId: 1,
       noLink: true,
@@ -2139,19 +2162,19 @@ export class BrowserController {
     const tab = tabId ? this.tabs.find((t) => t.id === tabId) : this.getActiveTab();
     if (!tab) return;
 
-    const intent = resolveUserNavigation(rawInput, this.settings.searchEngine);
+    const intent = resolveUserNavigation(rawInput, this.settings.searchEngine, this.settings.language);
     if (intent.kind === 'blocked') {
       this.onToast(intent.reason);
       return;
     }
     if (intent.kind === 'external') {
-      void this.sessionPolicy.openExternalWithPrompt('Adres Çubuğu', intent.url, true);
+      void this.sessionPolicy.openExternalWithPrompt(this.tr('common.addressBar'), intent.url, true);
       return;
     }
     if (intent.kind === 'newtab') {
       this.viewManager.destroyView(tab.id);
       tab.url = '';
-      tab.title = 'Yeni Sekme';
+      tab.title = this.tr('common.newTab');
       tab.favicon = undefined;
       tab.loading = false;
       tab.error = null;
@@ -2376,12 +2399,12 @@ export class BrowserController {
 
   async openDownload(id: string): Promise<void> {
     const opened = await this.sessionPolicy.openDownload(id);
-    if (!opened) this.onToast('Dosya açılamadı. Taşınmış veya silinmiş olabilir.');
+    if (!opened) this.onToast(this.tr('ctrl.downloadOpenFailed'));
   }
 
   retryDownload(id: string): void {
     if (!this.sessionPolicy.retryDownload(id)) {
-      this.onToast('Bu indirme sürdürülemiyor. Dosyayı sayfasından yeniden indirin.');
+      this.onToast(this.tr('ctrl.downloadCannotRetry'));
     }
   }
 
@@ -2401,13 +2424,17 @@ export class BrowserController {
 
   async confirmAndDeleteSnapshot(filename: string): Promise<{ ok: boolean; error?: string }> {
     const snapshot = this.storage.listSnapshots().find((s) => s.filename === filename);
-    if (!snapshot) return { ok: false, error: 'Yedek bulunamadı.' };
+    if (!snapshot) return { ok: false, error: this.tr('ctrl.snapshotNotFound') };
+    const date = new Date(snapshot.timestamp).toLocaleString(localeTag(this.settings.language));
     const res = await dialog.showMessageBox(this.window, {
       type: 'warning',
-      title: 'Yedeği Sil',
-      message: `${new Date(snapshot.timestamp).toLocaleString('tr-TR')} tarihli yedek silinsin mi?`,
-      detail: `Bu yedekte ${snapshot.workspaceCount} alan ve ${snapshot.tabCount} sekme var. Silinen yedek geri getirilemez.`,
-      buttons: ['Sil', 'İptal'],
+      title: this.tr('ctrl.snapshotDeleteTitle'),
+      message: this.tr('ctrl.snapshotDeleteMessage', { date }),
+      detail: this.tr('ctrl.snapshotDeleteDetail', {
+        workspaces: snapshot.workspaceCount,
+        tabs: snapshot.tabCount,
+      }),
+      buttons: [this.tr('common.delete'), this.tr('common.cancel')],
       defaultId: 1,
       cancelId: 1,
       noLink: true,
@@ -2415,7 +2442,7 @@ export class BrowserController {
     if (res.response !== 0) return { ok: false };
     return this.storage.deleteSnapshot(filename)
       ? { ok: true }
-      : { ok: false, error: 'Dosya silinemedi. Başka bir program kullanıyor olabilir.' };
+      : { ok: false, error: this.tr('ctrl.snapshotDeleteFailed') };
   }
 
   // --- Saved passwords ---
@@ -2429,16 +2456,16 @@ export class BrowserController {
     if (!entry) return false;
     const res = await dialog.showMessageBox(this.window, {
       type: 'warning',
-      title: 'Şifreyi Sil',
-      message: `${formatSiteForPrompt(entry.origin)} için kayıtlı şifre silinsin mi?`,
-      detail: `Kullanıcı adı: ${entry.username || 'yok'}\nSilinen şifre geri getirilemez; yedeklerde de bulunmaz.`,
-      buttons: ['Sil', 'İptal'],
+      title: this.tr('pw.deleteTitle'),
+      message: this.tr('pw.deleteMessage', { origin: formatSiteForPrompt(entry.origin) }),
+      detail: this.tr('pw.deleteDetail', { username: entry.username || this.tr('common.none') }),
+      buttons: [this.tr('common.delete'), this.tr('common.cancel')],
       defaultId: 1,
       cancelId: 1,
       noLink: true,
     });
     if (res.response !== 0) return false;
-    if (!this.passwordStore.delete(id)) throw new Error('Dosya yazılamadı. Disk alanını ve izinleri kontrol edin.');
+    if (!this.passwordStore.delete(id)) throw new Error(this.tr('pw.deleteWriteError'));
     this.totpVerifiedUntil.delete(id);
     this.scheduleBroadcast();
     return true;
@@ -2452,7 +2479,7 @@ export class BrowserController {
     if (this.verifyingUser) return 'cancelled';
     this.verifyingUser = true;
     try {
-      const verification = await this.verifyUser(this.window);
+      const verification = await this.verifyUser(this.window, this.settings.language);
       if (verification !== 'verified') return verification;
       const password = await this.passwordStore.reveal(id);
       if (password === null) return 'undecryptable';
@@ -2477,7 +2504,7 @@ export class BrowserController {
     if (this.verifyingUser) return { status: 'cancelled' };
     this.verifyingUser = true;
     try {
-      const verification = await this.verifyUser(this.window);
+      const verification = await this.verifyUser(this.window, this.settings.language);
       if (verification !== 'verified') return { status: verification };
       const password = await this.passwordStore.reveal(id);
       if (password === null) return { status: 'undecryptable' };
@@ -2498,7 +2525,7 @@ export class BrowserController {
     if (!origin) {
       return {
         ok: false,
-        error: 'Geçersiz adres (yalnızca HTTPS veya yerel ağ adresleri desteklenir).',
+        error: this.tr('pw.invalidOrigin'),
       };
     }
 
@@ -2510,12 +2537,13 @@ export class BrowserController {
     if (conflict) {
       const confirm = await dialog.showMessageBox(this.window, {
         type: 'warning',
-        title: 'Kayıtlı Şifre Çakışması',
-        message: `${formatSiteForPrompt(origin)} için "${username || 'Kullanıcı adı yok'}" hesabı zaten kayıtlı.`,
-        detail: input.id
-          ? 'Üzerine yazarsanız mevcut hesap şifresi, notu ve 2FA anahtarıyla birlikte silinir; yerine düzenlediğiniz kayıt geçer.'
-          : 'Üzerine yazarsanız mevcut hesabın şifresi yenisiyle değiştirilir. Boş bıraktığınız not ve 2FA anahtarı korunur.',
-        buttons: ['Üzerine Yaz', 'İptal'],
+        title: this.tr('pw.conflictTitle'),
+        message: this.tr('pw.conflictMessage', {
+          origin: formatSiteForPrompt(origin),
+          username: username || this.tr('common.noUsername'),
+        }),
+        detail: input.id ? this.tr('pw.conflictEditDetail') : this.tr('pw.conflictAddDetail'),
+        buttons: [this.tr('pw.overwrite'), this.tr('common.cancel')],
         defaultId: 1,
         cancelId: 1,
         noLink: true,
@@ -2543,11 +2571,11 @@ export class BrowserController {
 
     const password = input.password ?? '';
     if (!password) {
-      return { ok: false, error: 'Şifre alanı boş bırakılamaz.' };
+      return { ok: false, error: this.tr('pw.emptyPassword') };
     }
     const totp = input.totp?.trim();
     if (totp && !normalizeTotpInput(totp)) {
-      return { ok: false, error: 'Geçersiz 2FA (TOTP) anahtarı veya otpauth:// adresi.' };
+      return { ok: false, error: this.tr('pw.invalidTotp') };
     }
     const saved = await this.passwordStore.save(origin, username, password, {
       // Blank fields keep what the overwritten login has: it may be the only copy of a 2FA secret
@@ -2556,7 +2584,7 @@ export class BrowserController {
       allowOverwrite: Boolean(conflict),
     });
     if (!saved) {
-      return { ok: false, error: 'Şifre kaydedilemedi. Disk alanını ve izinleri kontrol edin.' };
+      return { ok: false, error: this.tr('pw.saveFailed') };
     }
     this.scheduleBroadcast();
     return { ok: true };
@@ -2581,11 +2609,7 @@ export class BrowserController {
   generateAndFillPassword(pageId: string): void {
     const password = generateStrongPassword();
     const sent = this.passwords.fillGenerated(pageId, password, (filled) => {
-      this.onToast(
-        filled
-          ? 'Güçlü şifre oluşturuldu, alana dolduruldu ve 1 dakikalığına panoya kopyalandı.'
-          : 'Güçlü şifre oluşturuldu ve 1 dakikalığına panoya kopyalandı (uygun yeni şifre alanı bulunamadı).'
-      );
+      this.onToast(this.tr(filled ? 'pw.generatedFilledToast' : 'pw.generatedCopiedToast'));
     });
     if (sent) {
       void this.secretClipboard.copy(password).catch(() => {});
@@ -2605,7 +2629,7 @@ export class BrowserController {
     if (this.verifyingUser) return 'cancelled';
     this.verifyingUser = true;
     try {
-      const verification = await this.verifyUser(this.window);
+      const verification = await this.verifyUser(this.window, this.settings.language);
       if (verification !== 'verified') return verification;
       this.totpVerifiedUntil.set(id, Date.now() + BrowserController.TOTP_VERIFICATION_TTL_MS);
       return 'verified';
@@ -2638,17 +2662,16 @@ export class BrowserController {
     if (this.verifyingUser) return { ok: false, cancelled: true };
     this.verifyingUser = true;
     try {
-      const verification = await this.verifyUser(this.window);
+      const verification = await this.verifyUser(this.window, this.settings.language);
       if (verification === 'cancelled') return { ok: false, cancelled: true };
       if (verification === 'unavailable') {
         return {
           ok: false,
-          error:
-            'Windows Hello kurulu değil. Dışa aktarma için Windows Ayarları > Hesaplar > Oturum açma seçeneklerinden bir PIN ekleyin.',
+          error: this.tr('pw.helloUnavailable'),
         };
       }
       if (verification !== 'verified') {
-        return { ok: false, error: 'Windows doğrulaması yapılamadı.' };
+        return { ok: false, error: this.tr('pw.verifyFailed') };
       }
     } finally {
       this.verifyingUser = false;
@@ -2661,30 +2684,28 @@ export class BrowserController {
         ...(skipped > 0 ? { skipped } : {}),
         error:
           skipped > 0
-            ? `${skipped} kayıtlı şifre Windows tarafından çözülemediği için dışa aktarılamadı.`
-            : 'Dışa aktarılacak kayıtlı şifre yok.',
+            ? this.tr('pw.noneExportableSkipped', { skipped })
+            : this.tr('pw.noneToExport'),
       };
     }
 
-    const detailLines = [
-      'Bu dosyadaki şifreler şifrelenmemiş olacaktır. Dosyayı yalnızca güvenli bir yerde tutun ve işiniz bitince silin.',
-    ];
+    const detailLines = [this.tr('pw.csvWarning')];
     if (skipped > 0) {
-      detailLines.push(`Uyarı: ${skipped} şifre Windows tarafından çözülemediği için dışa aktarıma dahil edilmeyecek.`);
+      detailLines.push(this.tr('pw.csvSkippedPasswords', { count: skipped }));
     }
     if (skippedTotp > 0) {
-      detailLines.push(`Uyarı: ${skippedTotp} kaydın 2FA (TOTP) anahtarı çözülemediği için dahil edilmeyecek.`);
+      detailLines.push(this.tr('pw.csvSkippedTotp', { count: skippedTotp }));
     }
     if (skippedNotes > 0) {
-      detailLines.push(`Uyarı: ${skippedNotes} kaydın notu çözülemediği için dahil edilmeyecek.`);
+      detailLines.push(this.tr('pw.csvSkippedNotes', { count: skippedNotes }));
     }
 
     const confirm = await dialog.showMessageBox(this.window, {
       type: 'warning',
-      title: 'Şifreleri CSV Olarak Dışa Aktar',
-      message: `${entries.length} şifre düz metin CSV olarak dışa aktarılsın mı?`,
+      title: this.tr('pw.csvExportTitle'),
+      message: this.tr('pw.csvExportMessage', { count: entries.length }),
       detail: detailLines.join('\n'),
-      buttons: ['Dışa Aktar', 'İptal'],
+      buttons: [this.tr('common.export'), this.tr('common.cancel')],
       defaultId: 1,
       cancelId: 1,
       noLink: true,
@@ -2702,7 +2723,7 @@ export class BrowserController {
       };
     } catch (err) {
       console.error('[PasswordExport] Failed to write CSV:', err);
-      return { ok: false, error: 'CSV dosyası yazılamadı. Klasör iznini ve disk alanını kontrol edin.' };
+      return { ok: false, error: this.tr('pw.csvWriteFailed') };
     }
   }
 
@@ -2714,23 +2735,22 @@ export class BrowserController {
     if (passphrase.length < MIN_BACKUP_PASSPHRASE_LENGTH) {
       return {
         ok: false,
-        error: `Yedek parolası en az ${MIN_BACKUP_PASSPHRASE_LENGTH} karakter olmalıdır.`,
+        error: this.tr('pw.passphraseTooShort', { min: MIN_BACKUP_PASSPHRASE_LENGTH }),
       };
     }
     if (this.verifyingUser) return { ok: false, cancelled: true };
     this.verifyingUser = true;
     try {
-      const verification = await this.verifyUser(this.window);
+      const verification = await this.verifyUser(this.window, this.settings.language);
       if (verification === 'cancelled') return { ok: false, cancelled: true };
       if (verification === 'unavailable') {
         return {
           ok: false,
-          error:
-            'Windows Hello kurulu değil. Dışa aktarma için Windows Ayarları > Hesaplar > Oturum açma seçeneklerinden bir PIN ekleyin.',
+          error: this.tr('pw.helloUnavailable'),
         };
       }
       if (verification !== 'verified') {
-        return { ok: false, error: 'Windows doğrulaması yapılamadı.' };
+        return { ok: false, error: this.tr('pw.verifyFailed') };
       }
     } finally {
       this.verifyingUser = false;
@@ -2743,13 +2763,13 @@ export class BrowserController {
         ...(skipped > 0 ? { skipped } : {}),
         error:
           skipped > 0
-            ? `${skipped} kayıtlı şifre Windows tarafından çözülemediği için dışa aktarılamadı.`
-            : 'Dışa aktarılacak kayıtlı şifre yok.',
+            ? this.tr('pw.noneExportableSkipped', { skipped })
+            : this.tr('pw.noneToExport'),
       };
     }
 
     try {
-      const encrypted = await encryptPasswordBackup(entries, passphrase);
+      const encrypted = await encryptPasswordBackup(entries, passphrase, this.settings.language);
       writeFileAtomicSync(filePath, encrypted);
       return {
         ok: true,
@@ -2760,7 +2780,7 @@ export class BrowserController {
       };
     } catch (err) {
       console.error('[PasswordExport] Failed to write encrypted backup:', err);
-      return { ok: false, error: 'Şifreli yedek dosyası yazılamadı.' };
+      return { ok: false, error: this.tr('pw.encWriteFailed') };
     }
   }
 
@@ -2775,7 +2795,7 @@ export class BrowserController {
       return { ok: true, report };
     } catch (err) {
       console.error('[PasswordAudit] Audit failed:', err);
-      return { ok: false, error: 'Şifre sağlığı taraması tamamlanamadı.' };
+      return { ok: false, error: this.tr('pw.auditFailed') };
     }
   }
 
@@ -2784,7 +2804,7 @@ export class BrowserController {
     const activeTab = this.getActiveTab();
     if (!activeTab) return;
     if (!this.passwords.reopenFillOffer(activeTab.id)) {
-      this.onToast('Bu site için kayıtlı şifre bulunamadı.');
+      this.onToast(this.tr('pw.noneForSite'));
     }
   }
 
@@ -2803,18 +2823,12 @@ export class BrowserController {
     }
     const newCount = items.length - conflictCount;
 
-    const detailLines = [
-      'Şifreler bu Windows hesabına bağlı olarak şifrelenip kaydedilir.',
-    ];
+    const detailLines = [this.tr('pw.importEncryptNote')];
     if (preSkipped > 0) {
-      detailLines.push(
-        `${preSkipped} satır (desteklenmeyen adres, boş şifre veya yineleme) atlanacak.`
-      );
+      detailLines.push(this.tr('pw.importPreSkipped', { count: preSkipped }));
     }
     if (remindDeletePlaintext) {
-      detailLines.push(
-        'Aktarım tamamlandıktan sonra şifresiz CSV dosyasını bilgisayarınızdan silmeniz önerilir.'
-      );
+      detailLines.push(this.tr('pw.importDeleteCsvHint'));
     }
     const detail = detailLines.join('\n');
 
@@ -2822,10 +2836,10 @@ export class BrowserController {
     if (conflictCount === 0) {
       const res = await dialog.showMessageBox(this.window, {
         type: 'question',
-        title: 'Şifreleri İçe Aktar',
-        message: `${newCount} şifre Orbit'e içe aktarılsın mı?`,
+        title: this.tr('pw.importTitle'),
+        message: this.tr('pw.importNewMessage', { count: newCount }),
         detail,
-        buttons: ['İçe Aktar', 'İptal'],
+        buttons: [this.tr('common.import'), this.tr('common.cancel')],
         defaultId: 1,
         cancelId: 1,
         noLink: true,
@@ -2834,10 +2848,14 @@ export class BrowserController {
     } else if (newCount > 0) {
       const res = await dialog.showMessageBox(this.window, {
         type: 'question',
-        title: 'Şifreleri İçe Aktar',
-        message: `${newCount} yeni şifre ve zaten kayıtlı ${conflictCount} hesap bulundu.`,
+        title: this.tr('pw.importTitle'),
+        message: this.tr('pw.importMixedMessage', { newCount, conflictCount }),
         detail,
-        buttons: ['Yalnızca Yenileri Aktar', 'Üzerine Yaz ve Aktar', 'İptal'],
+        buttons: [
+          this.tr('pw.importOnlyNew'),
+          this.tr('pw.importOverwriteAndAdd'),
+          this.tr('common.cancel'),
+        ],
         defaultId: 2,
         cancelId: 2,
         noLink: true,
@@ -2847,10 +2865,10 @@ export class BrowserController {
     } else {
       const res = await dialog.showMessageBox(this.window, {
         type: 'question',
-        title: 'Şifreleri İçe Aktar',
-        message: `Dosyadaki ${conflictCount} hesap zaten Orbit'te kayıtlı.`,
+        title: this.tr('pw.importTitle'),
+        message: this.tr('pw.importConflictMessage', { conflictCount }),
         detail,
-        buttons: ['Mevcutların Üzerine Yaz', 'İptal'],
+        buttons: [this.tr('pw.importOverwriteExisting'), this.tr('common.cancel')],
         defaultId: 1,
         cancelId: 1,
         noLink: true,
@@ -2866,7 +2884,7 @@ export class BrowserController {
         added: 0,
         updated: 0,
         skipped: 0,
-        error: write.error ?? 'Şifreler kaydedilemedi.',
+        error: write.error ?? this.tr('pw.importSaveFailed'),
       };
     }
 
@@ -2900,7 +2918,7 @@ export class BrowserController {
           added: 0,
           updated: 0,
           skipped: 0,
-          error: 'CSV dosyası okunamadı. Dosya izinlerini kontrol edin.',
+          error: this.tr('pw.csvReadFailed'),
         };
       }
 
@@ -2910,7 +2928,7 @@ export class BrowserController {
           added: 0,
           updated: 0,
           skipped: 0,
-          error: 'CSV dosyası çok büyük (en fazla 16 MB).',
+          error: this.tr('pw.csvTooLarge'),
         };
       }
       if (!parsed.recognizedFormat) {
@@ -2919,8 +2937,7 @@ export class BrowserController {
           added: 0,
           updated: 0,
           skipped: 0,
-          error:
-            'Desteklenen bir şifre CSV dosyası bulunamadı. Chrome, Edge, Brave, Firefox veya şifre yöneticilerinin dışa aktardığı CSV dosyasını seçin.',
+          error: this.tr('pw.csvUnsupported'),
         };
       }
       if (parsed.items.length === 0) {
@@ -2929,10 +2946,7 @@ export class BrowserController {
           added: 0,
           updated: 0,
           skipped: parsed.invalid,
-          error:
-            parsed.invalid > 0
-              ? 'Dosyada içe aktarılabilecek geçerli şifre bulunamadı (yalnızca HTTPS ve yerel ağ adresleri desteklenir).'
-              : 'Dosyada içe aktarılacak şifre bulunamadı.',
+          error: parsed.invalid > 0 ? this.tr('pw.csvNoValid') : this.tr('pw.csvEmpty'),
         };
       }
 
@@ -2959,12 +2973,12 @@ export class BrowserController {
       let raw: string;
       try {
         if (fs.statSync(filePath).size > MAX_ENCRYPTED_BACKUP_BYTES) {
-          return { ok: false, added: 0, updated: 0, skipped: 0, error: 'Yedek dosyası çok büyük (en fazla 16 MB).' };
+          return { ok: false, added: 0, updated: 0, skipped: 0, error: this.tr('pw.encTooLarge') };
         }
         raw = fs.readFileSync(filePath, 'utf-8');
       } catch (err) {
         console.error('[PasswordImport] Could not read encrypted backup:', err);
-        return { ok: false, added: 0, updated: 0, skipped: 0, error: 'Şifreli yedek dosyası okunamadı.' };
+        return { ok: false, added: 0, updated: 0, skipped: 0, error: this.tr('pw.encReadFailed') };
       }
 
       const decrypted = await decryptPasswordBackup(raw, passphrase);
@@ -2976,12 +2990,12 @@ export class BrowserController {
           skipped: 0,
           error:
             decrypted.reason === 'wrong-passphrase'
-              ? 'Yedek parolası hatalı veya dosya değiştirilmiş.'
-              : 'Geçerli bir şifreli Orbit şifre yedeği değil.',
+              ? this.tr('pw.encWrongPassphrase')
+              : this.tr('pw.encInvalidFormat'),
         };
       }
       if (decrypted.entries.length === 0) {
-        return { ok: false, added: 0, updated: 0, skipped: 0, error: 'Yedek dosyasında geçerli şifre bulunamadı.' };
+        return { ok: false, added: 0, updated: 0, skipped: 0, error: this.tr('pw.encEmpty') };
       }
       return await this.confirmAndImportPasswords(decrypted.entries, 0, false);
     } finally {
@@ -3059,11 +3073,10 @@ export class BrowserController {
   async confirmAndResetSettings(): Promise<boolean> {
     const res = await dialog.showMessageBox(this.window, {
       type: 'question',
-      title: 'Ayarları Sıfırla',
-      message: 'Ayarlar varsayılan değerlerine döndürülsün mü?',
-      detail:
-        'Alanlar, temalar, sekmeler, yer imleri, geçmiş, şifreler ve site izinleri değişmez. Reklam engelleyici istisnaları ve sitelere özel yakınlaştırmalar da korunur.',
-      buttons: ['Sıfırla', 'İptal'],
+      title: this.tr('ctrl.resetSettingsTitle'),
+      message: this.tr('ctrl.resetSettingsMessage'),
+      detail: this.tr('ctrl.resetSettingsDetail'),
+      buttons: [this.tr('common.reset'), this.tr('common.cancel')],
       defaultId: 1,
       cancelId: 1,
       noLink: true,
@@ -3135,29 +3148,37 @@ export class BrowserController {
     const wsFolders = this.folders.filter((f) => f.workspaceId === tab.workspaceId);
     const inSplit = Boolean(ws.splitTabIds && ws.splitTabIds.includes(tab.id));
 
-    showTabContextMenuPopup(tab, others, wsFolders, this.viewManager.hasView(tab.id), inSplit, {
-      toggleSplit: () => {
-        if (inSplit) {
-          this.closeSplitView(tab.id);
-        } else {
-          const active = this.getActiveTab();
-          if (active && active.id !== tab.id) {
-            this.openSplitView(active.id, tab.id);
+    showTabContextMenuPopup(
+      tab,
+      others,
+      wsFolders,
+      this.viewManager.hasView(tab.id),
+      inSplit,
+      {
+        toggleSplit: () => {
+          if (inSplit) {
+            this.closeSplitView(tab.id);
           } else {
-            this.openSplitView(tab.id);
+            const active = this.getActiveTab();
+            if (active && active.id !== tab.id) {
+              this.openSplitView(active.id, tab.id);
+            } else {
+              this.openSplitView(tab.id);
+            }
           }
-        }
+        },
+        toggleEssential: () => this.toggleEssentialTab(tab.id),
+        togglePin: () => this.togglePinTab(tab.id),
+        duplicate: () => void this.duplicateTab(tab.id),
+        toggleMute: () => this.toggleMuteTab(tab.id),
+        sleep: () => this.sleepTab(tab.id),
+        wake: () => this.wakeTab(tab.id),
+        setFolder: (folderId) => this.setTabFolder(tab.id, folderId),
+        moveToWorkspace: (wsId) => this.moveTabToWorkspace(tab.id, wsId),
+        close: () => this.closeTab(tab.id),
       },
-      toggleEssential: () => this.toggleEssentialTab(tab.id),
-      togglePin: () => this.togglePinTab(tab.id),
-      duplicate: () => void this.duplicateTab(tab.id),
-      toggleMute: () => this.toggleMuteTab(tab.id),
-      sleep: () => this.sleepTab(tab.id),
-      wake: () => this.wakeTab(tab.id),
-      setFolder: (folderId) => this.setTabFolder(tab.id, folderId),
-      moveToWorkspace: (wsId) => this.moveTabToWorkspace(tab.id, wsId),
-      close: () => this.closeTab(tab.id),
-    });
+      this.settings.language
+    );
   }
 
   async confirmAndDeleteWorkspace(workspaceId: string): Promise<boolean> {
@@ -3169,25 +3190,25 @@ export class BrowserController {
 
     const isIsolatedPersistent = !ws.ephemeral && ws.isolated;
     const detail = ws.ephemeral
-      ? 'Bu alandaki açık sekmeler ve geçici oturum verileri RAM\'den kalıcı olarak temizlenir. Süren indirmeler iptal edilir ve indirme listesi silinir; tamamlanan dosyalar diskte kalır.'
+      ? this.tr('ctrl.deleteWsPrivateDetail')
       : isIsolatedPersistent
-        ? 'Alanın düzeni silinmeden önce yedeklenir. İşaretliyse bu izole alana ait çerez, oturum, izin ve geçmiş verileri kalıcı olarak temizlenir (ortak oturum etkilenmez).'
-        : 'Alanın düzeni silinmeden önce yedeklenir. Bu alan ortak oturum kullandığı için ortak çerezler ve geçmiş korunur.';
+        ? this.tr('ctrl.deleteWsIsoDetail')
+        : this.tr('ctrl.deleteWsSharedDetail');
 
     const res = await dialog.showMessageBox(this.window, {
       type: 'warning',
-      title: ws.ephemeral ? 'Gizli Alanı Kapat' : 'Alanı Sil',
+      title: ws.ephemeral ? this.tr('ctrl.deleteWsPrivateTitle') : this.tr('ctrl.deleteWsTitle'),
       message: ws.ephemeral
-        ? `"${ws.name}" gizli alanı kapatılsın mı?`
-        : `"${ws.name}" alanı silinsin mi?`,
+        ? this.tr('ctrl.deleteWsPrivateMsg', { name: ws.name })
+        : this.tr('ctrl.deleteWsMsg', { name: ws.name }),
       detail,
       ...(isIsolatedPersistent
         ? {
-            checkboxLabel: 'Bu alanın oturum, çerez ve geçmiş verilerini de sil',
+            checkboxLabel: this.tr('ctrl.deleteWsPurgeCheckbox'),
             checkboxChecked: true,
           }
         : {}),
-      buttons: [ws.ephemeral ? 'Kapat' : 'Sil', 'İptal'],
+      buttons: [ws.ephemeral ? this.tr('common.close') : this.tr('common.delete'), this.tr('common.cancel')],
       defaultId: 1,
       cancelId: 1,
       noLink: true,
@@ -3199,18 +3220,16 @@ export class BrowserController {
     if (!dataCleared) return false;
     if (!(await dataCleared)) {
       this.onToast(
-        ws.ephemeral
-          ? 'Gizli alan kapatıldı ama geçici verilerinin tamamı silinemedi. Orbit kapanınca silinir.'
-          : 'Alan silindi (öncesi yedeklendi) ama oturum verilerinin tamamı silinemedi.'
+        ws.ephemeral ? this.tr('ctrl.deleteWsPrivatePartial') : this.tr('ctrl.deleteWsPartial')
       );
       return true;
     }
     this.onToast(
       ws.ephemeral
-        ? 'Gizli alan kapatıldı.'
+        ? this.tr('ctrl.deleteWsPrivateDone')
         : clearIsolatedData
-          ? 'Alan ve oturum verileri silindi (öncesi yedeklendi).'
-          : 'Alan silindi (öncesi yedeklendi).'
+          ? this.tr('ctrl.deleteWsPurgedDone')
+          : this.tr('ctrl.deleteWsDone')
     );
     return true;
   }
@@ -3220,19 +3239,24 @@ export class BrowserController {
     if (!ws) return;
     const canDelete =
       Boolean(ws.ephemeral) || this.workspaces.filter((w) => !w.ephemeral).length > 1;
-    showWorkspaceContextMenuPopup(ws, canDelete, {
-      edit: () => this.onShortcut(`edit-workspace:${ws.id}`),
-      sleepWorkspaceTabs: () => {
-        const count = this.sleepEligibleTabs((t) => t.workspaceId === ws.id);
-        if (count > 0) {
-          this.broadcastImmediate();
-          this.onToast(`${count} sekme uyutuldu.`);
-        }
+    showWorkspaceContextMenuPopup(
+      ws,
+      canDelete,
+      {
+        edit: () => this.onShortcut(`edit-workspace:${ws.id}`),
+        sleepWorkspaceTabs: () => {
+          const count = this.sleepEligibleTabs((t) => t.workspaceId === ws.id);
+          if (count > 0) {
+            this.broadcastImmediate();
+            this.onToast(this.tr('ctrl.tabsSlept', { count }));
+          }
+        },
+        clearPermissions: () => this.clearWorkspacePermissions(ws.id),
+        clearSession: () => void this.clearWorkspaceSession(ws.id),
+        deleteWorkspace: () => void this.confirmAndDeleteWorkspace(ws.id),
       },
-      clearPermissions: () => this.clearWorkspacePermissions(ws.id),
-      clearSession: () => void this.clearWorkspaceSession(ws.id),
-      deleteWorkspace: () => void this.confirmAndDeleteWorkspace(ws.id),
-    });
+      this.settings.language
+    );
   }
 
   // --- Keyboard Shortcuts ---
@@ -3279,7 +3303,7 @@ export class BrowserController {
       toggleBookmark: whenVisible(() => void this.toggleBookmark()),
       newEphemeralWorkspace: whenVisible(() => {
         this.createEphemeralWorkspace();
-        this.onToast('Geçici gizli alan açıldı (çerez ve geçmiş diske yazılmaz).');
+        this.onToast(this.tr('ctrl.privateWsOpened'));
       }),
       reloadActiveTab: (ignoreCache) =>
         whenVisible(() => this.reload(undefined, Boolean(ignoreCache)))(),

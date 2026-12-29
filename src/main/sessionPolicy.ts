@@ -12,7 +12,8 @@ import {
 } from 'electron';
 import fs from 'node:fs';
 import path from 'node:path';
-import type { BrowserSettings, DownloadItemState, MediaGrant, SitePermission } from '../shared/types';
+import { intlLang, t, type MessageKey } from '../shared/i18n';
+import type { BrowserSettings, DownloadItemState, MediaGrant, SitePermission, UiLanguage } from '../shared/types';
 import { AdblockEngine } from './adblockEngine';
 import { ScreenSharePrompt } from './screenShare';
 import { freeDownloadPath, isDirectory, toSafeFilename } from './downloadPath';
@@ -46,21 +47,21 @@ const AUTO_ALLOW_PERMISSIONS = new Set([
 ]);
 
 // Rememberable per-(partition, origin, permission) permissions (NEVER includes openExternal!)
-const PROMPTABLE_PERMISSIONS: Record<string, string> = {
-  media: 'Kamera ve/veya Mikrofon',
-  mediaKeySystem: 'DRM Medya Oynatma',
-  geolocation: 'Konum Bilgisi',
-  notifications: 'Masaüstü Bildirimleri',
-  'clipboard-read': 'Panoyu Okuma',
-  midi: 'MIDI Cihazları',
-  midiSysex: 'MIDI SysEx Cihazları',
+const PROMPTABLE_PERMISSION_KEYS: Record<string, MessageKey> = {
+  media: 'perm.media',
+  mediaKeySystem: 'perm.mediaKeySystem',
+  geolocation: 'perm.geolocation',
+  notifications: 'perm.notifications',
+  'clipboard-read': 'perm.clipboardRead',
+  midi: 'perm.midi',
+  midiSysex: 'perm.midiSysex',
 };
 
 /** Names for the settings page, where camera and microphone are separate decisions. */
-const PERMISSION_LABELS: Record<string, string> = {
-  ...PROMPTABLE_PERMISSIONS,
-  'media:video': 'Kamera',
-  'media:audio': 'Mikrofon',
+const PERMISSION_LABEL_KEYS: Record<string, MessageKey> = {
+  ...PROMPTABLE_PERMISSION_KEYS,
+  'media:video': 'perm.mediaVideo',
+  'media:audio': 'perm.mediaAudio',
 };
 
 type PermissionDecision = 'allow' | 'deny';
@@ -68,12 +69,12 @@ type PermissionDecision = 'allow' | 'deny';
 const MEDIA_GRANT_KINDS = { 'media:video': 'camera', 'media:audio': 'microphone' } as const;
 
 /** Host a file came from; `blob:` downloads belong to the page that created them. */
-function downloadSourceHost(url: string): string {
+function downloadSourceHost(url: string, lang: UiLanguage): string {
   try {
     const parsed = new URL(url);
-    return parsed.hostname || new URL(parsed.origin).hostname || 'Bilinmeyen kaynak';
+    return parsed.hostname || new URL(parsed.origin).hostname || t(lang, 'common.unknownSource');
   } catch {
-    return 'Bilinmeyen kaynak';
+    return t(lang, 'common.unknownSource');
   }
 }
 
@@ -94,7 +95,6 @@ const MAX_SAVE_DIALOG_DOWNLOADS = 10;
 const SAVE_DIALOG_DOWNLOADS_WINDOW_MS = 30_000;
 /** How long a user-started download ("Yeniden dene", "Resmi Kaydet...") may bypass the save-dialog limit. */
 const USER_INITIATED_DOWNLOAD_TTL_MS = 15_000;
-const TOO_MANY_DOWNLOADS_MESSAGE = 'Bu site çok fazla indirme başlattı, fazlası engellendi.';
 
 const isPrivatePartition = (partition: string): boolean => !partition.startsWith('persist:');
 
@@ -292,6 +292,7 @@ export class SessionPolicy {
   /** Remembered answers of one session, sorted by site. */
   listPermissions(partition: string): SitePermission[] {
     const prefix = `${partition}|`;
+    const lang = this.getSettings().language;
     const list: SitePermission[] = [];
     for (const [id, decision] of this.permissionMemory) {
       if (!id.startsWith(prefix)) continue;
@@ -299,15 +300,16 @@ export class SessionPolicy {
       const permission = parts.pop() ?? '';
       const origin = parts.pop();
       if (!origin) continue;
+      const labelKey = PERMISSION_LABEL_KEYS[permission];
       list.push({
         id,
         origin,
         topOrigin: parts.pop(),
-        label: PERMISSION_LABELS[permission] ?? permission,
+        label: labelKey ? t(lang, labelKey) : permission,
         allowed: decision === 'allow',
       });
     }
-    return list.sort((a, b) => a.origin.localeCompare(b.origin) || a.label.localeCompare(b.label, 'tr'));
+    return list.sort((a, b) => a.origin.localeCompare(b.origin) || a.label.localeCompare(b.label, intlLang(lang)));
   }
 
   /** Returns the site whose answer was forgotten, or null when this session has no such answer. */
@@ -419,7 +421,7 @@ export class SessionPolicy {
       const now = Date.now();
       if ((this.dialogFloodToastUntil.get(partition) ?? 0) <= now) {
         this.dialogFloodToastUntil.set(partition, now + SAVE_DIALOG_DOWNLOADS_WINDOW_MS);
-        this.onToast(TOO_MANY_DOWNLOADS_MESSAGE);
+        this.onToast(t(this.getSettings().language, 'download.tooMany'));
       }
       return false;
     }
@@ -450,12 +452,15 @@ export class SessionPolicy {
   }
 
   private async confirmRunDownload(download: DownloadItemState): Promise<boolean> {
+    const lang = this.getSettings().language;
     const res = await dialog.showMessageBox(this.window, {
       type: 'warning',
-      title: 'İndirilen Dosyayı Aç',
-      message: `"${path.basename(download.savePath)}" açılsın mı?`,
-      detail: `Kaynak: ${formatSiteForPrompt(downloadSourceHost(download.url))}\n\nBu dosya türü program çalıştırabilir veya bilgisayarınızda değişiklik yapabilir. Yalnızca kaynağına güveniyorsanız açın.`,
-      buttons: ['Aç', 'İptal'],
+      title: t(lang, 'download.openTitle'),
+      message: t(lang, 'download.openMessage', { filename: path.basename(download.savePath) }),
+      detail: t(lang, 'download.openDetail', {
+        source: formatSiteForPrompt(downloadSourceHost(download.url, lang)),
+      }),
+      buttons: [t(lang, 'common.open'), t(lang, 'common.cancel')],
       defaultId: 1,
       cancelId: 1,
       noLink: true,
@@ -620,14 +625,14 @@ export class SessionPolicy {
       // loaded page; getURL() may already name the address the user is going to.
       const embedderHost =
         details.isMainFrame === false
-          ? (!wc.isDestroyed() && extractHostname(wc.mainFrame.url)) || 'Bilinmeyen sayfa'
+          ? (!wc.isDestroyed() && extractHostname(wc.mainFrame.url)) || t(this.getSettings().language, 'common.unknownPage')
           : null;
 
       // Special strict handling for external protocol launches:
       // NEVER remembered permanently, blocks dangerous OS schemes, always shows exact target URL!
       if (permission === 'openExternal') {
         const extUrl = (details as { externalURL?: string }).externalURL || '';
-        void this.promptForExternalUrl(origin || 'Bilinmeyen site', extUrl).then((allowed) => {
+        void this.promptForExternalUrl(origin || t(this.getSettings().language, 'common.unknownSite'), extUrl).then((allowed) => {
           callback(allowed);
         });
         return;
@@ -665,7 +670,7 @@ export class SessionPolicy {
           callback(true);
           return;
         }
-        const mediaLabel = getMediaPermissionLabel(undecided);
+        const mediaLabel = getMediaPermissionLabel(undecided, this.getSettings().language);
         void this.promptForPermissionKeys(
           partition,
           topOrigin,
@@ -687,11 +692,12 @@ export class SessionPolicy {
         return;
       }
 
-      const label = PROMPTABLE_PERMISSIONS[permission];
-      if (!label) {
+      const labelKey = PROMPTABLE_PERMISSION_KEYS[permission];
+      if (!labelKey) {
         callback(false);
         return;
       }
+      const label = t(this.getSettings().language, labelKey);
 
       const key = this.permissionKey(partition, origin, permission, topOrigin);
       const remembered = this.permissionMemory.get(key);
@@ -780,7 +786,9 @@ export class SessionPolicy {
     if (!wc || !origin || !request.videoRequested || !request.userGesture || !this.isPageInView(wc.id)) return null;
     const choice = await this.screenShare.ask(wc, {
       host: extractHostname(origin) ?? origin,
-      embedderHost: request.frame?.parent ? extractHostname(wc.mainFrame.url) || 'Bilinmeyen sayfa' : null,
+      embedderHost: request.frame?.parent
+        ? extractHostname(wc.mainFrame.url) || t(this.getSettings().language, 'common.unknownPage')
+        : null,
       wantsAudio: request.audioRequested,
     });
     if (!choice) return null;
@@ -859,14 +867,15 @@ export class SessionPolicy {
     } catch {
       return false;
     }
+    const lang = this.getSettings().language;
     this.externalPromptInFlight = true;
     try {
       const res = await dialog.showMessageBox(this.window, {
         type: 'warning',
-        title: 'Harici Uygulama Açma İsteği',
-        message: `${formatSiteForPrompt(origin)} harici bir uygulama açmak istiyor (${scheme})`,
-        detail: `Hedef adres:\n${formatExternalUrlForPrompt(externalUrl)}\n\nGüvenlik nedeniyle bu izin kalıcı olarak hatırlanmaz.`,
-        buttons: ['Aç', 'İptal'],
+        title: t(lang, 'external.title'),
+        message: t(lang, 'external.message', { origin: formatSiteForPrompt(origin), scheme }),
+        detail: t(lang, 'external.detail', { url: formatExternalUrlForPrompt(externalUrl, lang) }),
+        buttons: [t(lang, 'common.open'), t(lang, 'common.cancel')],
         defaultId: 1,
         cancelId: 1,
         noLink: true,
@@ -918,16 +927,20 @@ export class SessionPolicy {
     embedderHost: string | null,
     promptKey: string
   ): Promise<boolean> {
+    const lang = this.getSettings().language;
     try {
       const res = await dialog.showMessageBox(this.window, {
         type: 'question',
-        title: 'Site İzni İsteği',
+        title: t(lang, 'perm.dialogTitle'),
         message: embedderHost
-          ? `${formatSiteForPrompt(origin)} (${formatSiteForPrompt(embedderHost)} sayfasının içinde) şu izni istiyor: ${label}`
-          : `${formatSiteForPrompt(origin)} şu izni istiyor: ${label}`,
-        detail:
-          '"İzin Ver" ve "Reddet" yalnızca bu alanın oturumu için hatırlanır. "Şimdi Değil" hatırlanmaz; site en erken bir dakika sonra yeniden sorabilir.',
-        buttons: ['İzin Ver', 'Reddet', 'Şimdi Değil'],
+          ? t(lang, 'perm.dialogMessageEmbedded', {
+              origin: formatSiteForPrompt(origin),
+              embedder: formatSiteForPrompt(embedderHost),
+              label,
+            })
+          : t(lang, 'perm.dialogMessage', { origin: formatSiteForPrompt(origin), label }),
+        detail: t(lang, 'perm.dialogDetail'),
+        buttons: [t(lang, 'perm.allow'), t(lang, 'perm.deny'), t(lang, 'perm.notNow')],
         defaultId: 2,
         cancelId: 2,
         noLink: true,

@@ -1,3 +1,4 @@
+import { t } from '../shared/i18n';
 import type { PersistedBrowserState } from '../shared/types';
 import { createId } from './storage';
 
@@ -13,7 +14,7 @@ export function withStartupPage(state: PersistedBrowserState, now = Date.now()):
   const tab = blank ?? {
     id: createId('tab'),
     workspaceId: ws.id,
-    title: 'Yeni Sekme',
+    title: t(state.settings.language, 'common.newTab'),
     url: '',
     pinned: false,
     essential: false,

@@ -1,8 +1,9 @@
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import { DEFAULT_UI_LANGUAGE, t } from '../shared/i18n';
 import { bookmarkUrlKey, sanitizePageUrl } from './urlUtils';
-import type { BookmarkItem } from '../shared/types';
+import type { BookmarkItem, UiLanguage } from '../shared/types';
 
 /** Larger files are refused before reading; real bookmark exports stay far below this. */
 export const MAX_BOOKMARK_FILE_BYTES = 32 * 1024 * 1024;
@@ -59,7 +60,10 @@ function importedTimestamp(ms: number): number {
 /**
  * Parse Chromium-family `Bookmarks` JSON (Chrome, Edge, Brave, Vivaldi).
  */
-export function parseChromiumBookmarksJson(rawJson: string): ImportedBookmark[] {
+export function parseChromiumBookmarksJson(
+  rawJson: string,
+  lang: UiLanguage = DEFAULT_UI_LANGUAGE
+): ImportedBookmark[] {
   let parsed: unknown;
   try {
     parsed = JSON.parse(rawJson);
@@ -72,9 +76,9 @@ export function parseChromiumBookmarksJson(rawJson: string): ImportedBookmark[] 
 
   const results: ImportedBookmark[] = [];
   const rootEntries: Array<[string, unknown]> = [
-    ['Yer İmleri Çubuğu', roots.bookmark_bar],
-    ['Diğer Yer İmleri', roots.other],
-    ['Eşitlenenler', roots.synced],
+    [t(lang, 'bookmarks.rootBar'), roots.bookmark_bar],
+    [t(lang, 'bookmarks.rootOther'), roots.other],
+    [t(lang, 'bookmarks.rootSynced'), roots.synced],
   ];
 
   // Explicit stack instead of recursion: a deeply nested file must not overflow the call stack
@@ -193,14 +197,17 @@ export function parseNetscapeBookmarksHtml(rawHtml: string): ImportedBookmark[] 
  * Auto-detect JSON vs Netscape HTML bookmark content and deduplicate by normalized URL.
  * `duplicates` counts the entries dropped by that deduplication.
  */
-export function parseBookmarksContentWithStats(content: string): {
+export function parseBookmarksContentWithStats(
+  content: string,
+  lang: UiLanguage = DEFAULT_UI_LANGUAGE
+): {
   items: ImportedBookmark[];
   duplicates: number;
 } {
   const trimmed = content.trim();
   if (!trimmed) return { items: [], duplicates: 0 };
   const raw = trimmed.startsWith('{')
-    ? parseChromiumBookmarksJson(trimmed)
+    ? parseChromiumBookmarksJson(trimmed, lang)
     : parseNetscapeBookmarksHtml(trimmed);
 
   const seen = new Set<string>();
@@ -214,12 +221,18 @@ export function parseBookmarksContentWithStats(content: string): {
   return { items: deduped, duplicates: raw.length - deduped.length };
 }
 
-export function parseBookmarksContent(content: string): ImportedBookmark[] {
-  return parseBookmarksContentWithStats(content).items;
+export function parseBookmarksContent(
+  content: string,
+  lang: UiLanguage = DEFAULT_UI_LANGUAGE
+): ImportedBookmark[] {
+  return parseBookmarksContentWithStats(content, lang).items;
 }
 
 /** Reads the bookmark files of one source. `tooLarge` counts the files that were refused unread. */
-export function readBookmarkFiles(filePaths: readonly string[]): {
+export function readBookmarkFiles(
+  filePaths: readonly string[],
+  lang: UiLanguage = DEFAULT_UI_LANGUAGE
+): {
   items: ImportedBookmark[];
   duplicates: number;
   tooLarge: number;
@@ -232,7 +245,7 @@ export function readBookmarkFiles(filePaths: readonly string[]): {
       tooLarge++;
       continue;
     }
-    const parsed = parseBookmarksContentWithStats(fs.readFileSync(filePath, 'utf-8'));
+    const parsed = parseBookmarksContentWithStats(fs.readFileSync(filePath, 'utf-8'), lang);
     items.push(...parsed.items);
     duplicates += parsed.duplicates;
   }

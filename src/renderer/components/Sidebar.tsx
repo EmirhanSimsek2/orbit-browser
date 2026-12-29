@@ -32,6 +32,7 @@ import type {
 import { getWorkspaceAccentPreview } from '../../shared/themeModel';
 import { bookmarkUrlKey } from '../../shared/urlKey';
 import { useStableCallback } from '../hooks';
+import { useI18n } from '../i18n';
 import { handleTabListKeys } from '../tabListKeys';
 import { FolderRow } from './FolderRow';
 import { MediaAccessButton, TabRow } from './TabRow';
@@ -100,6 +101,7 @@ interface FindBarProps {
 
 /** Focuses itself on mount, so it also works when the sidebar had to expand first. */
 const FindBar: React.FC<FindBarProps> = ({ query, result, focusSeq, onQueryChange, onStep, onClose }) => {
+  const { t } = useI18n();
   const inputRef = useRef<HTMLInputElement | null>(null);
   useEffect(() => {
     inputRef.current?.focus();
@@ -107,13 +109,13 @@ const FindBar: React.FC<FindBarProps> = ({ query, result, focusSeq, onQueryChang
   }, [focusSeq]);
 
   return (
-    <div className="find-bar" role="search" aria-label="Sayfada ara">
+    <div className="find-bar" role="search" aria-label={t('sidebar.findAria')}>
       <input
         ref={inputRef}
         className="find-input"
         value={query}
-        aria-label="Sayfada ara"
-        placeholder="Sayfada ara..."
+        aria-label={t('sidebar.findAria')}
+        placeholder={t('sidebar.findPh')}
         onChange={(e) => onQueryChange(e.target.value)}
         onKeyDown={(e) => {
           if (e.key === 'Enter') {
@@ -133,8 +135,8 @@ const FindBar: React.FC<FindBarProps> = ({ query, result, focusSeq, onQueryChang
       <button
         type="button"
         className="micro-btn"
-        aria-label="Önceki eşleşme"
-        title="Önceki (Shift+Enter)"
+        aria-label={t('sidebar.findPrevAria')}
+        title={t('sidebar.findPrevTitle')}
         onClick={() => onStep(false)}
       >
         <ChevronUp size={13} />
@@ -142,8 +144,8 @@ const FindBar: React.FC<FindBarProps> = ({ query, result, focusSeq, onQueryChang
       <button
         type="button"
         className="micro-btn"
-        aria-label="Sonraki eşleşme"
-        title="Sonraki (Enter)"
+        aria-label={t('sidebar.findNextAria')}
+        title={t('sidebar.findNextTitle')}
         onClick={() => onStep(true)}
       >
         <ChevronDown size={13} />
@@ -151,8 +153,8 @@ const FindBar: React.FC<FindBarProps> = ({ query, result, focusSeq, onQueryChang
       <button
         type="button"
         className="micro-btn"
-        aria-label="Sayfada aramayı kapat"
-        title="Kapat (Esc)"
+        aria-label={t('sidebar.findCloseAria')}
+        title={t('drawer.closeTitle')}
         onClick={onClose}
       >
         <X size={13} />
@@ -197,6 +199,7 @@ const SidebarImpl: React.FC<SidebarProps> = ({
   onResizeTo,
   onToast,
 }) => {
+  const { t } = useI18n();
   const [drawer, setDrawer] = useState<'none' | DrawerId>('none');
   const drawerRef = useRef<HTMLDivElement | null>(null);
   const drawerToggleRefs = useRef<Partial<Record<DrawerId, HTMLButtonElement | null>>>({});
@@ -318,7 +321,7 @@ const SidebarImpl: React.FC<SidebarProps> = ({
       }
       await window.orbit.reorderTab(dragged.id, target.id);
     } catch {
-      onToast?.('Sekme taşınamadı.');
+      onToast?.(t('sidebar.moveTabErr'));
     }
   });
 
@@ -344,7 +347,7 @@ const SidebarImpl: React.FC<SidebarProps> = ({
     <>
       <aside
         className={`sidebar ${collapsed ? 'collapsed' : ''}`}
-        aria-label="Kenar çubuğu"
+        aria-label={t('sidebar.ariaLabel')}
         style={{ width: collapsed ? 58 : width }}
       >
         {/* Integrated Pill URL Bar — opens Zen Floating Omnibar */}
@@ -353,16 +356,16 @@ const SidebarImpl: React.FC<SidebarProps> = ({
             <button
               type="button"
               className="url-open"
-              aria-label={activeUrl ? `Adres çubuğu: ${activeUrl}` : 'Ara veya adres yaz'}
+              aria-label={activeUrl ? t('sidebar.urlOpenAria', { url: activeUrl }) : t('omnibar.searchAria')}
               aria-haspopup="dialog"
-              title="Ara veya adres yaz (Ctrl+L)"
+              title={`${t('omnibar.searchAria')} (Ctrl+L)`}
               onClick={onOpenOmnibar}
             >
               <span className={`url-lock ${isHttps ? 'is-secure' : ''}`}>
                 {isHttps ? <Lock size={12} /> : <Globe size={12} />}
               </span>
               <span className={`url-text ${activeUrl ? '' : 'is-placeholder'}`}>
-                {activeUrl || 'Ara veya adres yaz... (Ctrl+L)'}
+                {activeUrl || t('sidebar.urlPlaceholder')}
               </span>
             </button>
             {activeTab?.url && (
@@ -372,8 +375,8 @@ const SidebarImpl: React.FC<SidebarProps> = ({
                   <button
                     type="button"
                     className="micro-btn is-accent"
-                    aria-label="Bu site için kayıtlı şifreleri göster"
-                    title={`Bu site için ${activeTabPasswordCount} kayıtlı şifre — doldurma önerisini aç`}
+                    aria-label={t('sidebar.showPwAria')}
+                    title={t('sidebar.showPwTitle', { count: activeTabPasswordCount })}
                     onClick={() => void window.orbit.showActiveTabPasswords()}
                   >
                     <KeyRound size={12} />
@@ -382,8 +385,8 @@ const SidebarImpl: React.FC<SidebarProps> = ({
                 <button
                   type="button"
                   className={`micro-btn ${isActiveBookmarked ? 'is-accent' : ''}`}
-                  aria-label={isActiveBookmarked ? 'Yer iminden kaldır' : 'Yer imlerine ekle'}
-                  title={isActiveBookmarked ? 'Yer iminden kaldır (Ctrl+D)' : 'Yer imlerine ekle (Ctrl+D)'}
+                  aria-label={t(isActiveBookmarked ? 'sidebar.removeBmAria' : 'sidebar.addBmAria')}
+                  title={t(isActiveBookmarked ? 'sidebar.removeBmTitle' : 'sidebar.addBmTitle')}
                   onClick={() => void window.orbit.toggleBookmark()}
                 >
                   <Star size={12} fill={isActiveBookmarked ? 'currentColor' : 'none'} />
@@ -391,8 +394,8 @@ const SidebarImpl: React.FC<SidebarProps> = ({
                 <button
                   type="button"
                   className="micro-btn"
-                  aria-label="Geliştirici Araçları"
-                  title="Geliştirici Araçları (F12)"
+                  aria-label={t('sidebar.devToolsAria')}
+                  title={t('sidebar.devToolsTitle')}
                   onClick={() => void window.orbit.openDevTools(activeTab.id)}
                 >
                   <Code2 size={12} />
@@ -417,7 +420,12 @@ const SidebarImpl: React.FC<SidebarProps> = ({
 
         {/* Essentials Bar (Global Always-Pinned Top Tiles Across ALL Workspaces) */}
         {essentialTabs.length > 0 && (
-          <div className={`essentials-grid ${collapsed ? 'collapsed-grid' : ''}`} role="tablist" aria-label="Essentials sekmeleri" onKeyDown={handleTabListKeys}>
+          <div
+            className={`essentials-grid ${collapsed ? 'collapsed-grid' : ''}`}
+            role="tablist"
+            aria-label={t('sidebar.essentialsAria')}
+            onKeyDown={handleTabListKeys}
+          >
             {essentialTabs.map((tab) => {
               const isActive = activeWorkspace.activeTabId === tab.id;
               return (
@@ -425,10 +433,10 @@ const SidebarImpl: React.FC<SidebarProps> = ({
                   key={tab.id}
                   role="tab"
                   aria-selected={isActive}
-                  aria-label={tab.title || 'Essentials sekmesi'}
+                  aria-label={tab.title || t('sidebar.essentialFallback')}
                   tabIndex={tab.id === essentialTabStop ? 0 : -1}
                   className={`essential-tile ${isActive ? 'active' : ''}`}
-                  title={`${tab.title} (Essentials — Tüm alanlarda sabit)\nSağ tık: çıkar / böl`}
+                  title={t('sidebar.essentialTitle', { title: tab.title || t('sidebar.essentialFallback') })}
                   onClick={() => void window.orbit.activateTab(tab.id)}
                   onAuxClick={(e) => {
                     if (e.button === 1) {
@@ -471,20 +479,20 @@ const SidebarImpl: React.FC<SidebarProps> = ({
                   <span className="ws-dot" />
                   <span>
                     {activeWorkspace.ephemeral
-                      ? 'Gizli · RAM'
+                      ? t('sidebar.privateBadge')
                       : activeWorkspace.isolated
-                        ? 'İzole'
-                        : 'Ortak'}
+                        ? t('sidebar.isolatedBadge')
+                        : t('sidebar.sharedBadge')}
                   </span>
                   <span>·</span>
-                  <span>{wsTabs.length} sekme</span>
+                  <span>{t('sidebar.tabCount', { count: wsTabs.length })}</span>
                 </div>
               </div>
             </div>
             <button
               className="micro-btn"
-              aria-label="Alan ve Tema Stüdyosu"
-              title="Alan & Tema Stüdyosu"
+              aria-label={t('sidebar.studioAria')}
+              title={t('menu.ws.editStudio')}
               onClick={() => onEditWorkspace(activeWorkspace)}
             >
               <Palette size={14} />
@@ -493,8 +501,8 @@ const SidebarImpl: React.FC<SidebarProps> = ({
         ) : (
           <button
             className="ws-head-icon"
-            aria-label={`${activeWorkspace.name}: tema ve ayarlar`}
-            title={`${activeWorkspace.name} — Tema & Ayarlar`}
+            aria-label={t('sidebar.collapsedWsAria', { name: activeWorkspace.name })}
+            title={t('sidebar.collapsedWsTitle', { name: activeWorkspace.name })}
             onClick={() => onEditWorkspace(activeWorkspace)}
           >
             <WorkspaceIcon
@@ -511,8 +519,8 @@ const SidebarImpl: React.FC<SidebarProps> = ({
           <button
             className={`new-tab-row ${collapsed ? 'collapsed-btn' : ''}`}
             style={{ flex: 1, marginBottom: 0 }}
-            aria-label="Yeni sekme"
-            title="Yeni Sekme (Ctrl+T)"
+            aria-label={t('common.newTab')}
+            title={t('sidebar.newTabTitle')}
             onClick={(e) => {
               if (e.shiftKey) {
                 void window.orbit.createTab(activeWorkspace.id, '', true);
@@ -522,13 +530,13 @@ const SidebarImpl: React.FC<SidebarProps> = ({
             }}
           >
             <Plus size={14} />
-            {!collapsed && <span>Yeni sekme</span>}
+            {!collapsed && <span>{t('common.newTab')}</span>}
           </button>
           {!collapsed && (
             <button
               className="micro-btn"
-              aria-label="Yeni sekme klasörü oluştur"
-              title="Yeni sekme klasörü oluştur"
+              aria-label={t('sidebar.newFolderAria')}
+              title={t('sidebar.newFolderAria')}
               onClick={() => setAddingFolder((v) => !v)}
             >
               <FolderPlus size={14} />
@@ -541,8 +549,8 @@ const SidebarImpl: React.FC<SidebarProps> = ({
             <input
               autoFocus
               className="find-input"
-              aria-label="Klasör adı"
-              placeholder="Klasör adı..."
+              aria-label={t('sidebar.folderNameAria')}
+              placeholder={t('sidebar.folderNamePh')}
               value={newFolderName}
               onChange={(e) => setNewFolderName(e.target.value)}
               onKeyDown={(e) => {
@@ -553,7 +561,7 @@ const SidebarImpl: React.FC<SidebarProps> = ({
               }}
             />
             <button type="submit" className="btn primary sm" style={{ height: 24, padding: '0 9px' }}>
-              Ekle
+              {t('newtab.addBtn')}
             </button>
           </form>
         )}
@@ -562,7 +570,7 @@ const SidebarImpl: React.FC<SidebarProps> = ({
         <div
           className={`tabs-scroll ${collapsed ? 'collapsed-list' : ''}`}
           role="tablist"
-          aria-label="Sekmeler"
+          aria-label={t('sidebar.tabsAria')}
           onKeyDown={handleTabListKeys}
           // A middle press starts autoscroll when the list scrolls, and then no auxclick reaches the tabs
           onMouseDown={(e) => {
@@ -571,7 +579,7 @@ const SidebarImpl: React.FC<SidebarProps> = ({
         >
           {pinnedTabs.length > 0 && (
             <>
-              {!collapsed && <div className="nav-eyebrow">Sabit</div>}
+              {!collapsed && <div className="nav-eyebrow">{t('sidebar.pinnedEyebrow')}</div>}
               <div className={`pinned-grid ${collapsed ? 'collapsed-grid' : ''}`}>
                 {pinnedTabs.map((tab) => {
                   const isActive = activeWorkspace.activeTabId === tab.id;
@@ -580,11 +588,11 @@ const SidebarImpl: React.FC<SidebarProps> = ({
                       key={tab.id}
                       role="tab"
                       aria-selected={isActive}
-                      aria-label={tab.title || 'Sabit sekme'}
+                      aria-label={tab.title || t('sidebar.pinnedFallback')}
                       tabIndex={tab.id === listTabStop ? 0 : -1}
                       draggable
                       className={`pinned-tile ${isActive ? 'active' : ''} ${tab.sleeping ? 'sleeping' : ''}`}
-                      title={`${tab.title}${tab.sleeping ? ' (Uyuyor)' : ''}`}
+                      title={`${tab.title}${tab.sleeping ? t('sidebar.sleepingSuffix') : ''}`}
                       onDragStart={(e) => handleTabDragStart(tab, e)}
                       onDragOver={(e) => handleTabDragOver(tab, e)}
                       onDragLeave={() => handleTabDragLeave(tab)}
@@ -657,7 +665,7 @@ const SidebarImpl: React.FC<SidebarProps> = ({
                 setDragTabId(null);
               }}
             >
-              Sekmeler
+              {t('sidebar.tabsEyebrow')}
             </div>
           )}
 
@@ -714,9 +722,9 @@ const SidebarImpl: React.FC<SidebarProps> = ({
                 draggable
                 className={`ws-rail-btn ${isActive ? 'active' : ''} ${isDragging ? 'is-dragging' : ''} ${isDropTarget ? 'drag-over-ws' : ''}`}
                 style={{ ['--ws-accent' as string]: accent }}
-                aria-label={`${ws.name} alanı`}
+                aria-label={t('sidebar.wsAria', { name: ws.name })}
                 aria-current={isActive ? 'true' : undefined}
-                title={`${ws.name} (Alt+${idx + 1})${ws.ephemeral ? ' · Gizli alan (geçici)' : ws.isolated ? ' · İzole' : ''}\nSürükle: sırala · Sağ tık: tema / düzenle`}
+                title={`${ws.name} (Alt+${idx + 1})${ws.ephemeral ? t('sidebar.wsTitlePrivate') : ws.isolated ? t('sidebar.wsTitleIsolated') : ''}${t('sidebar.wsTitleHint')}`}
                 onDragStart={(e) => {
                   setDragWsId(ws.id);
                   e.dataTransfer.setData('text/x-orbit-workspace', ws.id);
@@ -776,8 +784,8 @@ const SidebarImpl: React.FC<SidebarProps> = ({
           })}
           <button
             className="ws-rail-btn"
-            aria-label="Yeni alan oluştur"
-            title="Yeni Alan Oluştur"
+            aria-label={t('sidebar.newWsAria')}
+            title={t('sidebar.newWsTitle')}
             onClick={onOpenNewWorkspace}
           >
             <Plus size={14} />
@@ -787,14 +795,13 @@ const SidebarImpl: React.FC<SidebarProps> = ({
         {/* Quiet Footer */}
         <div className={`sidebar-foot ${collapsed ? 'collapsed-foot' : ''}`}>
           {!collapsed && (
-            <button
-              className="ram-quiet"
-              title="Pasif sekmeleri uyutarak RAM boşalt"
-              onClick={onSleepInactive}
-            >
+            <button className="ram-quiet" title={t('sidebar.ramTitle')} onClick={onSleepInactive}>
               <Cpu size={12} />
               <span>
-                {memory ? `${memory.approxMemoryMB} MB` : 'RAM'} · {memory?.awakeTabs ?? 0} aktif
+                {t('sidebar.ramActive', {
+                  mem: memory ? `${memory.approxMemoryMB} MB` : 'RAM',
+                  count: memory?.awakeTabs ?? 0,
+                })}
               </span>
             </button>
           )}
@@ -804,9 +811,9 @@ const SidebarImpl: React.FC<SidebarProps> = ({
                 ref={(el) => void (drawerToggleRefs.current.bookmarks = el)}
                 className={`micro-btn ${drawer === 'bookmarks' ? 'is-accent' : ''}`}
                 onKeyDown={closeDrawerOnEscape}
-                aria-label="Yer imleri"
+                aria-label={t('settings.shortcuts.bookmarks')}
                 aria-expanded={drawer === 'bookmarks'}
-                title="Yer İmleri (Ctrl+Shift+O)"
+                title={t('sidebar.bookmarksTitle')}
                 onClick={() => setDrawer((d) => (d === 'bookmarks' ? 'none' : 'bookmarks'))}
               >
                 <Bookmark size={14} />
@@ -815,9 +822,9 @@ const SidebarImpl: React.FC<SidebarProps> = ({
                 ref={(el) => void (drawerToggleRefs.current.history = el)}
                 className={`micro-btn ${drawer === 'history' ? 'is-accent' : ''}`}
                 onKeyDown={closeDrawerOnEscape}
-                aria-label="Geçmiş ve son kapanan sekmeler"
+                aria-label={t('sidebar.historyAria')}
                 aria-expanded={drawer === 'history'}
-                title="Geçmiş ve Son Kapanan Sekmeler (Ctrl+H)"
+                title={t('sidebar.historyTitle')}
                 onClick={() => setDrawer((d) => (d === 'history' ? 'none' : 'history'))}
               >
                 <Clock size={14} />
@@ -826,9 +833,9 @@ const SidebarImpl: React.FC<SidebarProps> = ({
                 ref={(el) => void (drawerToggleRefs.current.downloads = el)}
                 className={`micro-btn ${drawer === 'downloads' ? 'is-accent' : ''}`}
                 onKeyDown={closeDrawerOnEscape}
-                aria-label="İndirmeler"
+                aria-label={t('settings.shortcuts.downloads')}
                 aria-expanded={drawer === 'downloads'}
-                title="İndirmeler (Ctrl+J)"
+                title={t('sidebar.downloadsTitle')}
                 onClick={() => setDrawer((d) => (d === 'downloads' ? 'none' : 'downloads'))}
               >
                 <Download size={14} />
@@ -838,15 +845,15 @@ const SidebarImpl: React.FC<SidebarProps> = ({
           )}
           <button
             className={`micro-btn ${!adBlockerEnabled ? '' : isSiteAllowlisted ? 'is-warn' : 'is-accent'}`}
-            aria-label="Reklam ve izleyici engelleyici"
+            aria-label={t('sidebar.adblockAria')}
             title={
               !adBlockerEnabled
-                ? 'Reklam engelleyici kapalı (tıkla: aç)'
+                ? t('sidebar.adblockOffTitle')
                 : currentHost
                   ? isSiteAllowlisted
-                    ? `${currentHost} için reklam engelleyici duraklatıldı (tıkla: aç)`
-                    : `${currentHost} korunuyor (tıkla: bu site için duraklat)`
-                  : 'Reklam/İzleyici Engelleyici Açık'
+                    ? t('sidebar.adblockPausedTitle', { host: currentHost })
+                    : t('sidebar.adblockProtectedTitle', { host: currentHost })
+                  : t('sidebar.adblockOnTitle')
             }
             onClick={onToggleAdblockForCurrentSite}
           >
@@ -860,8 +867,8 @@ const SidebarImpl: React.FC<SidebarProps> = ({
           </button>
           <button
             className="micro-btn"
-            aria-label="Ayarlar"
-            title="Ayarlar"
+            aria-label={t('sidebar.settingsTitle')}
+            title={t('sidebar.settingsTitle')}
             onClick={onOpenSettings}
           >
             <Settings size={14} />
@@ -874,7 +881,7 @@ const SidebarImpl: React.FC<SidebarProps> = ({
           className="sidebar-resizer"
           role="separator"
           aria-orientation="vertical"
-          aria-label="Kenar çubuğu genişliği"
+          aria-label={t('sidebar.resizerAria')}
           aria-valuemin={SIDEBAR_MIN_WIDTH}
           aria-valuemax={SIDEBAR_MAX_WIDTH}
           aria-valuenow={Math.round(width)}

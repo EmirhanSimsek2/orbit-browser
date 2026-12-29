@@ -2,22 +2,24 @@ import React, { memo } from 'react';
 import { Columns2, Globe, Loader2, Mic, MonitorUp, Moon, Video, Volume2, VolumeX, X } from 'lucide-react';
 import { describeMediaGrants } from '../../shared/mediaGrants';
 import type { Tab } from '../../shared/types';
+import { useI18n } from '../i18n';
 
 /** Shows that the open page was given the camera, microphone or screen; a click asks to take it back. */
 export const MediaAccessButton: React.FC<{ tab: Tab; className: string }> = ({ tab, className }) => {
+  const { lang, t } = useI18n();
   const grants = tab.mediaGrants ?? [];
   if (grants.length === 0) return null;
   const camera = grants.some((g) => g.kind === 'camera');
   const screen = grants.some((g) => g.kind === 'screen');
   const sites = Array.from(new Set(grants.map((g) => g.origin))).join(', ');
   // Electron does not report live capture, so this must not claim that the device is in use
-  const label = `${describeMediaGrants(grants)} erişimi verildi: ${sites}`;
+  const label = t('tab.mediaGranted', { devices: describeMediaGrants(grants, lang), sites });
   return (
     <button
       type="button"
       className={className}
-      aria-label={`${label}. Erişimi kaldır`}
-      title={`${label}\nKaldırmak için tıkla`}
+      aria-label={t('tab.mediaRevokeAria', { label })}
+      title={t('tab.mediaRevokeTitle', { label })}
       onClick={(e) => {
         e.stopPropagation();
         void window.orbit.revokeMediaAccess(tab.id);
@@ -59,13 +61,14 @@ export const TabRow = memo<TabRowProps>(function TabRow({
   onDrop,
   onDragEnd,
 }) {
-  const title = tab.title || 'Yeni Sekme';
+  const { t } = useI18n();
+  const title = !tab.url ? t('common.newTab') : tab.title || t('common.newTab');
   return (
     // The row takes the mouse; .tab-main is the tab for keyboard and screen readers, so no button sits inside it
     <div
       draggable
       className={`tab-row ${collapsed ? 'collapsed-row' : ''} ${indented && !collapsed ? 'indented' : ''} ${isActive ? 'active' : ''} ${tab.sleeping ? 'sleeping' : ''} ${isDragOver ? 'drag-over' : ''}`}
-      title={`${tab.title}${tab.url ? `\n${tab.url}` : ''}${tab.sleeping ? '\n(Uyuyor · 0 RAM)' : ''}`}
+      title={`${title}${tab.url ? `\n${tab.url}` : ''}${tab.sleeping ? `\n${t('tab.sleepingTooltip')}` : ''}`}
       onDragStart={(e) => onDragStart(tab, e)}
       onDragOver={(e) => onDragOver(tab, e)}
       onDragLeave={() => onDragLeave(tab)}
@@ -87,7 +90,7 @@ export const TabRow = memo<TabRowProps>(function TabRow({
         className="tab-main"
         role="tab"
         aria-selected={isActive}
-        aria-label={tab.sleeping && tab.url ? `${title} (uyuyor)` : title}
+        aria-label={tab.sleeping && tab.url ? t('tab.sleepingAria', { title }) : title}
         aria-keyshortcuts="Delete"
         tabIndex={isTabStop ? 0 : -1}
         onKeyDown={(e) => {
@@ -112,12 +115,12 @@ export const TabRow = memo<TabRowProps>(function TabRow({
       {!collapsed && (
         <div className="tab-actions">
           {isInSplit && (
-            <span title="Bölünmüş ekranda açık" style={{ color: 'var(--accent)', display: 'inline-flex' }}>
+            <span title={t('tab.inSplitTitle')} style={{ color: 'var(--accent)', display: 'inline-flex' }}>
               <Columns2 size={11} />
             </span>
           )}
           {tab.sleeping && tab.url && (
-            <span title="Uyuyor (0 RAM)" style={{ display: 'inline-flex' }}>
+            <span title={t('tab.sleepingTitle')} style={{ display: 'inline-flex' }}>
               <Moon size={11} />
             </span>
           )}
@@ -126,8 +129,8 @@ export const TabRow = memo<TabRowProps>(function TabRow({
             <button
               type="button"
               className="tab-mini visible"
-              aria-label={tab.muted ? 'Sekmenin sesini aç' : 'Sekmeyi sessize al'}
-              title={tab.muted ? 'Sesi Aç' : 'Sessize Al'}
+              aria-label={t(tab.muted ? 'tab.unmuteAria' : 'tab.muteAria')}
+              title={t(tab.muted ? 'tab.unmuteTitle' : 'tab.muteTitle')}
               onClick={(e) => {
                 e.stopPropagation();
                 void window.orbit.toggleMuteTab(tab.id);
@@ -139,9 +142,9 @@ export const TabRow = memo<TabRowProps>(function TabRow({
           <button
             type="button"
             className="tab-mini"
-            aria-label={`${title} sekmesini kapat`}
+            aria-label={t('tab.closeAria', { title })}
             tabIndex={isTabStop ? 0 : -1}
-            title="Kapat (Ctrl+W)"
+            title={t('tab.closeTitle')}
             onClick={(e) => {
               e.stopPropagation();
               void window.orbit.closeTab(tab.id);

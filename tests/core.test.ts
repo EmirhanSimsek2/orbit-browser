@@ -1058,11 +1058,14 @@ test('StorageEngine snapshot pruning (D3): quarantines corrupt JSON snapshot fil
 
 test('Media permission separation (D4): separates camera and microphone keys and labels', () => {
   assert.deepEqual(resolveMediaPermissionKeys(['audio']), ['media:audio']);
-  assert.equal(getMediaPermissionLabel(['media:audio']), 'Mikrofon');
+  assert.equal(getMediaPermissionLabel(['media:audio']), 'Microphone');
+  assert.equal(getMediaPermissionLabel(['media:audio'], 'tr'), 'Mikrofon');
   assert.deepEqual(resolveMediaPermissionKeys(['video']), ['media:video']);
-  assert.equal(getMediaPermissionLabel(['media:video']), 'Kamera');
+  assert.equal(getMediaPermissionLabel(['media:video']), 'Camera');
+  assert.equal(getMediaPermissionLabel(['media:video'], 'tr'), 'Kamera');
   assert.deepEqual(resolveMediaPermissionKeys(['video', 'audio']), ['media:video', 'media:audio']);
-  assert.equal(getMediaPermissionLabel(['media:video', 'media:audio']), 'Kamera ve Mikrofon');
+  assert.equal(getMediaPermissionLabel(['media:video', 'media:audio']), 'Camera and Microphone');
+  assert.equal(getMediaPermissionLabel(['media:video', 'media:audio'], 'tr'), 'Kamera ve Mikrofon');
   assert.deepEqual(resolveMediaPermissionKeys(undefined), ['media:video', 'media:audio']);
 });
 

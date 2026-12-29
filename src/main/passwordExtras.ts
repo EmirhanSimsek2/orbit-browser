@@ -1,11 +1,13 @@
 import crypto from 'node:crypto';
 import { net } from 'electron';
 import { getDomain } from 'tldts-experimental';
+import { DEFAULT_UI_LANGUAGE, t } from '../shared/i18n';
 import type {
   PasswordGenerateOptions,
   PasswordHealthIssue,
   PasswordHealthReport,
   TotpCodeResult,
+  UiLanguage,
 } from '../shared/types';
 import { toLoginOrigin } from './passwordStore';
 
@@ -253,10 +255,11 @@ function deriveKey(passphrase: string, salt: Buffer, N: number, r: number, p: nu
 
 export async function encryptPasswordBackup(
   entries: readonly ExportablePassword[],
-  passphrase: string
+  passphrase: string,
+  lang: UiLanguage = DEFAULT_UI_LANGUAGE
 ): Promise<string> {
   if (passphrase.length < MIN_BACKUP_PASSPHRASE_LENGTH) {
-    throw new Error(`Yedek parolası en az ${MIN_BACKUP_PASSPHRASE_LENGTH} karakter olmalıdır.`);
+    throw new Error(t(lang, 'pw.passphraseTooShort', { min: MIN_BACKUP_PASSPHRASE_LENGTH }));
   }
   const salt = crypto.randomBytes(16);
   const iv = crypto.randomBytes(12);

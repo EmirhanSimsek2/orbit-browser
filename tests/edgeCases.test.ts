@@ -139,7 +139,7 @@ test('downloads: a file that cannot be opened is reported, an interrupted one ca
     done.item.emit('done', {}, 'completed');
     t.mock.method(shell, 'openPath', async () => 'not found');
     await c.openDownload(done.id);
-    assert.match(log.toasts.at(-1) ?? '', /açılamadı/);
+    assert.match(log.toasts.at(-1) ?? '', /Could not open file/);
 
     const broken = start('https://files.example/b.zip');
     broken.item.emit('updated', {}, 'interrupted');
@@ -154,7 +154,7 @@ test('downloads: a file that cannot be opened is reported, an interrupted one ca
     const blob = start('blob:https://files.example/1');
     blob.item.emit('done', {}, 'interrupted');
     c.retryDownload(blob.id);
-    assert.match(log.toasts.at(-1) ?? '', /sürdürülemiyor/);
+    assert.match(log.toasts.at(-1) ?? '', /cannot be resumed/);
   } finally {
     cleanup();
   }
@@ -205,8 +205,8 @@ test('a broken password or history file is explained to the user', (t) => {
     assert.equal(new HistoryStore(dir).notice, null);
     fs.writeFileSync(path.join(dir, 'passwords.json'), '{broken');
     fs.writeFileSync(path.join(dir, 'history.json'), '{broken');
-    assert.match(new PasswordStore(dir).notice ?? '', /şifreler.*kenara ayrıldı/);
-    assert.match(new HistoryStore(dir).notice ?? '', /Geçmiş.*kenara ayrıldı/);
+    assert.match(new PasswordStore(dir).notice ?? '', /passwords.*set aside/);
+    assert.match(new HistoryStore(dir).notice ?? '', /history.*set aside/);
   } finally {
     cleanup();
   }

@@ -1,27 +1,31 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import { FolderOpen, Moon } from 'lucide-react';
+import { UI_LANGUAGES, type MessageKey } from '../../../shared/i18n';
 import type {
   AppInfo,
   DefaultBrowserStatus,
   MemoryStats,
   SearchEngineId,
   StartupMode,
+  UiLanguage,
 } from '../../../shared/types';
+import { useI18n } from '../../i18n';
 import { Switch } from '../Switch';
 import { RemovableChips, SettingGroup, SettingRow, useSettings } from './parts';
 
 export const SearchEngineSection: React.FC = () => {
+  const { t } = useI18n();
   const { settings, update } = useSettings();
   return (
-    <SettingGroup title="Arama motoru">
+    <SettingGroup title={t('settings.search.group')}>
       <SettingRow
-        title="Adres çubuğunda kullanılan arama motoru"
-        keywords="google duckduckgo bing perplexity varsayılan"
+        title={t('settings.search.engineTitle')}
+        keywords={t('settings.search.engineKw')}
       >
         <select
           className="select-input"
           value={settings.searchEngine}
-          aria-label="Adres çubuğunda kullanılan arama motoru"
+          aria-label={t('settings.search.engineTitle')}
           onChange={(e) => update({ searchEngine: e.target.value as SearchEngineId })}
         >
           <option value="google">Google</option>
@@ -31,13 +35,13 @@ export const SearchEngineSection: React.FC = () => {
         </select>
       </SettingRow>
       <SettingRow
-        title="Yazarken arama önerileri göster"
-        desc="Yazdıklarınız öneri için arama motoruna gönderilir. Web adresleri ve gizli alanda yazdıklarınız gönderilmez."
-        keywords="canlı öneri suggestion otomatik tamamlama"
+        title={t('settings.search.suggestTitle')}
+        desc={t('settings.search.suggestDesc')}
+        keywords={t('settings.search.suggestKw')}
       >
         <Switch
           checked={settings.searchSuggestionsEnabled}
-          label="Yazarken arama önerileri göster"
+          label={t('settings.search.suggestTitle')}
           onChange={(searchSuggestionsEnabled) => update({ searchSuggestionsEnabled })}
         />
       </SettingRow>
@@ -45,19 +49,8 @@ export const SearchEngineSection: React.FC = () => {
   );
 };
 
-function defaultBrowserText({ registration, isDefault }: DefaultBrowserStatus): string {
-  if (registration === 'stale') {
-    return 'Orbit’in Windows kaydı bozuk veya eski; diğer uygulamalardaki bağlantılar Orbit’te açılmayabilir.';
-  }
-  if (registration === 'otherCopy') {
-    return 'Windows kaydı başka bir Orbit kopyasını gösteriyor; Orbit’e gönderilen bağlantılar o kopyada açılır.';
-  }
-  return isDefault
-    ? 'Orbit varsayılan tarayıcınız.'
-    : 'Diğer uygulamalardaki bağlantıların Orbit’te açılması için Windows ayarlarından Orbit Browser’ı seçin.';
-}
-
 export const DefaultBrowserSection: React.FC = () => {
+  const { t } = useI18n();
   const { runExclusive, busy, setError, onToast } = useSettings();
   const [status, setStatus] = useState<DefaultBrowserStatus | null>(null);
 
@@ -72,40 +65,50 @@ export const DefaultBrowserSection: React.FC = () => {
     return () => window.removeEventListener('focus', refresh);
   }, []);
 
+  const defaultBrowserText = ({ registration, isDefault }: DefaultBrowserStatus): string => {
+    if (registration === 'stale') return t('settings.defaultBrowser.stale');
+    if (registration === 'otherCopy') return t('settings.defaultBrowser.otherCopy');
+    return t(isDefault ? 'settings.defaultBrowser.isDefault' : 'settings.defaultBrowser.notDefault');
+  };
+
   const openWindowsSettings = () =>
-    void runExclusive('Varsayılan tarayıcı ayarları açılamadı.', async () => {
+    void runExclusive(t('settings.defaultBrowser.openErr'), async () => {
       const res = await window.orbit.openDefaultBrowserSettings();
       setStatus(res.status);
-      if (res.ok) onToast('Açılan Windows penceresinde Orbit Browser’ı seçin.');
-      else if (res.error) setError(`Varsayılan tarayıcı kaydı yapılamadı: ${res.error}`);
+      if (res.ok) onToast(t('settings.defaultBrowser.openToast'));
+      else if (res.error) setError(t('settings.defaultBrowser.regErr', { error: res.error }));
     });
 
   const repair = () =>
-    void runExclusive('Windows kaydı yenilenemedi.', async () => {
+    void runExclusive(t('settings.defaultBrowser.repairErr'), async () => {
       const res = await window.orbit.repairDefaultBrowser();
       setStatus(res.status);
-      if (res.ok) onToast('Windows kaydı yenilendi.');
-      else if (res.error) setError(`Windows kaydı yenilenemedi: ${res.error}`);
+      if (res.ok) onToast(t('settings.defaultBrowser.repairToast'));
+      else if (res.error) setError(t('settings.defaultBrowser.repairErrDetail', { error: res.error }));
     });
 
   const needsRepair = status?.registration === 'stale' || status?.registration === 'otherCopy';
   return (
-    <SettingGroup title="Varsayılan tarayıcı">
+    <SettingGroup title={t('settings.defaultBrowser.group')}>
       <SettingRow
-        title="Varsayılan tarayıcı"
+        title={t('settings.defaultBrowser.group')}
         desc={
           !status
             ? undefined
             : status.supported
               ? defaultBrowserText(status)
-              : 'Bu ayar yalnızca Windows’ta kullanılabilir.'
+              : t('settings.defaultBrowser.unsupported')
         }
-        keywords="windows default bağlantı link"
+        keywords={t('settings.defaultBrowser.kw')}
       >
         {status?.supported &&
           (needsRepair ? (
             <button type="button" className="btn primary sm" disabled={busy} onClick={repair}>
-              {status.registration === 'stale' ? 'Kaydı onar' : 'Bu kopyayı kullan'}
+              {t(
+                status.registration === 'stale'
+                  ? 'settings.defaultBrowser.repairBtn'
+                  : 'settings.defaultBrowser.useCopyBtn'
+              )}
             </button>
           ) : (
             <button
@@ -114,7 +117,11 @@ export const DefaultBrowserSection: React.FC = () => {
               disabled={busy}
               onClick={openWindowsSettings}
             >
-              {status.isDefault ? 'Windows ayarlarını aç' : 'Varsayılan yap'}
+              {t(
+                status.isDefault
+                  ? 'settings.defaultBrowser.openWinBtn'
+                  : 'settings.defaultBrowser.makeDefaultBtn'
+              )}
             </button>
           ))}
       </SettingRow>
@@ -122,25 +129,22 @@ export const DefaultBrowserSection: React.FC = () => {
   );
 };
 
-const STARTUP_MODES: ReadonlyArray<{ id: StartupMode; title: string; desc: string }> = [
-  { id: 'restore', title: 'Kaldığım yerden devam et', desc: 'Son açık olan sekme yeniden yüklenir.' },
-  {
-    id: 'new-tab',
-    title: 'Yeni sekme sayfasını aç',
-    desc: 'Önceki sekmeleriniz kenar çubuğunda uykuda bekler, hiçbiri kapanmaz.',
-  },
+const STARTUP_MODES: ReadonlyArray<{ id: StartupMode; titleKey: MessageKey; descKey: MessageKey }> = [
+  { id: 'restore', titleKey: 'settings.startup.restoreTitle', descKey: 'settings.startup.restoreDesc' },
+  { id: 'new-tab', titleKey: 'settings.startup.newTabTitle', descKey: 'settings.startup.newTabDesc' },
 ];
 
 export const StartupSection: React.FC = () => {
+  const { t } = useI18n();
   const { settings, update } = useSettings();
   return (
-    <SettingGroup title="Başlangıçta">
+    <SettingGroup title={t('settings.startup.group')}>
       <SettingRow
-        title="Orbit açıldığında"
-        keywords={`açılış startup ${STARTUP_MODES.map((m) => m.title).join(' ')}`}
+        title={t('settings.startup.whenTitle')}
+        keywords={`startup açılış ${STARTUP_MODES.map((m) => t(m.titleKey)).join(' ')}`}
         below={
-          <div role="radiogroup" aria-label="Orbit açıldığında" className="st-radios">
-            {STARTUP_MODES.map(({ id, title, desc }) => (
+          <div role="radiogroup" aria-label={t('settings.startup.whenTitle')} className="st-radios">
+            {STARTUP_MODES.map(({ id, titleKey, descKey }) => (
               <label key={id} className="st-radio">
                 <input
                   type="radio"
@@ -149,8 +153,8 @@ export const StartupSection: React.FC = () => {
                   onChange={() => update({ startupMode: id })}
                 />
                 <span>
-                  <span className="st-row-title">{title}</span>
-                  <span className="st-row-desc">{desc}</span>
+                  <span className="st-row-title">{t(titleKey)}</span>
+                  <span className="st-row-desc">{t(descKey)}</span>
                 </span>
               </label>
             ))}
@@ -167,49 +171,58 @@ interface PerformanceSectionProps {
 }
 
 export const PerformanceSection: React.FC<PerformanceSectionProps> = ({ memory, onSleepInactive }) => {
+  const { locale, t } = useI18n();
   const { settings, update, run } = useSettings();
   return (
-    <SettingGroup title="Performans">
+    <SettingGroup title={t('settings.perf.group')}>
       <SettingRow
-        title="Bellek kullanımı"
+        title={t('settings.perf.memTitle')}
         desc={
           memory
-            ? `Orbit yaklaşık ${memory.approxMemoryMB.toLocaleString('tr-TR')} MB kullanıyor. ${memory.awakeTabs} sekme açık, ${memory.sleepingTabs} sekme uykuda.`
+            ? t('settings.perf.memDesc', {
+                mb: memory.approxMemoryMB.toLocaleString(locale),
+                awake: memory.awakeTabs,
+                sleeping: memory.sleepingTabs,
+              })
             : undefined
         }
-        keywords="ram memory pasif sekmeleri uyut boşalt"
+        keywords={t('settings.perf.memKw')}
       >
-        <button type="button" className="btn sm" onClick={() => void run('Sekmeler uyutulamadı.', onSleepInactive)}>
-          <Moon size={13} /> Pasif sekmeleri uyut
+        <button
+          type="button"
+          className="btn sm"
+          onClick={() => void run(t('settings.perf.sleepErr'), onSleepInactive)}
+        >
+          <Moon size={13} /> {t('settings.perf.sleepBtn')}
         </button>
       </SettingRow>
       <SettingRow
-        title="Kullanılmayan sekmeleri uyut"
-        desc="Sabit sekmeler, ses çalanlar, kamera veya mikrofon kullananlar ve yazı yazdığınız sayfalar uyutulmaz."
-        keywords="ram otomatik uyku süre dakika bellek"
+        title={t('settings.perf.autoSleepTitle')}
+        desc={t('settings.perf.autoSleepDesc')}
+        keywords={t('settings.perf.autoSleepKw')}
       >
         <select
           className="select-input"
           value={settings.autoSleepMinutes}
-          aria-label="Kullanılmayan sekmeleri uyutma süresi"
+          aria-label={t('settings.perf.autoSleepAria')}
           onChange={(e) => update({ autoSleepMinutes: Number(e.target.value) })}
         >
           {[5, 15, 30, 60].map((minutes) => (
             <option key={minutes} value={minutes}>
-              {minutes} dakika sonra
+              {t('settings.perf.afterMinutes', { minutes })}
             </option>
           ))}
-          <option value={0}>Hiçbir zaman</option>
+          <option value={0}>{t('settings.perf.never')}</option>
         </select>
       </SettingRow>
       <SettingRow
-        title="Alan değiştirince önceki alanı uyut"
-        desc="Ayrıldığınız alanın sabitlenmemiş sekmeleri hemen uyutulur."
-        keywords="ram workspace bellek"
+        title={t('settings.perf.sleepSwitchTitle')}
+        desc={t('settings.perf.sleepSwitchDesc')}
+        keywords={t('settings.perf.sleepSwitchKw')}
       >
         <Switch
           checked={settings.sleepOnWorkspaceSwitch}
-          label="Alan değiştirince önceki alanı uyut"
+          label={t('settings.perf.sleepSwitchTitle')}
           onChange={(sleepOnWorkspaceSwitch) => update({ sleepOnWorkspaceSwitch })}
         />
       </SettingRow>
@@ -218,36 +231,37 @@ export const PerformanceSection: React.FC<PerformanceSectionProps> = ({ memory, 
 };
 
 export const DownloadsSection: React.FC<{ info: AppInfo | null }> = ({ info }) => {
+  const { t } = useI18n();
   const { settings, update, runExclusive, busy } = useSettings();
   return (
-    <SettingGroup title="İndirilenler">
+    <SettingGroup title={t('settings.dl.group')}>
       <SettingRow
-        title="Konum"
+        title={t('settings.dl.locationTitle')}
         desc={settings.downloadDirectory ?? info?.downloadsPath}
-        keywords="indirme klasörü dizin download"
+        keywords={t('settings.dl.locationKw')}
       >
         {settings.downloadDirectory && (
           <button type="button" className="btn sm" onClick={() => update({ downloadDirectory: null })}>
-            Varsayılana dön
+            {t('settings.dl.resetDir')}
           </button>
         )}
         <button
           type="button"
           className="btn sm"
           disabled={busy}
-          onClick={() => void runExclusive('Klasör seçilemedi.', () => window.orbit.chooseDownloadDirectory())}
+          onClick={() => void runExclusive(t('settings.dl.chooseErr'), () => window.orbit.chooseDownloadDirectory())}
         >
-          <FolderOpen size={13} /> Değiştir…
+          <FolderOpen size={13} /> {t('settings.dl.changeDir')}
         </button>
       </SettingRow>
       <SettingRow
-        title="Her dosyanın nereye kaydedileceğini sor"
-        desc="Kapalıyken dosyalar sorulmadan bu klasöre iner. Aynı adlı dosyaların üzerine yazılmaz."
-        keywords="indirme kaydet download"
+        title={t('settings.dl.askTitle')}
+        desc={t('settings.dl.askDesc')}
+        keywords={t('settings.dl.askKw')}
       >
         <Switch
           checked={settings.askDownloadLocation}
-          label="Her dosyanın nereye kaydedileceğini sor"
+          label={t('settings.dl.askTitle')}
           onChange={(askDownloadLocation) => update({ askDownloadLocation })}
         />
       </SettingRow>
@@ -255,143 +269,171 @@ export const DownloadsSection: React.FC<{ info: AppInfo | null }> = ({ info }) =
   );
 };
 
-const languageNames = new Intl.DisplayNames('tr', { type: 'language' });
-function languageName(code: string): string {
-  const name = languageNames.of(code) ?? code;
-  return name.charAt(0).toLocaleUpperCase('tr') + name.slice(1);
-}
-
 const MAX_LANGUAGES = 5;
 
 export const LanguageSection: React.FC<{ info: AppInfo | null }> = ({ info }) => {
+  const { intl, t } = useI18n();
   const { settings, update } = useSettings();
   const chosen = settings.spellcheckLanguages;
+
+  const displayNames = useMemo(() => new Intl.DisplayNames(intl, { type: 'language' }), [intl]);
+  const languageName = (code: string): string => {
+    const name = displayNames.of(code) ?? code;
+    return name.charAt(0).toLocaleUpperCase(intl) + name.slice(1);
+  };
+
   const available = (info?.spellcheckLanguages ?? [])
     .filter((code) => !chosen.includes(code))
     .map((code) => ({ code, name: languageName(code) }))
-    .sort((a, b) => a.name.localeCompare(b.name, 'tr'));
+    .sort((a, b) => a.name.localeCompare(b.name, intl));
+
   return (
-    <SettingGroup title="Yazım denetimi">
-      <SettingRow
-        title="Yazarken yazım hatalarını göster"
-        desc="Hatalı sözcüğe sağ tıklayınca öneriler çıkar."
-        keywords="spellcheck imla dil sözlük"
-      >
-        <Switch
-          checked={settings.spellcheckEnabled}
-          label="Yazarken yazım hatalarını göster"
-          onChange={(spellcheckEnabled) => update({ spellcheckEnabled })}
-        />
-      </SettingRow>
-      {settings.spellcheckEnabled && (
+    <>
+      <SettingGroup title={t('settings.lang.uiGroup')}>
         <SettingRow
-          title="Denetlenen diller"
-          desc={
-            chosen.length === 0
-              ? 'Şu anda Windows dili denetleniyor. Başka dillerde de yazıyorsanız hepsini ekleyin.'
-              : 'Yalnızca bu diller denetlenir. Hepsini kaldırırsanız Windows dili kullanılır.'
-          }
-          keywords="türkçe ingilizce almanca spellcheck sözlük ekle"
-          below={
-            chosen.length > 0 && (
-              <RemovableChips
-                items={chosen.map((code) => ({ id: code, label: languageName(code) }))}
-                removeLabel={(label) => `${label} dilini kaldır`}
-                onRemove={(code) => update({ spellcheckLanguages: chosen.filter((c) => c !== code) })}
-              />
-            )
-          }
+          title={t('settings.lang.uiTitle')}
+          desc={t('settings.lang.uiDesc')}
+          keywords={t('settings.lang.uiKw')}
         >
-          {chosen.length < MAX_LANGUAGES && (
-            <select
-              className="select-input"
-              value=""
-              aria-label="Denetlenecek dil ekle"
-              onChange={(e) => update({ spellcheckLanguages: [...chosen, e.target.value] })}
-            >
-              <option value="" disabled>
-                Dil ekle
+          <select
+            className="select-input"
+            value={settings.language}
+            aria-label={t('settings.lang.uiTitle')}
+            onChange={(e) => update({ language: e.target.value as UiLanguage })}
+          >
+            {UI_LANGUAGES.map(({ id, nativeLabel }) => (
+              <option key={id} value={id}>
+                {nativeLabel}
               </option>
-              {available.map(({ code, name }) => (
-                <option key={code} value={code}>
-                  {name}
-                </option>
-              ))}
-            </select>
-          )}
+            ))}
+          </select>
         </SettingRow>
-      )}
-    </SettingGroup>
+      </SettingGroup>
+
+      <SettingGroup title={t('settings.lang.spellGroup')}>
+        <SettingRow
+          title={t('settings.lang.spellEnableTitle')}
+          desc={t('settings.lang.spellEnableDesc')}
+          keywords={t('settings.lang.spellEnableKw')}
+        >
+          <Switch
+            checked={settings.spellcheckEnabled}
+            label={t('settings.lang.spellEnableTitle')}
+            onChange={(spellcheckEnabled) => update({ spellcheckEnabled })}
+          />
+        </SettingRow>
+        {settings.spellcheckEnabled && (
+          <SettingRow
+            title={t('settings.lang.spellLangsTitle')}
+            desc={t(
+              chosen.length === 0 ? 'settings.lang.spellLangsEmptyDesc' : 'settings.lang.spellLangsChosenDesc'
+            )}
+            keywords={t('settings.lang.spellLangsKw')}
+            below={
+              chosen.length > 0 && (
+                <RemovableChips
+                  items={chosen.map((code) => ({ id: code, label: languageName(code) }))}
+                  removeLabel={(label) => t('settings.lang.removeLangAria', { label })}
+                  onRemove={(code) => update({ spellcheckLanguages: chosen.filter((c) => c !== code) })}
+                />
+              )
+            }
+          >
+            {chosen.length < MAX_LANGUAGES && (
+              <select
+                className="select-input"
+                value=""
+                aria-label={t('settings.lang.addLangAria')}
+                onChange={(e) => update({ spellcheckLanguages: [...chosen, e.target.value] })}
+              >
+                <option value="" disabled>
+                  {t('settings.lang.addLangPh')}
+                </option>
+                {available.map(({ code, name }) => (
+                  <option key={code} value={code}>
+                    {name}
+                  </option>
+                ))}
+              </select>
+            )}
+          </SettingRow>
+        )}
+      </SettingGroup>
+    </>
   );
 };
 
-/** Mirrors `src/main/shortcutRouter.ts`. */
-const SHORTCUTS: ReadonlyArray<{ title: string; items: ReadonlyArray<{ label: string; keys: readonly string[] }> }> = [
-  {
-    title: 'Sekmeler',
-    items: [
-      { label: 'Yeni sekme', keys: ['Ctrl+T'] },
-      { label: 'Sekmeyi kapat', keys: ['Ctrl+W'] },
-      { label: 'Son kapatılan sekmeyi aç', keys: ['Ctrl+Shift+T'] },
-      { label: 'Sonraki sekme', keys: ['Ctrl+Tab'] },
-      { label: 'Önceki sekme', keys: ['Ctrl+Shift+Tab'] },
-    ],
-  },
-  {
-    title: 'Alanlar ve pencere',
-    items: [
-      { label: '1–9. alana geç', keys: ['Alt+1…9'] },
-      { label: 'Yeni gizli alan', keys: ['Ctrl+Shift+N'] },
-      { label: 'Kenar çubuğunu daralt veya genişlet', keys: ['Alt+S', 'Ctrl+Shift+B'] },
-      { label: 'Adres çubuğu', keys: ['Ctrl+L'] },
-      { label: 'Komut paleti', keys: ['Ctrl+K', 'Ctrl+Shift+P'] },
-    ],
-  },
-  {
-    title: 'Sayfa',
-    items: [
-      { label: 'Geri', keys: ['Alt+Sol ok'] },
-      { label: 'İleri', keys: ['Alt+Sağ ok'] },
-      { label: 'Yenile', keys: ['Ctrl+R', 'F5'] },
-      { label: 'Önbelleği atlayarak yenile', keys: ['Ctrl+Shift+R', 'Ctrl+F5'] },
-      { label: 'Sayfada bul', keys: ['Ctrl+F'] },
-      { label: 'Yakınlaştır, uzaklaştır, sıfırla', keys: ['Ctrl++', 'Ctrl+-', 'Ctrl+0'] },
-      { label: 'Yazdır', keys: ['Ctrl+P'] },
-      { label: 'Geliştirici araçları', keys: ['F12', 'Ctrl+Shift+I'] },
-    ],
-  },
-  {
-    title: 'Kayıtlar',
-    items: [
-      { label: 'Yer imi ekle veya kaldır', keys: ['Ctrl+D'] },
-      { label: 'Yer imleri', keys: ['Ctrl+Shift+O'] },
-      { label: 'Geçmiş', keys: ['Ctrl+H'] },
-      { label: 'İndirilenler', keys: ['Ctrl+J'] },
-    ],
-  },
-];
-
 export const ShortcutsSection: React.FC = () => {
+  const { t } = useI18n();
   const { settings, update } = useSettings();
+  /** Mirrors `src/main/shortcutRouter.ts`. */
+  const groups: ReadonlyArray<{ title: string; items: ReadonlyArray<{ label: string; keys: readonly string[] }> }> = [
+    {
+      title: t('settings.shortcuts.catTabs'),
+      items: [
+        { label: t('settings.shortcuts.newTab'), keys: ['Ctrl+T'] },
+        { label: t('settings.shortcuts.closeTab'), keys: ['Ctrl+W'] },
+        { label: t('settings.shortcuts.reopenTab'), keys: ['Ctrl+Shift+T'] },
+        { label: t('settings.shortcuts.nextTab'), keys: ['Ctrl+Tab'] },
+        { label: t('settings.shortcuts.prevTab'), keys: ['Ctrl+Shift+Tab'] },
+      ],
+    },
+    {
+      title: t('settings.shortcuts.catWorkspaces'),
+      items: [
+        { label: t('settings.shortcuts.switchWs'), keys: ['Alt+1…9'] },
+        { label: t('settings.shortcuts.newPrivateWs'), keys: ['Ctrl+Shift+N'] },
+        { label: t('settings.shortcuts.toggleSidebar'), keys: ['Alt+S', 'Ctrl+Shift+B'] },
+        { label: t('settings.shortcuts.addressBar'), keys: ['Ctrl+L'] },
+        { label: t('settings.shortcuts.palette'), keys: ['Ctrl+K', 'Ctrl+Shift+P'] },
+      ],
+    },
+    {
+      title: t('settings.shortcuts.catPage'),
+      items: [
+        { label: t('settings.shortcuts.back'), keys: [t('settings.shortcuts.keyLeft')] },
+        { label: t('settings.shortcuts.forward'), keys: [t('settings.shortcuts.keyRight')] },
+        { label: t('settings.shortcuts.reload'), keys: ['Ctrl+R', 'F5'] },
+        { label: t('settings.shortcuts.hardReload'), keys: ['Ctrl+Shift+R', 'Ctrl+F5'] },
+        { label: t('settings.shortcuts.find'), keys: ['Ctrl+F'] },
+        { label: t('settings.shortcuts.zoom'), keys: ['Ctrl++', 'Ctrl+-', 'Ctrl+0'] },
+        { label: t('settings.shortcuts.print'), keys: ['Ctrl+P'] },
+        { label: t('settings.shortcuts.devTools'), keys: ['F12', 'Ctrl+Shift+I'] },
+      ],
+    },
+    {
+      title: t('settings.shortcuts.catRecords'),
+      items: [
+        { label: t('settings.shortcuts.toggleBm'), keys: ['Ctrl+D'] },
+        { label: t('settings.shortcuts.bookmarks'), keys: ['Ctrl+Shift+O'] },
+        { label: t('settings.shortcuts.history'), keys: ['Ctrl+H'] },
+        { label: t('settings.shortcuts.downloads'), keys: ['Ctrl+J'] },
+      ],
+    },
+  ];
   return (
     <>
-      <SettingGroup title="Klavye kısayolları">
+      <SettingGroup title={t('settings.shortcuts.group')}>
         <SettingRow
-          title="Ctrl+K kısayolunu sayfalara bırak"
-          desc="Google Docs, Gmail ve Notion bu kısayolla bağlantı ekler. Komut paleti Ctrl+Shift+P ile yine açılır."
-          keywords="komut paleti"
+          title={t('settings.shortcuts.ctrlKTitle')}
+          desc={t('settings.shortcuts.ctrlKDesc')}
+          keywords={t('settings.shortcuts.ctrlKKw')}
         >
           <Switch
             checked={settings.leaveCtrlKToPages}
-            label="Ctrl+K kısayolunu sayfalara bırak"
+            label={t('settings.shortcuts.ctrlKTitle')}
             onChange={(leaveCtrlKToPages) => update({ leaveCtrlKToPages })}
           />
         </SettingRow>
       </SettingGroup>
-      {SHORTCUTS.map(({ title, items }) => (
+      {groups.map(({ title, items }) => (
         <SettingGroup key={title} title={title}>
           {items.map(({ label, keys }) => (
-            <SettingRow key={label} title={label} keywords={`klavye kısayolu ${keys.join(' ')}`}>
+            <SettingRow
+              key={label}
+              title={label}
+              keywords={`${t('settings.shortcuts.kwPrefix')} ${keys.join(' ')}`}
+            >
               {keys.map((k) => (
                 <kbd key={k} className="st-kbd">
                   {k}
@@ -406,41 +448,49 @@ export const ShortcutsSection: React.FC = () => {
 };
 
 export const ResetSection: React.FC = () => {
+  const { t } = useI18n();
   const { runExclusive, busy, onToast } = useSettings();
   return (
-    <SettingGroup title="Ayarları sıfırla">
+    <SettingGroup title={t('settings.reset.group')}>
       <SettingRow
-        title="Varsayılan ayarlara dön"
-        desc="Sekmeler, alanlar, temalar, yer imleri, geçmiş ve şifreler değişmez."
-        keywords="reset fabrika temizle"
+        title={t('settings.reset.title')}
+        desc={t('settings.reset.desc')}
+        keywords={t('settings.reset.kw')}
       >
         <button
           type="button"
           className="btn sm"
           disabled={busy}
           onClick={() =>
-            void runExclusive('Ayarlar sıfırlanamadı.', async () => {
-              if (await window.orbit.resetSettings()) onToast('Ayarlar varsayılana döndürüldü.');
+            void runExclusive(t('settings.reset.err'), async () => {
+              if (await window.orbit.resetSettings()) onToast(t('settings.reset.toast'));
             })
           }
         >
-          Sıfırla…
+          {t('settings.reset.btn')}
         </button>
       </SettingRow>
     </SettingGroup>
   );
 };
 
-export const AboutSection: React.FC<{ info: AppInfo | null }> = ({ info }) => (
-  <SettingGroup title="Orbit hakkında">
-    <SettingRow title="Orbit Browser" keywords="sürüm version hakkında">
-      <span className="st-value">{info?.version}</span>
-    </SettingRow>
-    <SettingRow title="Chromium" desc="Sayfaları görüntüleyen motor." keywords="sürüm version chrome">
-      <span className="st-value">{info?.chromium}</span>
-    </SettingRow>
-    <SettingRow title="Electron" keywords="sürüm version">
-      <span className="st-value">{info?.electron}</span>
-    </SettingRow>
-  </SettingGroup>
-);
+export const AboutSection: React.FC<{ info: AppInfo | null }> = ({ info }) => {
+  const { t } = useI18n();
+  return (
+    <SettingGroup title={t('settings.about.group')}>
+      <SettingRow title="Orbit Browser" keywords={t('settings.about.kw')}>
+        <span className="st-value">{info?.version}</span>
+      </SettingRow>
+      <SettingRow
+        title="Chromium"
+        desc={t('settings.about.chromiumDesc')}
+        keywords={`${t('settings.about.kw')} chrome`}
+      >
+        <span className="st-value">{info?.chromium}</span>
+      </SettingRow>
+      <SettingRow title="Electron" keywords={t('settings.about.kw')}>
+        <span className="st-value">{info?.electron}</span>
+      </SettingRow>
+    </SettingGroup>
+  );
+};

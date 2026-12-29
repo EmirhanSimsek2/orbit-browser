@@ -1,6 +1,7 @@
 import React, { useId, useState } from 'react';
 import { Lock, X } from 'lucide-react';
 import type { AuthPromptRequest, BrowserState } from '../../shared/types';
+import { useI18n } from '../i18n';
 import { Dialog } from './Dialog';
 
 interface AuthDialogProps {
@@ -22,10 +23,11 @@ export function visibleAuthRequests(
 
 /** Render with `key={request.requestId}` so credentials never carry over to the next prompt. */
 export const AuthDialog: React.FC<AuthDialogProps> = ({ request, waiting, onResolve }) => {
+  const { t } = useI18n();
   const [username, setUsername] = useState('');
   const [password, setPassword] = useState('');
   const id = useId();
-  const title = request.isProxy ? 'Proxy Kimlik Doğrulaması' : 'Oturum Açma Gerekli';
+  const title = request.isProxy ? t('auth.proxyTitle') : t('auth.loginTitle');
   const isUnencrypted = !request.isProxy && /^http:/i.test(request.url);
 
   return (
@@ -46,38 +48,38 @@ export const AuthDialog: React.FC<AuthDialogProps> = ({ request, waiting, onReso
           {waiting > 0 && (
             <span style={{ fontSize: 'var(--fs-xs)', color: 'var(--muted)', fontWeight: 400 }}>
               {' '}
-              (+{waiting} bekleyen)
+              {t('auth.waiting', { count: waiting })}
             </span>
           )}
         </h2>
-        <button type="button" className="micro-btn" aria-label="İptal" onClick={() => onResolve(null)}>
+        <button type="button" className="micro-btn" aria-label={t('common.cancel')} onClick={() => onResolve(null)}>
           <X size={16} />
         </button>
       </div>
       {isUnencrypted && (
         <div className="modal-note" role="alert">
-          Bu bağlantı şifrelenmiyor (http). Yazacağınız parola ağdaki başkaları tarafından okunabilir.
+          {t('auth.unencryptedWarning')}
         </div>
       )}
       <div className="modal-body">
         <dl className="auth-source">
-          <dt>Açık sayfa</dt>
-          <dd>{request.pageHost || 'Bilinmiyor'}</dd>
-          <dt>{request.isProxy ? 'Parolayı isteyen proxy' : 'Parolayı isteyen sunucu'}</dt>
+          <dt>{t('auth.openPage')}</dt>
+          <dd>{request.pageHost || t('auth.unknown')}</dd>
+          <dt>{request.isProxy ? t('auth.proxyAsking') : t('auth.serverAsking')}</dt>
           <dd>
             {request.host}
             {request.port ? `:${request.port}` : ''}
           </dd>
           {request.realm && (
             <>
-              <dt>Sunucunun açıklaması</dt>
+              <dt>{t('auth.realmLabel')}</dt>
               <dd className="is-quote">“{request.realm}”</dd>
             </>
           )}
         </dl>
         <div className="field">
           <label className="field-label" htmlFor={`${id}-user`}>
-            Kullanıcı adı
+            {t('auth.username')}
           </label>
           <input
             id={`${id}-user`}
@@ -89,7 +91,7 @@ export const AuthDialog: React.FC<AuthDialogProps> = ({ request, waiting, onReso
         </div>
         <div className="field">
           <label className="field-label" htmlFor={`${id}-password`}>
-            Parola
+            {t('auth.password')}
           </label>
           <input
             id={`${id}-password`}
@@ -104,10 +106,10 @@ export const AuthDialog: React.FC<AuthDialogProps> = ({ request, waiting, onReso
         <span />
         <div style={{ display: 'flex', gap: 8 }}>
           <button type="button" className="btn" onClick={() => onResolve(null)}>
-            İptal
+            {t('common.cancel')}
           </button>
           <button type="submit" className="btn primary">
-            Giriş Yap
+            {t('auth.signIn')}
           </button>
         </div>
       </div>

@@ -8,16 +8,18 @@ import {
   Info,
   Keyboard,
   KeyRound,
+  Languages,
   Palette,
   Power,
   RotateCcw,
   Search,
   ShieldCheck,
-  SpellCheck,
   X,
 } from 'lucide-react';
+import type { MessageKey } from '../../../shared/i18n';
 import type { AppInfo, BrowserSettings, MemoryStats, Workspace } from '../../../shared/types';
 import { useActionRunner } from '../../hooks';
+import { useI18n } from '../../i18n';
 import { handleTabListKeys } from '../../tabListKeys';
 import { Dialog } from '../Dialog';
 import { PasswordSettings } from '../PasswordSettings';
@@ -40,23 +42,23 @@ import { PrivacySection } from './PrivacySection';
 /** Groups are separated by a line in the menu. */
 const SECTION_GROUPS = [
   [
-    { id: 'appearance', label: 'Görünüm', Icon: Palette },
-    { id: 'search', label: 'Arama motoru', Icon: Search },
-    { id: 'default-browser', label: 'Varsayılan tarayıcı', Icon: AppWindow },
-    { id: 'startup', label: 'Başlangıçta', Icon: Power },
+    { id: 'appearance', labelKey: 'settings.nav.appearance' as MessageKey, Icon: Palette },
+    { id: 'search', labelKey: 'settings.nav.search' as MessageKey, Icon: Search },
+    { id: 'default-browser', labelKey: 'settings.nav.defaultBrowser' as MessageKey, Icon: AppWindow },
+    { id: 'startup', labelKey: 'settings.nav.startup' as MessageKey, Icon: Power },
   ],
   [
-    { id: 'passwords', label: 'Şifreler', Icon: KeyRound },
-    { id: 'privacy', label: 'Gizlilik ve güvenlik', Icon: ShieldCheck },
-    { id: 'performance', label: 'Performans', Icon: Gauge },
-    { id: 'downloads', label: 'İndirilenler', Icon: Download },
-    { id: 'language', label: 'Yazım denetimi', Icon: SpellCheck },
-    { id: 'shortcuts', label: 'Klavye kısayolları', Icon: Keyboard },
+    { id: 'passwords', labelKey: 'settings.nav.passwords' as MessageKey, Icon: KeyRound },
+    { id: 'privacy', labelKey: 'settings.nav.privacy' as MessageKey, Icon: ShieldCheck },
+    { id: 'performance', labelKey: 'settings.nav.performance' as MessageKey, Icon: Gauge },
+    { id: 'downloads', labelKey: 'settings.nav.downloads' as MessageKey, Icon: Download },
+    { id: 'language', labelKey: 'settings.nav.language' as MessageKey, Icon: Languages },
+    { id: 'shortcuts', labelKey: 'settings.nav.shortcuts' as MessageKey, Icon: Keyboard },
   ],
   [
-    { id: 'backup', label: 'Yedekleme ve aktarma', Icon: History },
-    { id: 'reset', label: 'Ayarları sıfırla', Icon: RotateCcw },
-    { id: 'about', label: 'Orbit hakkında', Icon: Info },
+    { id: 'backup', labelKey: 'settings.nav.backup' as MessageKey, Icon: History },
+    { id: 'reset', labelKey: 'settings.nav.reset' as MessageKey, Icon: RotateCcw },
+    { id: 'about', labelKey: 'settings.nav.about' as MessageKey, Icon: Info },
   ],
 ] as const;
 
@@ -87,6 +89,7 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
   onClose,
   onToast,
 }) => {
+  const { t } = useI18n();
   const [section, setSection] = useState<SettingsSectionId>(initialSection);
   const [search, setSearch] = useState('');
   const query = search.trim();
@@ -96,8 +99,8 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
   const scrollRef = useRef<HTMLDivElement | null>(null);
 
   useEffect(() => {
-    void run('Sürüm bilgisi okunamadı.', async () => setInfo(await window.orbit.getAppInfo()));
-  }, [run]);
+    void run(t('settings.appInfoErr'), async () => setInfo(await window.orbit.getAppInfo()));
+  }, [run, t]);
 
   useEffect(() => {
     scrollRef.current?.scrollTo(0, 0);
@@ -111,7 +114,7 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
   };
 
   const update = (patch: Partial<BrowserSettings>) =>
-    void run('Ayar kaydedilemedi.', () => window.orbit.updateSettings(patch));
+    void run(t('settings.saveErr'), () => window.orbit.updateSettings(patch));
 
   const openSection = (id: SettingsSectionId) => {
     setSearch('');
@@ -132,21 +135,21 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
       case 'passwords':
         // The list has its own search and tools, so the results only lead to it
         return query ? (
-          <SettingGroup title="Şifreler">
+          <SettingGroup title={t('settings.nav.passwords')}>
             <SettingRow
-              title="Kayıtlı şifreler"
-              desc="Şifreleri görüntüleyin, ekleyin, denetleyin veya aktarın."
-              keywords="parola şifre üretici şifre sağlığı 2fa totp içe dışa aktar csv kaydetmeyi öner password"
+              title={t('settings.pwSearchTitle')}
+              desc={t('settings.pwSearchDesc')}
+              keywords={t('settings.pwSearchKw')}
             >
               <button type="button" className="btn sm" onClick={() => openSection('passwords')}>
-                Şifreleri aç
+                {t('settings.pwOpenBtn')}
               </button>
             </SettingRow>
           </SettingGroup>
         ) : (
-          <section className="st-group st-passwords" aria-label="Şifreler">
+          <section className="st-group st-passwords" aria-label={t('settings.nav.passwords')}>
             <div className="st-group-head">
-              <h2>Şifreler</h2>
+              <h2>{t('settings.nav.passwords')}</h2>
             </div>
             <PasswordSettings
               savePasswords={settings.savePasswords}
@@ -176,24 +179,30 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
   };
 
   return (
-    <Dialog label="Ayarlar" backdropClassName="settings-backdrop" cardClassName="settings-page" onClose={onClose}>
+    <Dialog label={t('settings.title')} backdropClassName="settings-backdrop" cardClassName="settings-page" onClose={onClose}>
       <aside className="st-nav">
         <div className="st-nav-head">
-          <button type="button" className="micro-btn" aria-label="Ayarlardan çık" title="Geri dön (Esc)" onClick={onClose}>
+          <button
+            type="button"
+            className="micro-btn"
+            aria-label={t('settings.exitAria')}
+            title={t('settings.exitTitle')}
+            onClick={onClose}
+          >
             <ArrowLeft size={16} />
           </button>
-          <h1>Ayarlar</h1>
+          <h1>{t('settings.title')}</h1>
         </div>
         <div
           className="st-nav-list"
           role="tablist"
-          aria-label="Ayar bölümleri"
+          aria-label={t('settings.sectionsAria')}
           aria-orientation="vertical"
           onKeyDown={(e) => handleTabListKeys(e, true)}
         >
           {SECTION_GROUPS.map((group) => (
             <div key={group[0].id} className="st-nav-group" role="presentation">
-              {group.map(({ id, label, Icon }) => {
+              {group.map(({ id, labelKey, Icon }) => {
                 const selected = !query && section === id;
                 return (
                   <button
@@ -208,7 +217,7 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
                     onClick={() => openSection(id)}
                   >
                     <Icon size={16} />
-                    <span>{label}</span>
+                    <span>{t(labelKey)}</span>
                   </button>
                 );
               })}
@@ -225,8 +234,8 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
               type="text"
               data-autofocus
               spellCheck={false}
-              placeholder="Ayarlarda ara"
-              aria-label="Ayarlarda ara"
+              placeholder={t('settings.searchPh')}
+              aria-label={t('settings.searchAria')}
               value={search}
               onChange={(e) => setSearch(e.target.value)}
               onKeyDown={(e) => {
@@ -236,7 +245,12 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
               }}
             />
             {search && (
-              <button type="button" className="micro-btn" aria-label="Aramayı temizle" onClick={() => setSearch('')}>
+              <button
+                type="button"
+                className="micro-btn"
+                aria-label={t('settings.clearSearchAria')}
+                onClick={() => setSearch('')}
+              >
                 <X size={14} />
               </button>
             )}
@@ -248,7 +262,7 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
           id="settings-panel"
           role="tabpanel"
           aria-labelledby={query ? undefined : `settings-tab-${section}`}
-          aria-label={query ? 'Arama sonuçları' : undefined}
+          aria-label={query ? t('settings.searchResultsAria') : undefined}
         >
           {error && (
             <div className="modal-note" role="alert">
@@ -263,7 +277,7 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
             </SettingsQuery.Provider>
           </SettingsContext.Provider>
           {query && (
-            <p className="st-empty">“{query}” ile eşleşen ayar yok. Daha kısa bir sözcük deneyin.</p>
+            <p className="st-empty">{t('settings.noMatches', { query })}</p>
           )}
         </div>
       </div>

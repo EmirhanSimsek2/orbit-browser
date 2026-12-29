@@ -32,6 +32,9 @@ import {
   createDefaultAppearance,
   DEFAULT_CUSTOM_THEME,
   generateHarmoniousStops,
+  getPaletteLabel,
+  getStudioPresetLabel,
+  getWorkspaceIconLabel,
   ICON_COLOR_SWATCHES,
   LUCIDE_WORKSPACE_ICONS,
   MAX_AMBIENT_STOPS,
@@ -45,6 +48,7 @@ import {
 } from '../../shared/themeModel';
 import { trimIcon } from '../../shared/text';
 import { useActionRunner, useResolvedThemeMode } from '../hooks';
+import { useI18n } from '../i18n';
 import { Dialog } from './Dialog';
 import { handleTabListKeys } from '../tabListKeys';
 import { Switch } from './Switch';
@@ -92,6 +96,7 @@ export const WorkspaceModal: React.FC<WorkspaceModalProps> = ({
   onDeleteTemplate,
   onToast,
 }) => {
+  const { lang, t } = useI18n();
   const [activeTab, setActiveTab] = useState<'general' | 'theme'>(mode === 'edit' ? 'theme' : 'general');
   const [name, setName] = useState(workspace?.name || '');
   const [iconType, setIconType] = useState<WorkspaceIconType>(workspace?.iconType || 'lucide');
@@ -127,6 +132,8 @@ export const WorkspaceModal: React.FC<WorkspaceModalProps> = ({
   const dialStartRef = useRef<{ angle: number; stops: AmbientStop[] } | null>(null);
   const rafRef = useRef<number | null>(null);
   const pendingDragRef = useRef<(() => void) | null>(null);
+
+  const pct = (value: number) => (lang === 'tr' ? `%${value}` : `${value}%`);
 
   // Live preview the workspace appearance across the whole browser chrome
   useEffect(() => {
@@ -261,17 +268,17 @@ export const WorkspaceModal: React.FC<WorkspaceModalProps> = ({
   const handleSaveTemplateClick = async () => {
     const clean = templateName.trim();
     if (!clean) {
-      onToast('Şablon için bir ad yazın.');
+      onToast(t('ctrl.templateNameRequired'));
       return;
     }
-    await run('Tema şablonu kaydedilemedi.', async () => {
+    await run(t('wsModal.saveTemplateErr'), async () => {
       const res = await onSaveTemplate(clean, appearance);
       if (!res.ok) {
-        setError(res.error ? `Tema şablonu kaydedilemedi: ${res.error}` : 'Tema şablonu kaydedilemedi.');
+        setError(res.error ? t('wsModal.saveTemplateErrDetail', { error: res.error }) : t('wsModal.saveTemplateErr'));
         return;
       }
       setTemplateName('');
-      onToast(`"${clean}" tema şablonu kaydedildi.`);
+      onToast(t('wsModal.templateSavedToast', { name: clean }));
     });
   };
 
@@ -280,9 +287,9 @@ export const WorkspaceModal: React.FC<WorkspaceModalProps> = ({
     if (saving) return;
     setSaving(true);
     setConfirmDiscard(false);
-    await run('Alan kaydedilemedi.', async () => {
+    await run(t('wsModal.saveWsErr'), async () => {
       const saved = await onSave({
-        name: name.trim() || (ephemeral ? 'Gizli Alan' : 'Yeni Alan'),
+        name: name.trim() || t(ephemeral ? 'common.privateWorkspace' : 'common.newWorkspace'),
         iconType,
         icon: icon || 'compass',
         iconColor: iconType === 'lucide' ? iconColor : null,
@@ -324,16 +331,26 @@ export const WorkspaceModal: React.FC<WorkspaceModalProps> = ({
 
   return (
     <Dialog
-      label={mode === 'create' ? 'Yeni alan' : `${workspace?.name || 'Alan'} ayarları`}
+      label={
+        mode === 'create'
+          ? t('wsModal.createAria')
+          : t('wsModal.editAria', { name: workspace?.name || t('wsModal.fallbackName') })
+      }
       onClose={tryClose}
       onSubmit={(e) => void handleSubmit(e)}
     >
       <div className="modal-head">
         <h2>
           <WorkspaceIcon iconType={iconType} icon={icon} color={iconColor} size={18} />
-          {mode === 'create' ? 'Yeni Alan' : workspace?.name || 'Alan'}
+          {mode === 'create' ? t('common.newWorkspace') : workspace?.name || t('wsModal.fallbackName')}
         </h2>
-        <button type="button" className="micro-btn" aria-label="Pencereyi kapat" title="Kapat (Esc)" onClick={tryClose}>
+        <button
+          type="button"
+          className="micro-btn"
+          aria-label={t('wsModal.closeAria')}
+          title={t('drawer.closeTitle')}
+          onClick={tryClose}
+        >
           <X size={16} />
         </button>
       </div>
@@ -347,7 +364,7 @@ export const WorkspaceModal: React.FC<WorkspaceModalProps> = ({
           className={`modal-tab ${activeTab === 'general' ? 'active' : ''}`}
           onClick={() => setActiveTab('general')}
         >
-          <Sliders size={14} /> Genel & Oturum
+          <Sliders size={14} /> {t('wsModal.tabGeneral')}
         </button>
         <button
           type="button"
@@ -357,7 +374,7 @@ export const WorkspaceModal: React.FC<WorkspaceModalProps> = ({
           className={`modal-tab ${activeTab === 'theme' ? 'active' : ''}`}
           onClick={() => setActiveTab('theme')}
         >
-          <Palette size={14} /> Tema & Stüdyo
+          <Palette size={14} /> {t('wsModal.tabTheme')}
         </button>
       </div>
 
@@ -372,7 +389,7 @@ export const WorkspaceModal: React.FC<WorkspaceModalProps> = ({
           <>
             <div className="field">
               <label className="field-label" htmlFor={`${fieldId}-name`}>
-                Alan adı
+                {t('wsModal.nameLabel')}
               </label>
               <input
                 id={`${fieldId}-name`}
@@ -383,13 +400,13 @@ export const WorkspaceModal: React.FC<WorkspaceModalProps> = ({
                   setDirty(true);
                   setName(e.target.value);
                 }}
-                placeholder="Örn: Kişisel, İş, Araştırma..."
+                placeholder={t('wsModal.namePh')}
               />
             </div>
 
             <div className="field">
               <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between' }}>
-                <span className="field-label">İkon</span>
+                <span className="field-label">{t('wsModal.iconLabel')}</span>
                 <div className="segmented">
                   <button
                     type="button"
@@ -401,7 +418,7 @@ export const WorkspaceModal: React.FC<WorkspaceModalProps> = ({
                       if (!LUCIDE_WORKSPACE_ICONS.some((i) => i.id === icon)) setIcon('compass');
                     }}
                   >
-                    Sade İkon
+                    {t('wsModal.iconSimple')}
                   </button>
                   <button
                     type="button"
@@ -413,7 +430,7 @@ export const WorkspaceModal: React.FC<WorkspaceModalProps> = ({
                       if (LUCIDE_WORKSPACE_ICONS.some((i) => i.id === icon)) setIcon('🌿');
                     }}
                   >
-                    Emoji
+                    {t('wsModal.iconEmoji')}
                   </button>
                 </div>
               </div>
@@ -423,14 +440,15 @@ export const WorkspaceModal: React.FC<WorkspaceModalProps> = ({
                   <div className="icon-grid">
                     {LUCIDE_WORKSPACE_ICONS.map((item) => {
                       const isSel = icon === item.id;
+                      const iconLabel = getWorkspaceIconLabel(item.id, lang);
                       return (
                         <button
                           key={item.id}
                           type="button"
                           className={`icon-choice ${isSel ? 'selected' : ''}`}
-                          aria-label={item.label}
+                          aria-label={iconLabel}
                           aria-pressed={isSel}
-                          title={item.label}
+                          title={iconLabel}
                           onClick={() => {
                             setDirty(true);
                             setIcon(item.id);
@@ -448,19 +466,19 @@ export const WorkspaceModal: React.FC<WorkspaceModalProps> = ({
                   </div>
 
                   <div className="icon-color-bar">
-                    <span className="field-label">İkon rengi</span>
+                    <span className="field-label">{t('wsModal.iconColor')}</span>
                     <div className="ts-swatches">
                       <button
                         type="button"
                         className={`btn sm ${iconColor === null ? 'primary' : ''}`}
                         style={{ height: 24, padding: '0 9px', fontSize: 11 }}
-                        title="Tema rengini kullan"
+                        title={t('wsModal.autoTitle')}
                         onClick={() => {
                           setDirty(true);
                           setIconColor(null);
                         }}
                       >
-                        Otomatik
+                        {t('wsModal.auto')}
                       </button>
                       {ICON_COLOR_SWATCHES.map((hex) => (
                         <button
@@ -468,7 +486,7 @@ export const WorkspaceModal: React.FC<WorkspaceModalProps> = ({
                           type="button"
                           className={`ts-swatch ${iconColor === hex ? 'selected' : ''}`}
                           style={{ background: hex }}
-                          aria-label={`İkon rengi ${hex}`}
+                          aria-label={t('wsModal.iconColorAria', { hex })}
                           aria-pressed={iconColor === hex}
                           title={hex}
                           onClick={() => {
@@ -479,11 +497,11 @@ export const WorkspaceModal: React.FC<WorkspaceModalProps> = ({
                           {iconColor === hex && <Check size={11} style={{ color: '#000' }} />}
                         </button>
                       ))}
-                      <label className="ts-swatch ts-swatch-custom" title="Özel ikon rengi seç">
+                      <label className="ts-swatch ts-swatch-custom" title={t('wsModal.customIconColorTitle')}>
                         <Plus size={11} />
                         <input
                           type="color"
-                          aria-label="Özel ikon rengi"
+                          aria-label={t('wsModal.customIconColorAria')}
                           value={iconColor || '#a4c5ac'}
                           onChange={(e) => {
                             setDirty(true);
@@ -513,12 +531,12 @@ export const WorkspaceModal: React.FC<WorkspaceModalProps> = ({
                     ))}
                   </div>
                   <div style={{ display: 'flex', alignItems: 'center', gap: 8, marginTop: 4 }}>
-                    <span className="field-label">Özel emoji:</span>
+                    <span className="field-label">{t('wsModal.customEmoji')}</span>
                     <input
                       className="text-input"
                       style={{ width: 92, height: 30, textAlign: 'center' }}
                       value={icon}
-                      aria-label="Özel emoji"
+                      aria-label={t('wsModal.customEmojiAria')}
                       placeholder="✨"
                       onChange={(e) => {
                         setDirty(true);
@@ -534,16 +552,14 @@ export const WorkspaceModal: React.FC<WorkspaceModalProps> = ({
               <div>
                 <div className="setting-title" style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
                   <ShieldCheck size={14} style={{ color: 'var(--accent)' }} />
-                  Ayrı oturum (kendi girişleri ve çerezleri)
+                  {t('wsModal.isolatedTitle')}
                 </div>
-                <div className="setting-desc">
-                  Açıkken bu alandaki hesap girişleri diğer alanlardan tamamen bağımsız saklanır.
-                </div>
+                <div className="setting-desc">{t('wsModal.isolatedDesc')}</div>
               </div>
               <Switch
                 checked={isolated || ephemeral}
                 disabled={ephemeral}
-                label="Ayrı oturum"
+                label={t('wsModal.isolatedAria')}
                 onChange={() => {
                   setDirty(true);
                   setIsolated((v) => !v);
@@ -556,21 +572,19 @@ export const WorkspaceModal: React.FC<WorkspaceModalProps> = ({
                 <div>
                   <div className="setting-title" style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
                     <EyeOff size={14} style={{ color: 'var(--accent)' }} />
-                    Geçici gizli alan
+                    {t('wsModal.privateTitle')}
                   </div>
-                  <div className="setting-desc">
-                    Çerezler, izinler ve geçmiş yalnızca RAM'de tutulur; alan kapatılınca tamamen silinir.
-                  </div>
+                  <div className="setting-desc">{t('wsModal.privateDesc')}</div>
                 </div>
                 <Switch
                   checked={ephemeral}
-                  label="Geçici gizli alan"
+                  label={t('wsModal.privateAria')}
                   onChange={(next) => {
                     setDirty(true);
                     setEphemeral(next);
                     if (next) {
                       setIsolated(true);
-                      if (!name.trim()) setName('Gizli Alan');
+                      if (!name.trim()) setName(t('common.privateWorkspace'));
                       if (icon === 'compass') setIcon('eye-off');
                     }
                   }}
@@ -581,19 +595,17 @@ export const WorkspaceModal: React.FC<WorkspaceModalProps> = ({
             {mode === 'edit' && workspace && onClearPermissions && (
               <div className="setting-row">
                 <div>
-                  <div className="setting-title">Site izinlerini sıfırla</div>
-                  <div className="setting-desc">
-                    Bu alan için hatırlanan kamera, mikrofon, konum ve bildirim izin kararlarını temizler.
-                  </div>
+                  <div className="setting-title">{t('wsModal.resetPermsTitle')}</div>
+                  <div className="setting-desc">{t('wsModal.resetPermsDesc')}</div>
                 </div>
                 <button
                   type="button"
                   className="btn sm"
                   onClick={() =>
-                    void run('Site izinleri sıfırlanamadı.', () => onClearPermissions(workspace.id))
+                    void run(t('wsModal.resetPermsErr'), () => onClearPermissions(workspace.id))
                   }
                 >
-                  Sıfırla
+                  {t('common.reset')}
                 </button>
               </div>
             )}
@@ -602,22 +614,20 @@ export const WorkspaceModal: React.FC<WorkspaceModalProps> = ({
               <div className="setting-row">
                 <div>
                   <div className="setting-title">
-                    {isolated ? 'Bu alanın oturumunu temizle' : 'Ortak oturumu temizle'}
+                    {t(isolated ? 'wsModal.clearIsoTitle' : 'wsModal.clearSharedTitle')}
                   </div>
                   <div className="setting-desc">
-                    {isolated
-                      ? 'Yalnızca bu alandaki çerez ve önbelleği siler; onay istenir.'
-                      : 'Dikkat: Bu alan ortak oturum kullandığı için ortak oturumdaki diğer alanların çerezleri de temizlenir.'}
+                    {t(isolated ? 'wsModal.clearIsoDesc' : 'wsModal.clearSharedDesc')}
                   </div>
                 </div>
                 <button
                   type="button"
                   className="btn sm"
                   onClick={() =>
-                    void run('Oturum temizlenemedi.', () => onClearSession(workspace.id))
+                    void run(t('wsModal.clearSessionErr'), () => onClearSession(workspace.id))
                   }
                 >
-                  Temizle...
+                  {t('wsModal.clearEllipsis')}
                 </button>
               </div>
             )}
@@ -626,13 +636,13 @@ export const WorkspaceModal: React.FC<WorkspaceModalProps> = ({
           <>
             {/* Saved Theme Templates Library */}
             <div className="field">
-              <span className="field-label">Kaydedilmiş Tema Şablonları</span>
+              <span className="field-label">{t('wsModal.savedTemplates')}</span>
               <div style={{ display: 'flex', gap: 8, alignItems: 'center', flexWrap: 'wrap' }}>
                 <input
                   className="text-input"
                   style={{ flex: '1 1 200px', height: 34 }}
-                  aria-label="Tema şablonu adı"
-                  placeholder="Bu temaya ad ver (ör. Gece Odak, Sade Orman)..."
+                  aria-label={t('wsModal.templateNameAria')}
+                  placeholder={t('wsModal.templateNamePh')}
                   value={templateName}
                   onChange={(e) => setTemplateName(e.target.value)}
                   onKeyDown={(e) => {
@@ -643,7 +653,7 @@ export const WorkspaceModal: React.FC<WorkspaceModalProps> = ({
                   }}
                 />
                 <button type="button" className="btn sm" onClick={() => void handleSaveTemplateClick()}>
-                  <BookmarkPlus size={13} /> Şablon Kaydet
+                  <BookmarkPlus size={13} /> {t('wsModal.saveTemplateBtn')}
                 </button>
               </div>
               {themeTemplates.length > 0 && (
@@ -662,7 +672,7 @@ export const WorkspaceModal: React.FC<WorkspaceModalProps> = ({
                               stops: tpl.appearance.customTheme.stops.map((s) => ({ ...s })),
                             },
                           });
-                          onToast(`"${tpl.name}" şablonu uygulandı.`);
+                          onToast(t('wsModal.templateAppliedToast', { name: tpl.name }));
                         }}
                       >
                         <Sparkles size={11} style={{ color: 'var(--accent)' }} />
@@ -671,10 +681,10 @@ export const WorkspaceModal: React.FC<WorkspaceModalProps> = ({
                       <button
                         type="button"
                         className="del"
-                        aria-label={`${tpl.name} şablonunu sil`}
-                        title="Şablonu sil"
+                        aria-label={t('wsModal.deleteTemplateAria', { name: tpl.name })}
+                        title={t('wsModal.deleteTemplateTitle')}
                         onClick={() =>
-                          void run('Tema şablonu silinemedi.', () => onDeleteTemplate(tpl.id))
+                          void run(t('wsModal.deleteTemplateErr'), () => onDeleteTemplate(tpl.id))
                         }
                       >
                         <X size={11} />
@@ -687,13 +697,13 @@ export const WorkspaceModal: React.FC<WorkspaceModalProps> = ({
 
             {/* Mode + 7 Calm Ritim Palettes */}
             <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', flexWrap: 'wrap', gap: 10 }}>
-              <span className="field-label">Ritim Paleti & Mod</span>
+              <span className="field-label">{t('wsModal.paletteAndMode')}</span>
               <div className="segmented">
                 {(
                   [
-                    { id: 'dark', label: 'Koyu', Icon: Moon },
-                    { id: 'light', label: 'Açık', Icon: Sun },
-                    { id: 'system', label: 'Sistem', Icon: Monitor },
+                    { id: 'dark', label: t('wsModal.modeDark'), Icon: Moon },
+                    { id: 'light', label: t('wsModal.modeLight'), Icon: Sun },
+                    { id: 'system', label: t('wsModal.modeSystem'), Icon: Monitor },
                   ] as const
                 ).map(({ id, label, Icon }) => (
                   <button
@@ -744,7 +754,7 @@ export const WorkspaceModal: React.FC<WorkspaceModalProps> = ({
                         style={{ background: isLight ? p.accentLight : p.accentDark }}
                       />
                     </span>
-                    <span>{p.label}</span>
+                    <span>{getPaletteLabel(p.id, lang)}</span>
                   </button>
                 );
               })}
@@ -753,14 +763,12 @@ export const WorkspaceModal: React.FC<WorkspaceModalProps> = ({
             {/* Optional Ritim Theme Studio */}
             <div className="setting-row">
               <div>
-                <div className="setting-title">Ritim Tema Stüdyosu (Ortam ışığı & buzlu cam)</div>
-                <div className="setting-desc">
-                  Kapalıyken tamamen sakin mat Ritim yüzeyi kullanılır. Açıldığında çok noktalı ortam ışığı, ince gren ve özel renkler etkinleşir.
-                </div>
+                <div className="setting-title">{t('wsModal.studioTitle')}</div>
+                <div className="setting-desc">{t('wsModal.studioDesc')}</div>
               </div>
               <Switch
                 checked={ct.enabled}
-                label="Ritim Tema Stüdyosu"
+                label={t('wsModal.studioAria')}
                 onChange={() => {
                   setDirty(true);
                   setAppearance((prev) => ({
@@ -797,7 +805,7 @@ export const WorkspaceModal: React.FC<WorkspaceModalProps> = ({
                           <i key={s.id} style={{ background: s.color }} />
                         ))}
                       </span>
-                      <span>{preset.label}</span>
+                      <span>{getStudioPresetLabel(preset.id, lang)}</span>
                     </button>
                   ))}
                   <button
@@ -815,7 +823,7 @@ export const WorkspaceModal: React.FC<WorkspaceModalProps> = ({
                       }));
                     }}
                   >
-                    <RotateCcw size={12} /> Sıfırla
+                    <RotateCcw size={12} /> {t('common.reset')}
                   </button>
                 </div>
 
@@ -833,9 +841,9 @@ export const WorkspaceModal: React.FC<WorkspaceModalProps> = ({
                       <div className="ts-pad-modes">
                         {(
                           [
-                            { id: 'mesh', label: 'Mesh' },
-                            { id: 'aurora', label: 'Aurora' },
-                            { id: 'linear', label: 'Doğrusal' },
+                            { id: 'mesh', label: t('wsModal.modeMesh') },
+                            { id: 'aurora', label: t('wsModal.modeAurora') },
+                            { id: 'linear', label: t('wsModal.modeLinear') },
                           ] as { id: AmbientMode; label: string }[]
                         ).map((m) => (
                           <button
@@ -860,9 +868,9 @@ export const WorkspaceModal: React.FC<WorkspaceModalProps> = ({
                             top: `${stop.y}%`,
                             ['--orb-color' as string]: stop.color,
                           }}
-                          aria-label={`Işık ${idx + 1}: yatay %${stop.x}, dikey %${stop.y}`}
+                          aria-label={t('wsModal.orbAria', { n: idx + 1, x: stop.x, y: stop.y })}
                           aria-pressed={idx === safeIdx}
-                          title={`Işık ${idx + 1} (sürükle veya ok tuşları)`}
+                          title={t('wsModal.orbTitle', { n: idx + 1 })}
                           onClick={() => setSelectedOrbIdx(idx)}
                           onKeyDown={(e) => handleOrbKey(idx, e)}
                           onPointerDown={(e) => handleOrbPointerDown(idx, e)}
@@ -873,8 +881,8 @@ export const WorkspaceModal: React.FC<WorkspaceModalProps> = ({
                         <button
                           type="button"
                           className="micro-btn"
-                          aria-label="Işık noktası ekle (maks. 3)"
-                          title="Işık noktası ekle (maks. 3)"
+                          aria-label={t('wsModal.addOrb')}
+                          title={t('wsModal.addOrb')}
                           disabled={ct.stops.length >= MAX_AMBIENT_STOPS}
                           onClick={addStop}
                         >
@@ -883,8 +891,8 @@ export const WorkspaceModal: React.FC<WorkspaceModalProps> = ({
                         <button
                           type="button"
                           className="micro-btn"
-                          aria-label="Seçili noktayı kaldır"
-                          title="Seçili noktayı kaldır"
+                          aria-label={t('wsModal.removeOrb')}
+                          title={t('wsModal.removeOrb')}
                           disabled={ct.stops.length <= 1}
                           onClick={removeStop}
                         >
@@ -893,8 +901,8 @@ export const WorkspaceModal: React.FC<WorkspaceModalProps> = ({
                         <button
                           type="button"
                           className="micro-btn"
-                          aria-label="Uyumlu renk üret"
-                          title="Uyumlu renk üret"
+                          aria-label={t('wsModal.harmonious')}
+                          title={t('wsModal.harmonious')}
                           onClick={() =>
                             updateCustomTheme({ stops: generateHarmoniousStops(ct.stops.length) })
                           }
@@ -910,7 +918,7 @@ export const WorkspaceModal: React.FC<WorkspaceModalProps> = ({
                           key={hex}
                           type="button"
                           className={`ts-swatch ${activeStop?.color === hex ? 'selected' : ''}`}
-                          aria-label={`Işık rengi ${hex}`}
+                          aria-label={t('wsModal.orbColorAria', { hex })}
                           aria-pressed={activeStop?.color === hex}
                           style={{ background: hex }}
                           onClick={() => updateStop(safeIdx, { color: hex })}
@@ -918,11 +926,11 @@ export const WorkspaceModal: React.FC<WorkspaceModalProps> = ({
                           {activeStop?.color === hex && <Check size={11} style={{ color: '#000' }} />}
                         </button>
                       ))}
-                      <label className="ts-swatch ts-swatch-custom" title="Özel renk">
+                      <label className="ts-swatch ts-swatch-custom" title={t('wsModal.customColor')}>
                         <Plus size={11} />
                         <input
                           type="color"
-                          aria-label="Özel ışık rengi"
+                          aria-label={t('wsModal.customLightColorAria')}
                           value={activeStop?.color || '#486b51'}
                           onChange={(e) => updateStop(safeIdx, { color: e.target.value })}
                         />
@@ -934,13 +942,13 @@ export const WorkspaceModal: React.FC<WorkspaceModalProps> = ({
                         ref={dialRef}
                         className="ts-dial"
                         role="slider"
-                        aria-label="Işık açısı"
+                        aria-label={t('wsModal.angleAria')}
                         aria-valuemin={0}
                         aria-valuemax={360}
                         aria-valuenow={ct.angle}
-                        aria-valuetext={`${ct.angle} derece`}
+                        aria-valuetext={t('wsModal.angleValueText', { angle: ct.angle })}
                         tabIndex={0}
-                        title={`Açı: ${ct.angle}° (sürükle veya ok tuşları)`}
+                        title={t('wsModal.angleTitle', { angle: ct.angle })}
                         onKeyDown={handleDialKey}
                         onPointerDown={(e) => {
                           draggingDialRef.current = true;
@@ -973,12 +981,12 @@ export const WorkspaceModal: React.FC<WorkspaceModalProps> = ({
 
                       <div className="ts-slider-row" style={{ flex: 1 }}>
                         <div className="ts-slider-head">
-                          <span>Seçili ışık gücü</span>
-                          <span>%{stopStrength(activeStop)}</span>
+                          <span>{t('wsModal.orbStrength')}</span>
+                          <span>{pct(stopStrength(activeStop))}</span>
                         </div>
                         <input
                           type="range"
-                          aria-label="Seçili ışık gücü"
+                          aria-label={t('wsModal.orbStrength')}
                           min={0}
                           max={100}
                           value={stopStrength(activeStop)}
@@ -991,12 +999,12 @@ export const WorkspaceModal: React.FC<WorkspaceModalProps> = ({
                   <div className="ts-controls">
                     <div className="ts-slider-row">
                       <div className="ts-slider-head">
-                        <span>Ortam ışığı yoğunluğu</span>
-                        <span>%{ct.ambientOpacity}</span>
+                        <span>{t('wsModal.ambientOpacity')}</span>
+                        <span>{pct(ct.ambientOpacity)}</span>
                       </div>
                       <input
                         type="range"
-                        aria-label="Ortam ışığı yoğunluğu"
+                        aria-label={t('wsModal.ambientOpacity')}
                         min={0}
                         max={100}
                         value={ct.ambientOpacity}
@@ -1006,15 +1014,16 @@ export const WorkspaceModal: React.FC<WorkspaceModalProps> = ({
 
                     <div className="ts-slider-row">
                       <div className="ts-slider-head">
-                        <span>Cam opaklığı</span>
+                        <span>{t('wsModal.glassOpacity')}</span>
                         <span>
-                          %{ct.glassOpacity}
-                          {ct.glassOpacity < minGlassOpacity && ` (okunabilirlik için %${minGlassOpacity} uygulanıyor)`}
+                          {pct(ct.glassOpacity)}
+                          {ct.glassOpacity < minGlassOpacity &&
+                            t('wsModal.glassMinNote', { min: minGlassOpacity })}
                         </span>
                       </div>
                       <input
                         type="range"
-                        aria-label="Cam opaklığı"
+                        aria-label={t('wsModal.glassOpacity')}
                         min={25}
                         max={95}
                         value={ct.glassOpacity}
@@ -1024,12 +1033,12 @@ export const WorkspaceModal: React.FC<WorkspaceModalProps> = ({
 
                     <div className="ts-slider-row">
                       <div className="ts-slider-head">
-                        <span>Bulanıklık (Blur)</span>
+                        <span>{t('wsModal.blur')}</span>
                         <span>{ct.glassBlur} px</span>
                       </div>
                       <input
                         type="range"
-                        aria-label="Bulanıklık"
+                        aria-label={t('wsModal.blur')}
                         min={0}
                         max={40}
                         value={ct.glassBlur}
@@ -1039,12 +1048,12 @@ export const WorkspaceModal: React.FC<WorkspaceModalProps> = ({
 
                     <div className="ts-slider-row">
                       <div className="ts-slider-head">
-                        <span>Köşe yumuşaklığı</span>
+                        <span>{t('wsModal.radius')}</span>
                         <span>{ct.radius} px</span>
                       </div>
                       <input
                         type="range"
-                        aria-label="Köşe yumuşaklığı"
+                        aria-label={t('wsModal.radius')}
                         min={8}
                         max={28}
                         value={ct.radius}
@@ -1054,12 +1063,12 @@ export const WorkspaceModal: React.FC<WorkspaceModalProps> = ({
 
                     <div className="ts-slider-row">
                       <div className="ts-slider-head">
-                        <span>İnce buzlu doku (Gren)</span>
-                        <span>%{ct.grain}</span>
+                        <span>{t('wsModal.grain')}</span>
+                        <span>{pct(ct.grain)}</span>
                       </div>
                       <input
                         type="range"
-                        aria-label="İnce buzlu doku"
+                        aria-label={t('wsModal.grain')}
                         min={0}
                         max={100}
                         value={ct.grain}
@@ -1069,7 +1078,7 @@ export const WorkspaceModal: React.FC<WorkspaceModalProps> = ({
 
                     <div className="ts-color-picks">
                       <label className="ts-color-pill">
-                        <span>Vurgu</span>
+                        <span>{t('wsModal.accent')}</span>
                         <input
                           type="color"
                           value={ct.accent || '#486b51'}
@@ -1079,7 +1088,7 @@ export const WorkspaceModal: React.FC<WorkspaceModalProps> = ({
                         />
                       </label>
                       <label className="ts-color-pill">
-                        <span>Zemin</span>
+                        <span>{t('wsModal.background')}</span>
                         <input
                           type="color"
                           value={ct.bg || '#0f0f0f'}
@@ -1087,7 +1096,7 @@ export const WorkspaceModal: React.FC<WorkspaceModalProps> = ({
                         />
                       </label>
                       <label className="ts-color-pill">
-                        <span>Kart</span>
+                        <span>{t('wsModal.card')}</span>
                         <input
                           type="color"
                           value={ct.paper || '#1c1c1c'}
@@ -1104,14 +1113,14 @@ export const WorkspaceModal: React.FC<WorkspaceModalProps> = ({
       </div>
 
       {confirmDiscard && (
-        <div className="modal-foot" role="alertdialog" aria-label="Kaydedilmemiş değişiklikler">
-          <span>Kaydedilmemiş değişiklikler iptal edilsin mi?</span>
+        <div className="modal-foot" role="alertdialog" aria-label={t('wsModal.discardAria')}>
+          <span>{t('wsModal.discardPrompt')}</span>
           <div style={{ display: 'flex', gap: 8 }}>
             <button type="button" className="btn sm" autoFocus onClick={() => setConfirmDiscard(false)}>
-              Düzenlemeye dön
+              {t('wsModal.keepEditing')}
             </button>
             <button type="button" className="btn danger sm" onClick={onClose}>
-              Değişiklikleri at
+              {t('wsModal.discardChanges')}
             </button>
           </div>
         </div>
@@ -1124,21 +1133,21 @@ export const WorkspaceModal: React.FC<WorkspaceModalProps> = ({
               type="button"
               className="btn danger sm"
               onClick={() =>
-                void run('Alan silinemedi.', async () => {
+                void run(t('wsModal.deleteWsErr'), async () => {
                   if (await onDelete(workspace.id)) onClose();
                 })
               }
             >
-              <Trash2 size={13} /> Alanı Sil
+              <Trash2 size={13} /> {t('wsModal.deleteWsBtn')}
             </button>
           )}
         </div>
         <div style={{ display: 'flex', gap: 8 }}>
           <button type="button" className="btn" onClick={tryClose}>
-            İptal
+            {t('common.cancel')}
           </button>
           <button type="submit" className="btn primary" disabled={saving}>
-            {mode === 'create' ? 'Oluştur' : 'Kaydet'}
+            {t(mode === 'create' ? 'wsModal.createBtn' : 'common.save')}
           </button>
         </div>
       </div>

@@ -1,7 +1,8 @@
 import { safeStorage } from 'electron';
 import fs from 'node:fs';
 import path from 'node:path';
-import type { PasswordSummary } from '../shared/types';
+import { DEFAULT_UI_LANGUAGE, t } from '../shared/i18n';
+import type { PasswordSummary, UiLanguage } from '../shared/types';
 import { quarantineCorruptFile, readFileWithRetrySync, writeFileAtomicSync } from './fileUtils';
 import { createId } from './storage';
 import { isPrivateHost } from './urlUtils';
@@ -112,7 +113,10 @@ export class PasswordStore {
   /** For the user: why saved logins are missing or came from the backup. */
   notice: string | null = null;
 
-  constructor(dataDir: string) {
+  constructor(
+    dataDir: string,
+    private getLanguage: () => UiLanguage = () => DEFAULT_UI_LANGUAGE
+  ) {
     this.filePath = path.join(dataDir, 'passwords.json');
     this.backupPath = `${this.filePath}.bak`;
     this.load();
@@ -141,7 +145,7 @@ export class PasswordStore {
       if (file.status === 'missing') continue;
       if (file.status === 'unreadable') {
         console.error(`[PasswordStore] Could not read ${target}:`, file.error);
-        this.notice = 'Kayıtlı şifreler dosyası şu anda açılamıyor; şifreleriniz silinmedi, dosya açılınca geri gelir.';
+        this.notice = t(this.getLanguage(), 'pw.fileLockedNotice');
         return false;
       }
       const parsed = parsePasswordFile(file.raw);
@@ -157,8 +161,8 @@ export class PasswordStore {
     this.notice = !corrupt
       ? null
       : this.data.entries.length > 0
-        ? 'Kayıtlı şifreler dosyası bozulmuştu; şifreler yedekten geri yüklendi.'
-        : 'Kayıtlı şifreler dosyası bozuk olduğu için okunamadı; dosya silinmedi, kenara ayrıldı.';
+        ? t(this.getLanguage(), 'pw.corruptRecoveredNotice')
+        : t(this.getLanguage(), 'pw.corruptQuarantinedNotice');
     void this.encryptLegacyNotes();
     return true;
   }
@@ -393,22 +397,23 @@ export class PasswordStore {
     patch: { origin: string; username: string; password?: string; note?: string; totp?: string },
     options?: { overwrite?: boolean }
   ): Promise<{ ok: boolean; conflict?: boolean; error?: string }> {
+    const lang = this.getLanguage();
     if (!this.load([])) {
-      return { ok: false, error: 'Kayıtlı şifreler dosyası şu anda açılamıyor.' };
+      return { ok: false, error: t(lang, 'pw.fileLocked') };
     }
     const existing = this.data.entries.find((e) => e.id === id);
-    if (!existing) return { ok: false, error: 'Düzenlenecek şifre bulunamadı.' };
+    if (!existing) return { ok: false, error: t(lang, 'pw.notFound') };
 
     const validOrigin = toLoginOrigin(patch.origin);
     if (!validOrigin) {
-      return { ok: false, error: 'Geçersiz adres (yalnızca HTTPS veya yerel ağ adresleri desteklenir).' };
+      return { ok: false, error: t(lang, 'pw.invalidOrigin') };
     }
     const username = patch.username.trim();
     if (username.length > MAX_USERNAME_LENGTH) {
-      return { ok: false, error: 'Kullanıcı adı çok uzun.' };
+      return { ok: false, error: t(lang, 'pw.usernameTooLong') };
     }
     if (patch.password !== undefined && patch.password.length > MAX_PASSWORD_LENGTH) {
-      return { ok: false, error: 'Şifre çok uzun.' };
+      return { ok: false, error: t(lang, 'pw.passwordTooLong') };
     }
 
     const overwrite = options?.overwrite ?? false;
@@ -419,7 +424,7 @@ export class PasswordStore {
       return {
         ok: false,
         conflict: true,
-        error: 'Bu site ve kullanıcı adı için zaten kayıtlı başka bir şifre var.',
+        error: t(lang, 'pw.duplicate'),
       };
     }
 
@@ -434,7 +439,7 @@ export class PasswordStore {
     if (needsEncrypt) {
       try {
         if (!(await safeStorage.isAsyncEncryptionAvailable())) {
-          return { ok: false, error: 'Windows şifreleme hizmeti kullanılamıyor.' };
+          return { ok: false, error: t(lang, 'pw.encryptionUnavailable') };
         }
         if (patch.password) {
           encryptedPassword = (await safeStorage.encryptStringAsync(patch.password)).toString('base64');
@@ -452,7 +457,7 @@ export class PasswordStore {
           } else {
             const normalized = normalizeTotpInput(trimmedTotp);
             if (!normalized) {
-              return { ok: false, error: 'Geçersiz 2FA (TOTP) anahtarı veya otpauth:// adresi.' };
+              return { ok: false, error: t(lang, 'pw.invalidTotp') };
             }
             totpChange = {
               value: (await safeStorage.encryptStringAsync(normalized)).toString('base64'),
@@ -461,7 +466,7 @@ export class PasswordStore {
         }
       } catch (err) {
         console.error('[PasswordStore] Could not encrypt updated password:', err);
-        return { ok: false, error: 'Şifre şifrelenemedi.' };
+        return { ok: false, error: t(lang, 'pw.encryptFailed') };
       }
     } else {
       if (trimmedNote !== undefined) noteChange = { value: undefined };
@@ -504,17 +509,17 @@ export class PasswordStore {
           .map((e) => (e.id === id ? updated : e)),
       };
     });
-    if (missingHit) return { ok: false, error: 'Düzenlenecek şifre bulunamadı.' };
+    if (missingHit) return { ok: false, error: t(lang, 'pw.notFound') };
     if (conflictHit) {
       return {
         ok: false,
         conflict: true,
-        error: 'Bu site ve kullanıcı adı için zaten kayıtlı başka bir şifre var.',
+        error: t(lang, 'pw.duplicate'),
       };
     }
     return committed
       ? { ok: true }
-      : { ok: false, error: 'Şifre kaydedilemedi. Disk alanını ve izinleri kontrol edin.' };
+      : { ok: false, error: t(lang, 'pw.saveFailed') };
   }
 
   delete(id: string): boolean {
@@ -529,13 +534,14 @@ export class PasswordStore {
     items: ReadonlyArray<{ origin: string; username: string; password: string; note?: string; totp?: string }>,
     options?: { overwrite?: boolean; maxEntries?: number }
   ): Promise<PasswordBatchImportResult> {
+    const lang = this.getLanguage();
     if (!this.load([])) {
       return {
         ok: false,
         added: 0,
         updated: 0,
         skipped: 0,
-        error: 'Kayıtlı şifreler dosyası şu anda açılamıyor.',
+        error: t(lang, 'pw.fileLocked'),
       };
     }
 
@@ -551,7 +557,7 @@ export class PasswordStore {
         added: 0,
         updated: 0,
         skipped: 0,
-        error: 'Windows şifreleme hizmeti kullanılamıyor.',
+        error: t(lang, 'pw.encryptionUnavailable'),
       };
     }
 
@@ -650,7 +656,7 @@ export class PasswordStore {
         added: 0,
         updated: 0,
         skipped: 0,
-        error: 'Şifreler şifrelenemedi.',
+        error: t(lang, 'pw.encryptManyFailed'),
       };
     }
 
@@ -722,7 +728,7 @@ export class PasswordStore {
         added: 0,
         updated: 0,
         skipped: 0,
-        error: 'Şifreler dosyaya yazılamadı. Disk alanını ve izinleri kontrol edin.',
+        error: t(lang, 'pw.writeManyFailed'),
       };
     }
 

@@ -11,3 +11,4 @@ import './defaultBrowser.test';
 import './settings.test';
 import './clientCertificate.test';
 import './windowState.test';
+import './i18n.test';

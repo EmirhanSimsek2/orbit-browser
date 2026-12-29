@@ -21,6 +21,7 @@ import type {
   ViewportBounds,
   WorkspaceAppearance,
 } from '../shared/types';
+import { DEFAULT_UI_LANGUAGE, t } from '../shared/i18n';
 import { IPC } from '../shared/ipc';
 import { StorageEngine } from './storage';
 import { BrowserController } from './browserController';
@@ -58,14 +59,20 @@ app.userAgentFallback = CHROME_USER_AGENT;
 const errorLog = new ErrorLog(path.join(app.getPath('userData'), 'logs'));
 errorLog.captureConsoleErrors();
 
+function currentLang() {
+  return controller?.getLanguage() ?? DEFAULT_UI_LANGUAGE;
+}
+
 /** Without this a failed start leaves a process with no window and no message. */
 function failStartup(err: unknown): void {
   console.error('[Startup] Orbit could not start:', err);
+  const lang = currentLang();
   dialog.showErrorBox(
-    'Orbit açılamadı',
-    `Beklenmeyen bir hata oluştu. Sekmeleriniz ve ayarlarınız değiştirilmedi.\n\n${
-      err instanceof Error ? err.message : String(err)
-    }\n\nAyrıntılar: ${errorLog.filePath}`
+    t(lang, 'main.startupErrorTitle'),
+    t(lang, 'main.startupErrorBody', {
+      detail: err instanceof Error ? err.message : String(err),
+      logPath: errorLog.filePath,
+    })
   );
   app.exit(1);
 }
@@ -78,7 +85,7 @@ process.on('uncaughtException', (err) => {
   // The state is saved after every change, so keep the user's pages open instead of quitting
   console.error('[Main] Uncaught exception:', err);
   if (mainWindow && !mainWindow.isDestroyed()) {
-    mainWindow.webContents.send(IPC.TOAST_EVENT, 'Beklenmeyen bir hata oluştu. Ayrıntılar hata günlüğünde.');
+    mainWindow.webContents.send(IPC.TOAST_EVENT, t(currentLang(), 'main.unexpectedErrorToast'));
   }
 });
 process.on('unhandledRejection', (reason) => console.error('[Main] Unhandled rejection:', reason));
@@ -200,10 +207,8 @@ function createWindow(): void {
       mainWindow.webContents.reload();
       return;
     }
-    dialog.showErrorBox(
-      'Orbit arayüzü çalışmıyor',
-      'Arayüz art arda çöktü. Düzeniniz kaydedildi; Orbit kapatılacak, lütfen yeniden açın.'
-    );
+    const lang = currentLang();
+    dialog.showErrorBox(t(lang, 'main.uiCrashTitle'), t(lang, 'main.uiCrashBody'));
     closeWithoutAsking = true;
     mainWindow.close();
   });
@@ -327,8 +332,9 @@ function createWindow(): void {
   }
 }
 
-const SAFETY_SNAPSHOT_ERROR =
-  'Mevcut düzenin güvenlik yedeği alınamadı, bu yüzden işlem yapılmadı. Disk alanını kontrol edin.';
+function safetySnapshotError(): string {
+  return t(currentLang(), 'main.safetyBackupFailed');
+}
 
 /** For handlers that only take the id of something: anything but a string is refused. */
 function handleById<Result>(channel: string, handler: (id: string) => Result): void {
@@ -509,18 +515,19 @@ function registerIpc(): void {
   handleSecure(
     IPC.IMPORT_BOOKMARKS,
     async (source: 'file' | 'chrome' | 'edge' | 'brave') => {
+      const lang = currentLang();
       if (!controller || !mainWindow) {
-        return { ok: false, added: 0, skipped: 0, error: 'Hazır değil' };
+        return { ok: false, added: 0, skipped: 0, error: t(lang, 'common.notReady') };
       }
       try {
         let filePaths: string[];
         if (source === 'file') {
           const res = await dialog.showOpenDialog(mainWindow, {
-            title: 'Yer İmlerini İçe Aktar (HTML veya Chrome/Edge JSON)',
+            title: t(lang, 'main.importBookmarksTitle'),
             properties: ['openFile'],
             filters: [
-              { name: 'Yer İmleri (HTML / JSON)', extensions: ['html', 'htm', 'json'] },
-              { name: 'Tüm Dosyalar', extensions: ['*'] },
+              { name: t(lang, 'main.importBookmarksFilter'), extensions: ['html', 'htm', 'json'] },
+              { name: t(lang, 'common.allFiles'), extensions: ['*'] },
             ],
           });
           if (res.canceled || !res.filePaths[0]) {
@@ -534,19 +541,19 @@ function registerIpc(): void {
               ok: false,
               added: 0,
               skipped: 0,
-              error: 'Tarayıcı yer imi dosyası bulunamadı.',
+              error: t(lang, 'main.bookmarksSourceNotFound'),
             };
           }
           filePaths = detected.filePaths;
         }
 
-        const { items, duplicates, tooLarge } = readBookmarkFiles(filePaths);
+        const { items, duplicates, tooLarge } = readBookmarkFiles(filePaths, lang);
         if (tooLarge === filePaths.length) {
           return {
             ok: false,
             added: 0,
             skipped: 0,
-            error: 'Yer imi dosyası çok büyük (en fazla 32 MB).',
+            error: t(lang, 'main.bookmarksFileTooLarge'),
           };
         }
         if (items.length === 0) {
@@ -554,7 +561,7 @@ function registerIpc(): void {
             ok: false,
             added: 0,
             skipped: 0,
-            error: 'Dosyada geçerli yer imi bulunamadı.',
+            error: t(lang, 'main.bookmarksNoValid'),
           };
         }
         const { added, skipped, limitReached } = controller.importBookmarksFromList(items, null);
@@ -614,7 +621,7 @@ function registerIpc(): void {
         password: input.password === undefined ? undefined : requireString(input.password, 'password'),
         note: input.note === undefined ? undefined : requireString(input.note, 'note'),
         totp: input.totp === undefined ? undefined : requireString(input.totp, 'totp'),
-      }) ?? { ok: false, error: 'Hazır değil' }
+      }) ?? { ok: false, error: t(currentLang(), 'common.notReady') }
     );
   });
   handleSecure(
@@ -635,15 +642,16 @@ function registerIpc(): void {
       false
   );
   handleSecure(IPC.IMPORT_PASSWORDS, async () => {
+    const lang = currentLang();
     if (!controller || !mainWindow) {
-      return { ok: false, added: 0, updated: 0, skipped: 0, error: 'Hazır değil' };
+      return { ok: false, added: 0, updated: 0, skipped: 0, error: t(lang, 'common.notReady') };
     }
     const res = await dialog.showOpenDialog(mainWindow, {
-      title: 'Şifreleri İçe Aktar (Chrome / Edge / Brave / Firefox CSV)',
+      title: t(lang, 'main.importPasswordsTitle'),
       properties: ['openFile'],
       filters: [
-        { name: 'Şifre Dosyası (CSV)', extensions: ['csv'] },
-        { name: 'Tüm Dosyalar', extensions: ['*'] },
+        { name: t(lang, 'main.importPasswordsFilter'), extensions: ['csv'] },
+        { name: t(lang, 'common.allFiles'), extensions: ['*'] },
       ],
     });
     if (res.canceled || !res.filePaths[0]) {
@@ -652,41 +660,44 @@ function registerIpc(): void {
     return controller.importPasswordsFromCsv(res.filePaths[0]);
   });
   handleSecure(IPC.EXPORT_PASSWORDS_CSV, async () => {
-    if (!controller || !mainWindow) return { ok: false, error: 'Hazır değil' };
+    const lang = currentLang();
+    if (!controller || !mainWindow) return { ok: false, error: t(lang, 'common.notReady') };
     const d = new Date();
     const defaultName = `orbit-passwords-${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}.csv`;
     const res = await dialog.showSaveDialog(mainWindow, {
-      title: 'Şifreleri CSV Olarak Dışa Aktar',
+      title: t(lang, 'main.exportPasswordsCsvTitle'),
       defaultPath: defaultName,
-      filters: [{ name: 'CSV Dosyası', extensions: ['csv'] }],
+      filters: [{ name: t(lang, 'main.csvFileFilter'), extensions: ['csv'] }],
     });
     if (res.canceled || !res.filePath) return { ok: false, cancelled: true };
     return controller.exportPasswordsToCsv(res.filePath);
   });
   handleSecure(IPC.EXPORT_PASSWORDS_ENCRYPTED, async (passphrase: string) => {
-    if (!controller || !mainWindow) return { ok: false, error: 'Hazır değil' };
+    const lang = currentLang();
+    if (!controller || !mainWindow) return { ok: false, error: t(lang, 'common.notReady') };
     const pass = requireString(passphrase, 'passphrase');
     const d = new Date();
     const defaultName = `orbit-passwords-${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}.orbitpw`;
     const res = await dialog.showSaveDialog(mainWindow, {
-      title: 'Şifreli Şifre Yedeği Kaydet',
+      title: t(lang, 'main.exportPasswordsEncTitle'),
       defaultPath: defaultName,
-      filters: [{ name: 'Orbit Şifreli Yedek', extensions: ['orbitpw'] }],
+      filters: [{ name: t(lang, 'main.orbitPwBackupFilter'), extensions: ['orbitpw'] }],
     });
     if (res.canceled || !res.filePath) return { ok: false, cancelled: true };
     return controller.exportPasswordsToEncryptedFile(res.filePath, pass);
   });
   handleSecure(IPC.IMPORT_PASSWORDS_ENCRYPTED, async (passphrase: string) => {
+    const lang = currentLang();
     if (!controller || !mainWindow) {
-      return { ok: false, added: 0, updated: 0, skipped: 0, error: 'Hazır değil' };
+      return { ok: false, added: 0, updated: 0, skipped: 0, error: t(lang, 'common.notReady') };
     }
     const pass = requireString(passphrase, 'passphrase');
     const res = await dialog.showOpenDialog(mainWindow, {
-      title: 'Şifreli Orbit Şifre Yedeğini İçe Aktar',
+      title: t(lang, 'main.importPasswordsEncTitle'),
       properties: ['openFile'],
       filters: [
-        { name: 'Orbit Şifreli Yedek', extensions: ['orbitpw', 'json'] },
-        { name: 'Tüm Dosyalar', extensions: ['*'] },
+        { name: t(lang, 'main.orbitPwBackupFilter'), extensions: ['orbitpw', 'json'] },
+        { name: t(lang, 'common.allFiles'), extensions: ['*'] },
       ],
     });
     if (res.canceled || !res.filePaths[0]) {
@@ -710,7 +721,7 @@ function registerIpc(): void {
   );
   handleById(IPC.COPY_PASSWORD_TOTP, (id) => controller?.copyPasswordTotp(id) ?? 'failed');
   handleSecure(IPC.AUDIT_PASSWORDS, (checkBreaches?: boolean) =>
-    controller?.auditPasswords(Boolean(checkBreaches)) ?? { ok: false, error: 'Hazır değil' }
+    controller?.auditPasswords(Boolean(checkBreaches)) ?? { ok: false, error: t(currentLang(), 'common.notReady') }
   );
   handleSecure(IPC.SHOW_ACTIVE_TAB_PASSWORDS, () => {
     controller?.showActiveTabPasswords();
@@ -769,7 +780,7 @@ function registerIpc(): void {
   handleSecure(IPC.CHOOSE_DOWNLOAD_DIRECTORY, async () => {
     if (!controller || !mainWindow) return false;
     const res = await dialog.showOpenDialog(mainWindow, {
-      title: 'İndirme Klasörünü Seç',
+      title: t(currentLang(), 'main.chooseDownloadDirTitle'),
       defaultPath: controller.getDownloadDirectory(),
       properties: ['openDirectory', 'createDirectory'],
     });
@@ -796,8 +807,8 @@ function registerIpc(): void {
   );
   handleSecure(IPC.GET_MEMORY_STATS, () => controller?.getMemoryStats());
   handleSecure(IPC.GET_DEFAULT_BROWSER_STATUS, () => getDefaultBrowserStatus());
-  handleSecure(IPC.OPEN_DEFAULT_BROWSER_SETTINGS, () => registerAndOpenDefaultBrowserSettings());
-  handleSecure(IPC.REPAIR_DEFAULT_BROWSER, () => repairDefaultBrowser());
+  handleSecure(IPC.OPEN_DEFAULT_BROWSER_SETTINGS, () => registerAndOpenDefaultBrowserSettings(currentLang()));
+  handleSecure(IPC.REPAIR_DEFAULT_BROWSER, () => repairDefaultBrowser(currentLang()));
 
   // Snapshots & Export/Import
   handleSecure(IPC.LIST_SNAPSHOTS, () => storage?.listSnapshots() ?? []);
@@ -809,13 +820,14 @@ function registerIpc(): void {
     );
   });
   handleById(IPC.RESTORE_SNAPSHOT, async (filename) => {
-    if (!storage || !controller || !mainWindow) return { ok: false, error: 'Hazır değil' };
+    const lang = currentLang();
+    if (!storage || !controller || !mainWindow) return { ok: false, error: t(lang, 'common.notReady') };
     const confirm = await dialog.showMessageBox(mainWindow, {
       type: 'question',
-      title: 'Yedeği Geri Yükle',
-      message: 'Seçilen yedek geri yüklensin mi?',
-      detail: 'Mevcut düzeniniz geri yükleme öncesinde otomatik olarak yedeklenir.',
-      buttons: ['Geri Yükle', 'İptal'],
+      title: t(lang, 'main.restoreSnapshotTitle'),
+      message: t(lang, 'main.restoreSnapshotMessage'),
+      detail: t(lang, 'main.restoreSnapshotDetail'),
+      buttons: [t(lang, 'common.restore'), t(lang, 'common.cancel')],
       defaultId: 1,
       cancelId: 1,
       noLink: true,
@@ -823,9 +835,9 @@ function registerIpc(): void {
     if (confirm.response !== 0) return { ok: false };
 
     const restored = storage.readSnapshot(filename);
-    if (!restored) return { ok: false, error: 'Bu yedek okunamadı veya bozuk.' };
+    if (!restored) return { ok: false, error: t(lang, 'main.restoreSnapshotCorrupt') };
     if (!storage.createSnapshot(controller.toPersistedState(), 'before-restore')) {
-      return { ok: false, error: SAFETY_SNAPSHOT_ERROR };
+      return { ok: false, error: safetySnapshotError() };
     }
     controller.replaceState(restored);
     return { ok: true };
@@ -834,15 +846,16 @@ function registerIpc(): void {
   handleById(
     IPC.DELETE_SNAPSHOT,
     (filename) =>
-      controller?.confirmAndDeleteSnapshot(filename) ?? { ok: false, error: 'Hazır değil' }
+      controller?.confirmAndDeleteSnapshot(filename) ?? { ok: false, error: t(currentLang(), 'common.notReady') }
   );
 
   handleSecure(IPC.EXPORT_BACKUP, async () => {
     if (!storage || !controller || !mainWindow) return { ok: false };
+    const lang = currentLang();
     const d = new Date();
     const defaultName = `orbit-backup-${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}.json`;
     const res = await dialog.showSaveDialog(mainWindow, {
-      title: 'Orbit Yedeğini Dışa Aktar',
+      title: t(lang, 'main.exportBackupTitle'),
       defaultPath: defaultName,
       filters: [{ name: 'Orbit Backup JSON', extensions: ['json'] }],
     });
@@ -852,29 +865,33 @@ function registerIpc(): void {
       return { ok: true, filePath: res.filePath };
     } catch (err) {
       console.error('Backup export failed:', err);
-      return { ok: false, error: 'Yedek dosyası yazılamadı. Klasör iznini ve disk alanını kontrol edin.' };
+      return { ok: false, error: t(lang, 'main.exportBackupWriteFailed') };
     }
   });
 
   handleSecure(IPC.IMPORT_BACKUP, async () => {
-    if (!storage || !controller || !mainWindow) return { ok: false, error: 'Hazır değil' };
+    const lang = currentLang();
+    if (!storage || !controller || !mainWindow) return { ok: false, error: t(lang, 'common.notReady') };
     const res = await dialog.showOpenDialog(mainWindow, {
-      title: 'Orbit Yedeğini İçe Aktar',
+      title: t(lang, 'main.importBackupTitle'),
       properties: ['openFile'],
       filters: [{ name: 'Orbit Backup JSON', extensions: ['json'] }],
     });
     if (res.canceled || !res.filePaths[0]) return { ok: false };
     const imported = storage.importFromFile(res.filePaths[0]);
     if (!imported) {
-      return { ok: false, error: 'Geçersiz veya bozuk yedek dosyası.' };
+      return { ok: false, error: t(lang, 'main.importBackupInvalid') };
     }
 
     const confirm = await dialog.showMessageBox(mainWindow, {
       type: 'question',
-      title: 'Yedeği İçe Aktar',
-      message: `${imported.workspaces.length} alan ve ${imported.tabs.length} sekme içe aktarılsın mı?`,
-      detail: 'Mevcut düzeniniz içe aktarma öncesinde otomatik olarak yedeklenir.',
-      buttons: ['İçe Aktar', 'İptal'],
+      title: t(lang, 'main.importBackupConfirmTitle'),
+      message: t(lang, 'main.importBackupConfirmMessage', {
+        workspaces: imported.workspaces.length,
+        tabs: imported.tabs.length,
+      }),
+      detail: t(lang, 'main.importBackupConfirmDetail'),
+      buttons: [t(lang, 'common.import'), t(lang, 'common.cancel')],
       defaultId: 1,
       cancelId: 1,
       noLink: true,
@@ -882,7 +899,7 @@ function registerIpc(): void {
     if (confirm.response !== 0) return { ok: false };
 
     if (!storage.createSnapshot(controller.toPersistedState(), 'before-import')) {
-      return { ok: false, error: SAFETY_SNAPSHOT_ERROR };
+      return { ok: false, error: safetySnapshotError() };
     }
     controller.replaceState(imported);
     return { ok: true };
@@ -899,7 +916,10 @@ function registerIpc(): void {
 
 if (gotLock) {
   // Never send a Windows-store client certificate without asking the user; app-level covers popups too
-  app.on('select-client-certificate', createClientCertificateHandler(() => mainWindow));
+  app.on(
+    'select-client-certificate',
+    createClientCertificateHandler(() => mainWindow, { getLanguage: currentLang })
+  );
 
   pendingLaunchUrls = extractLaunchUrls(process.argv, {
     isPackaged: app.isPackaged,

@@ -5,7 +5,8 @@ import {
   type MenuItemConstructorOptions,
   type WebContents,
 } from 'electron';
-import type { PasswordAccountOption, Tab, TabFolder, Workspace } from '../shared/types';
+import { DEFAULT_UI_LANGUAGE, t } from '../shared/i18n';
+import type { PasswordAccountOption, Tab, TabFolder, UiLanguage, Workspace } from '../shared/types';
 import { isAllowedExternalScheme, sanitizePageUrl } from './urlUtils';
 
 /** Windows reads `&` in a menu label as "underline the next letter". */
@@ -19,7 +20,8 @@ export function showWebPageContextMenu(
   savedAccounts: PasswordAccountOption[] = [],
   fillAccount: (entryId: string) => void = () => undefined,
   generatePassword?: () => void,
-  downloadImage: (url: string) => void = (url) => wc.downloadURL(url)
+  downloadImage: (url: string) => void = (url) => wc.downloadURL(url),
+  lang: UiLanguage = DEFAULT_UI_LANGUAGE
 ): void {
   const items: MenuItemConstructorOptions[] = [];
 
@@ -34,7 +36,7 @@ export function showWebPageContextMenu(
     // The dictionary is a file on disk, so a private workspace must not write to it
     if (wc.session.isPersistent()) {
       items.push({
-        label: menuText(`"${params.misspelledWord}" sözlüğe ekle`),
+        label: menuText(t(lang, 'menu.page.addToDictionary', { word: params.misspelledWord })),
         click: () => wc.session.addWordToSpellCheckerDictionary(params.misspelledWord),
       });
     }
@@ -46,21 +48,21 @@ export function showWebPageContextMenu(
     const safeHttp = sanitizePageUrl(params.linkURL);
     if (safeHttp) {
       items.push({
-        label: 'Bağlantıyı Yeni Sekmede Aç',
+        label: t(lang, 'menu.page.openLinkNewTab'),
         click: () => openUrlInTab(safeHttp, false),
       });
       items.push({
-        label: 'Bağlantıyı Kopyala',
+        label: t(lang, 'menu.page.copyLink'),
         click: () => clipboard.writeText(safeHttp),
       });
       items.push({ type: 'separator' });
     } else if (isAllowedExternalScheme(params.linkURL)) {
       items.push({
-        label: 'Harici Uygulamada Aç',
+        label: t(lang, 'menu.page.openExternal'),
         click: () => openExternalUrl(params.linkURL),
       });
       items.push({
-        label: 'Adresi Kopyala',
+        label: t(lang, 'menu.page.copyAddress'),
         click: () => clipboard.writeText(params.linkURL),
       });
       items.push({ type: 'separator' });
@@ -72,15 +74,15 @@ export function showWebPageContextMenu(
     const safeImg = sanitizePageUrl(params.srcURL);
     if (safeImg) {
       items.push({
-        label: 'Resmi Yeni Sekmede Aç',
+        label: t(lang, 'menu.page.openImageNewTab'),
         click: () => openUrlInTab(safeImg, true),
       });
       items.push({
-        label: 'Resmi Kaydet...',
+        label: t(lang, 'menu.page.saveImage'),
         click: () => downloadImage(safeImg),
       });
       items.push({
-        label: 'Resim Adresini Kopyala',
+        label: t(lang, 'menu.page.copyImageAddress'),
         click: () => clipboard.writeText(safeImg),
       });
       items.push({ type: 'separator' });
@@ -91,9 +93,9 @@ export function showWebPageContextMenu(
   if (savedAccounts.length > 0 || generatePassword) {
     if (savedAccounts.length > 0) {
       items.push({
-        label: 'Kayıtlı Şifreyi Doldur',
+        label: t(lang, 'menu.page.fillSavedPassword'),
         submenu: savedAccounts.map(({ id, username, origin, isSubdomain }) => {
-          const base = username || 'Kullanıcı adı yok';
+          const base = username || t(lang, 'common.noUsername');
           const label =
             isSubdomain && origin ? `${base} (${origin.replace(/^https:\/\//, '')})` : base;
           return {
@@ -105,7 +107,7 @@ export function showWebPageContextMenu(
     }
     if (generatePassword) {
       items.push({
-        label: 'Güçlü Şifre Oluştur ve Doldur',
+        label: menuText(t(lang, 'menu.page.generatePassword')),
         click: () => generatePassword(),
       });
     }
@@ -115,15 +117,15 @@ export function showWebPageContextMenu(
   // 5. Editing actions (Cut / Copy / Paste / Select All)
   if (params.isEditable) {
     items.push(
-      { label: 'Kes', enabled: params.editFlags.canCut, click: () => wc.cut() },
-      { label: 'Kopyala', enabled: params.editFlags.canCopy, click: () => wc.copy() },
-      { label: 'Yapıştır', enabled: params.editFlags.canPaste, click: () => wc.paste() },
-      { label: 'Tümünü Seç', enabled: params.editFlags.canSelectAll, click: () => wc.selectAll() },
+      { label: t(lang, 'menu.page.cut'), enabled: params.editFlags.canCut, click: () => wc.cut() },
+      { label: t(lang, 'menu.page.copy'), enabled: params.editFlags.canCopy, click: () => wc.copy() },
+      { label: t(lang, 'menu.page.paste'), enabled: params.editFlags.canPaste, click: () => wc.paste() },
+      { label: t(lang, 'menu.page.selectAll'), enabled: params.editFlags.canSelectAll, click: () => wc.selectAll() },
       { type: 'separator' }
     );
   } else if (params.selectionText) {
     items.push(
-      { label: 'Kopyala', click: () => wc.copy() },
+      { label: t(lang, 'menu.page.copy'), click: () => wc.copy() },
       { type: 'separator' }
     );
   }
@@ -131,19 +133,19 @@ export function showWebPageContextMenu(
   // 6. Navigation & DevTools
   items.push(
     {
-      label: 'Geri',
+      label: t(lang, 'menu.page.back'),
       enabled: wc.navigationHistory.canGoBack(),
       click: () => wc.navigationHistory.goBack(),
     },
     {
-      label: 'İleri',
+      label: t(lang, 'menu.page.forward'),
       enabled: wc.navigationHistory.canGoForward(),
       click: () => wc.navigationHistory.goForward(),
     },
-    { label: 'Yenile', click: () => wc.reload() },
-    { label: 'Yazdır...', click: () => wc.print({ silent: false, printBackground: true }) },
+    { label: t(lang, 'menu.page.reload'), click: () => wc.reload() },
+    { label: t(lang, 'menu.page.print'), click: () => wc.print({ silent: false, printBackground: true }) },
     { type: 'separator' },
-    { label: 'İncele (DevTools)', click: () => wc.inspectElement(params.x, params.y) }
+    { label: t(lang, 'menu.page.inspect'), click: () => wc.inspectElement(params.x, params.y) }
   );
 
   Menu.buildFromTemplate(items).popup();
@@ -166,34 +168,35 @@ export function showTabContextMenuPopup(
     setFolder: (folderId: string | null) => void;
     moveToWorkspace: (wsId: string) => void;
     close: () => void;
-  }
+  },
+  lang: UiLanguage = DEFAULT_UI_LANGUAGE
 ): void {
   const template: MenuItemConstructorOptions[] = [
     {
-      label: inSplitView ? 'Bölünmüş Ekranı Kapat' : 'Bölünmüş Ekranda Aç',
+      label: t(lang, inSplitView ? 'menu.tab.closeSplit' : 'menu.tab.openSplit'),
       click: actions.toggleSplit,
     },
     { type: 'separator' },
     {
-      label: tab.essential ? 'Essentials\'tan Çıkar' : 'Essentials\'a Ekle (Tüm Alanlarda Sabit)',
+      label: t(lang, tab.essential ? 'menu.tab.removeEssential' : 'menu.tab.addEssential'),
       click: actions.toggleEssential,
     },
   ];
 
   if (!tab.essential) {
     template.push({
-      label: tab.pinned ? 'Sabitlemeyi Kaldır' : 'Sekmeyi Sabitle',
+      label: t(lang, tab.pinned ? 'menu.tab.unpin' : 'menu.tab.pin'),
       click: actions.togglePin,
     });
   }
 
   template.push(
     {
-      label: 'Sekmeyi Çoğalt',
+      label: t(lang, 'menu.tab.duplicate'),
       click: actions.duplicate,
     },
     {
-      label: tab.muted ? 'Sesi Aç' : 'Sekmeyi Sessize Al',
+      label: t(lang, tab.muted ? 'menu.tab.unmute' : 'menu.tab.mute'),
       click: actions.toggleMute,
     }
   );
@@ -201,12 +204,12 @@ export function showTabContextMenuPopup(
   if (tab.url) {
     if (isAwake) {
       template.push({
-        label: 'Sekmeyi Uyut (RAM Tasarrufu)',
+        label: t(lang, 'menu.tab.sleep'),
         click: actions.sleep,
       });
     } else {
       template.push({
-        label: 'Sekmeyi Uyandır',
+        label: t(lang, 'menu.tab.wake'),
         click: actions.wake,
       });
     }
@@ -222,16 +225,16 @@ export function showTabContextMenuPopup(
     if (tab.folderId) {
       folderItems.push(
         { type: 'separator' },
-        { label: 'Klasörden Çıkar', click: () => actions.setFolder(null) }
+        { label: t(lang, 'menu.tab.removeFromFolder'), click: () => actions.setFolder(null) }
       );
     }
-    template.push({ type: 'separator' }, { label: 'Klasöre Taşı', submenu: folderItems });
+    template.push({ type: 'separator' }, { label: t(lang, 'menu.tab.moveToFolder'), submenu: folderItems });
   }
 
   if (!tab.essential && otherWorkspaces.length > 0) {
     template.push({ type: 'separator' });
     template.push({
-      label: 'Başka Alana Taşı',
+      label: t(lang, 'menu.tab.moveToWorkspace'),
       submenu: otherWorkspaces.map((ws) => ({
         label: menuText(ws.iconType === 'emoji' ? `${ws.icon} ${ws.name}` : ws.name),
         click: () => actions.moveToWorkspace(ws.id),
@@ -242,7 +245,7 @@ export function showTabContextMenuPopup(
   template.push(
     { type: 'separator' },
     {
-      label: 'Sekmeyi Kapat',
+      label: t(lang, 'menu.tab.close'),
       click: actions.close,
     }
   );
@@ -259,25 +262,26 @@ export function showWorkspaceContextMenuPopup(
     clearPermissions: () => void;
     clearSession: () => void;
     deleteWorkspace: () => void;
-  }
+  },
+  lang: UiLanguage = DEFAULT_UI_LANGUAGE
 ): void {
   const template: MenuItemConstructorOptions[] = [
     {
-      label: menuText('Alan & Tema Stüdyosu'),
+      label: menuText(t(lang, 'menu.ws.editStudio')),
       click: actions.edit,
     },
     {
-      label: 'Bu Alandaki Pasif Sekmeleri Uyut',
+      label: t(lang, 'menu.ws.sleepInactive'),
       click: actions.sleepWorkspaceTabs,
     },
     {
-      label: 'Site İzinlerini Sıfırla',
+      label: t(lang, 'menu.ws.resetPermissions'),
       click: actions.clearPermissions,
     },
     {
-      label: ws.isolated
-        ? 'Bu Alanın Çerez ve Oturumunu Temizle...'
-        : 'Ortak Oturum Çerezlerini Temizle...',
+      label: menuText(
+        t(lang, ws.isolated ? 'menu.ws.clearIsolatedSession' : 'menu.ws.clearSharedSession')
+      ),
       click: actions.clearSession,
     },
   ];
@@ -286,9 +290,7 @@ export function showWorkspaceContextMenuPopup(
     template.push(
       { type: 'separator' },
       {
-        label: ws.ephemeral
-          ? 'Gizli Alanı Kapat...'
-          : 'Alanı Sil (Önce Otomatik Yedeklenir)...',
+        label: t(lang, ws.ephemeral ? 'menu.ws.closePrivate' : 'menu.ws.delete'),
         click: actions.deleteWorkspace,
       }
     );

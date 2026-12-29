@@ -197,7 +197,7 @@ test('O5: save-dialog downloads are capped at 10 per 30 s per partition with one
     assert.equal(fire(part1, 'a10.bin'), true);
     assert.equal(fire(part1, 'a11.bin'), true);
     assert.equal(c.getState().downloads.length, 10);
-    assert.deepEqual(log.toasts, ['Bu site çok fazla indirme başlattı, fazlası engellendi.']);
+    assert.deepEqual(log.toasts, ['This site started too many downloads; additional ones were blocked.']);
 
     // Partition 2 is not blocked
     assert.equal(fire(part2, 'b0.bin'), false);
@@ -265,7 +265,7 @@ test('O5: user-started downloads (retry and context-menu save) bypass the save-d
     assert.equal(fire(partition, 'https://files.example/report.zip', 'report.zip').prevented, true);
     assert.equal(fire(partition, 'https://files.example/another.bin', 'another.bin').prevented, true);
 
-    // Context-menu "Resmi Kaydet..." also bypasses the limit once (including across a redirect)
+    // Context-menu "Save Image..." also bypasses the limit once (including across a redirect)
     wc.emit('context-menu', {}, {
       mediaType: 'image',
       srcURL: 'https://files.example/pic.png',
@@ -273,7 +273,7 @@ test('O5: user-started downloads (retry and context-menu save) bypass the save-d
       x: 0,
       y: 0,
     });
-    const saveImageItem = stub.menu.find((item) => item.label === 'Resmi Kaydet...') as
+    const saveImageItem = stub.menu.find((item) => item.label === 'Save Image...') as
       | { click?: () => void }
       | undefined;
     assert.ok(saveImageItem?.click);
@@ -302,7 +302,7 @@ test('O5: user-started downloads (retry and context-menu save) bypass the save-d
       x: 0,
       y: 0,
     });
-    const staleItem = stub.menu.find((item) => item.label === 'Resmi Kaydet...') as
+    const staleItem = stub.menu.find((item) => item.label === 'Save Image...') as
       | { click?: () => void }
       | undefined;
     staleItem!.click!();
@@ -377,8 +377,8 @@ test('remembered site permissions are listed per workspace and can be forgotten 
     assert.deepEqual(
       list.map(({ origin, label, allowed }) => ({ origin, label, allowed })),
       [
-        { origin: 'https://meet.example', label: 'Kamera', allowed: true },
-        { origin: 'https://meet.example', label: 'Konum Bilgisi', allowed: false },
+        { origin: 'https://meet.example', label: 'Camera', allowed: true },
+        { origin: 'https://meet.example', label: 'Location', allowed: false },
       ]
     );
     assert.deepEqual(c.getSitePermissions(other.id), []);
@@ -388,7 +388,7 @@ test('remembered site permissions are listed per workspace and can be forgotten 
 
     const reloads = wc.reloads;
     c.removeSitePermission(wsId, list[0].id);
-    assert.deepEqual(c.getSitePermissions(wsId).map((p) => p.label), ['Konum Bilgisi']);
+    assert.deepEqual(c.getSitePermissions(wsId).map((p) => p.label), ['Location']);
     assert.equal(wc.reloads, reloads + 1, 'a running camera stops');
     const saved = fs.readFileSync(path.join(stub.userData, 'permissions.json'), 'utf8');
     assert.equal(saved.includes('media:video'), false);

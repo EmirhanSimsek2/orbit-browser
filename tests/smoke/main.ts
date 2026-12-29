@@ -202,7 +202,7 @@ test('sharing the screen shows the picker, and the choice reaches the page', asy
   const button = (label: string) =>
     until(label, () =>
       shell.executeJavaScript(`(() => {
-        const card = document.querySelector('[aria-label="Ekran Paylaşımı"]');
+        const card = document.querySelector('[aria-label="Screen Sharing"]');
         if (!card) return false;
         card.querySelector('input[type=radio]')?.click();
         const b = [...card.querySelectorAll('button')].find((x) => x.textContent.trim() === '${label}' && !x.disabled);
@@ -212,11 +212,11 @@ test('sharing the screen shows the picker, and the choice reaches the page', asy
     );
 
   const refused = share('() => "shared"');
-  await button('İptal');
+  await button('Cancel');
   assert.notEqual(await refused, 'shared');
 
   const accepted = share('(s) => s.getVideoTracks()[0].readyState');
-  await button('Paylaş');
+  await button('Share');
   assert.equal(await accepted, 'live');
   assert.equal((await state()).tabs.find((t) => t.id === tab.id)?.mediaGrants?.[0].kind, 'screen');
   await wc.executeJavaScript('location.reload()');
@@ -254,12 +254,12 @@ test('the sidebar works with the keyboard: arrow keys, folder rename, deleting o
 
   const history = () => orbit<Array<{ url: string }>>(`getHistory('', ${JSON.stringify(activeWorkspaceId)})`);
   const before = await history();
-  await ui(`document.querySelector('[aria-label^="Geçmiş"]').click()`);
+  await ui(`document.querySelector('[aria-label^="History"]').click()`);
   await until('history list', () => ui(`Boolean(document.querySelector('.history-item .tab-mini'))`));
   await ui(`document.querySelector('.history-item .tab-mini').click()`);
   await until('one entry less', async () => (await history()).length === before.length - 1);
 
-  for (const label of ['Yer imleri', 'İndirmeler', 'Geçmiş ve son kapanan sekmeler']) {
+  for (const label of ['Bookmarks', 'Downloads', 'History and recently closed tabs']) {
     const isOpen = () => ui<boolean>(`Boolean(document.querySelector('[aria-label="${label}"][aria-expanded=true]')) && Boolean(document.querySelector('.downloads-drawer'))`);
     if (!(await isOpen())) await ui(`document.querySelector('[aria-label="${label}"]').click()`);
     await until(`${label} opens`, isOpen);
@@ -272,7 +272,7 @@ test('the sidebar works with the keyboard: arrow keys, folder rename, deleting o
 test('the settings page opens, switches sections, finds settings and applies them', async () => {
   const ui = <T>(js: string) => shell.executeJavaScript(js, true) as Promise<T>;
   const titles = () => ui<string[]>(`[...document.querySelectorAll('.settings-page .st-row-title')].map((e) => e.textContent)`);
-  await ui(`document.querySelector('.sidebar [aria-label="Ayarlar"]').click()`);
+  await ui(`document.querySelector('.sidebar [aria-label="Settings"]').click()`);
   await until('settings page', () => ui(`Boolean(document.querySelector('.settings-page'))`));
 
   const sections = await ui<number>(`document.querySelectorAll('.st-nav-item').length`);
@@ -284,11 +284,21 @@ test('the settings page opens, switches sections, finds settings and applies the
 
   await ui(`document.querySelector('.st-search input').focus()`);
   shell.focus();
-  await type(shell, 'indirme');
-  await until('download settings', async () => (await titles()).includes('Konum'));
-  assert.equal((await titles()).includes('Renk modu'), false);
-  await ui(`document.querySelector('[aria-label="Her dosyanın nereye kaydedileceğini sor"]').click()`);
+  await type(shell, 'download');
+  await until('download settings', async () => (await titles()).includes('Location'));
+  assert.equal((await titles()).includes('Color mode'), false);
+  await ui(`document.querySelector('[aria-label="Ask where to save each file before downloading"]').click()`);
   await until('setting applied', async () => !(await state()).settings.askDownloadLocation);
+
+  // Switching UI language live updates Settings labels and switches back to English
+  await orbit(`updateSettings({ language: 'tr' })`);
+  await until('switched to Turkish UI', async () =>
+    (await ui<string>(`document.querySelector('.settings-page h1')?.textContent ?? ''`)) === 'Ayarlar'
+  );
+  await orbit(`updateSettings({ language: 'en' })`);
+  await until('switched back to English UI', async () =>
+    (await ui<string>(`document.querySelector('.settings-page h1')?.textContent ?? ''`)) === 'Settings'
+  );
 
   for (const open of [true, false]) {
     shell.sendInputEvent({ type: 'keyDown', keyCode: 'Escape' });
@@ -314,7 +324,7 @@ test('closing the window asks while a page holds typed text', async () => {
   win.close();
   await wait(300);
   assert.equal(win.isDestroyed(), false);
-  assert.match(dialogs[0]?.title ?? '', /kapatılsın/);
+  assert.match(dialogs[0]?.title ?? '', /Close Orbit\?/);
 });
 
 test('a popup with beforeunload stays open on cancel and closes after Ayrıl', async () => {
@@ -339,7 +349,7 @@ test('a popup with beforeunload stays open on cancel and closes after Ayrıl', a
   const before = dialogs.length;
   win.close();
   await until('beforeunload dialog shown', () => dialogs.length > before);
-  assert.equal(dialogs.at(-1)?.title, 'Sayfadan ayrılmak istiyor musunuz?');
+  assert.equal(dialogs.at(-1)?.title, 'Leave this page?');
   await wait(200);
   assert.equal(win.isDestroyed(), false, 'popup must stay open when user picks Sayfada Kal');
 
@@ -358,12 +368,12 @@ test('opening the edit form of the last of many passwords scrolls it into view, 
     assert.equal(res.ok, true);
   }
 
-  await ui(`document.querySelector('.sidebar [aria-label="Ayarlar"]').click()`);
+  await ui(`document.querySelector('.sidebar [aria-label="Settings"]').click()`);
   await until('settings page', () => ui(`Boolean(document.querySelector('.settings-page'))`));
-  await ui(`([...document.querySelectorAll('.st-nav-item')].find((b) => b.textContent.includes('Şifreler'))).click()`);
+  await ui(`([...document.querySelectorAll('.st-nav-item')].find((b) => b.textContent.includes('Passwords'))).click()`);
   await until('25 password rows', () => ui(`document.querySelectorAll('.pw-entry-row').length >= 25`));
 
-  const lastLabel = 'https://pw-24.example kaydını düzenle';
+  const lastLabel = 'Edit entry for https://pw-24.example';
   await ui(`document.querySelector('[aria-label="${lastLabel}"]').scrollIntoView({ behavior: 'instant' })`);
   await ui(`document.querySelector('[aria-label="${lastLabel}"]').click()`);
   await until('edit form open', () => ui(`Boolean(document.querySelector('form.pw-panel'))`));
@@ -379,7 +389,7 @@ test('opening the edit form of the last of many passwords scrolls it into view, 
   assert.equal(check.focused, true, 'first field of edit form must be focused');
   assert.equal(check.value, 'https://pw-24.example');
 
-  await ui(`([...document.querySelectorAll('form.pw-panel button')].find((b) => b.textContent.trim() === 'İptal')).click()`);
+  await ui(`([...document.querySelectorAll('form.pw-panel button')].find((b) => b.textContent.trim() === 'Cancel')).click()`);
   await until('edit form closed', () => ui(`!document.querySelector('form.pw-panel')`));
   await until('focus returned to edit button', () =>
     ui(`document.activeElement === document.querySelector('[aria-label="${lastLabel}"]')`)
@@ -453,25 +463,25 @@ test('history and bookmark searches without a result show search-specific empty 
     await until(`${label} closes`, () => ui(`!document.querySelector('.downloads-drawer')`));
   };
 
-  await openDrawer('Geçmiş ve son kapanan sekmeler');
-  await ui(`document.querySelector('[aria-label="Geçmişte ara"]').focus()`);
+  await openDrawer('History and recently closed tabs');
+  await ui(`document.querySelector('[aria-label="Search history"]').focus()`);
   shell.focus();
   await type(shell, 'eslesmeyen-gecmis-xyz');
   await until('history no-match text', async () =>
     (await ui<string>(`document.querySelector('.downloads-drawer .download-meta')?.textContent ?? ''`)) ===
-    'Aramayla eşleşen geçmiş kaydı yok.'
+    'No history entries match your search.'
   );
-  await closeDrawer('Geçmiş ve son kapanan sekmeler');
+  await closeDrawer('History and recently closed tabs');
 
-  await openDrawer('Yer imleri');
-  await ui(`document.querySelector('[aria-label="Yer imlerinde ara"]').focus()`);
+  await openDrawer('Bookmarks');
+  await ui(`document.querySelector('[aria-label="Search bookmarks"]').focus()`);
   shell.focus();
   await type(shell, 'eslesmeyen-yer-imi-xyz');
   await until('bookmarks no-match text', async () =>
     (await ui<string>(`document.querySelector('.downloads-drawer .download-meta')?.textContent ?? ''`)) ===
-    'Aramayla eşleşen yer imi yok.'
+    'No bookmarks match your search.'
   );
-  await closeDrawer('Yer imleri');
+  await closeDrawer('Bookmarks');
 });
 
 test('a resized main window is saved in the temporary profile', async () => {

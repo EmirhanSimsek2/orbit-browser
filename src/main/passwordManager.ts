@@ -1,6 +1,7 @@
 import type { IpcMainEvent, WebContents } from 'electron';
 import { PAGE_IPC } from '../shared/ipc';
-import type { PasswordAccountOption, PasswordAnswer, PasswordOffer } from '../shared/types';
+import { DEFAULT_UI_LANGUAGE, t } from '../shared/i18n';
+import type { PasswordAccountOption, PasswordAnswer, PasswordOffer, UiLanguage } from '../shared/types';
 import { isTopFrameOf } from './ipcSecurity';
 import { matchOriginKind } from './passwordExtras';
 import { type PasswordStore, toLoginOrigin } from './passwordStore';
@@ -52,6 +53,7 @@ export class PasswordManager {
       isSavingEnabled: () => boolean;
       onOffersChanged: () => void;
       onToast: (message: string) => void;
+      getLanguage?: () => UiLanguage;
     }
   ) {
     this.store.onEntriesChanged(() => this.matchCache.clear());
@@ -284,8 +286,9 @@ export class PasswordManager {
             : true;
       // On failure the question stays, so the user can try again
       if (ok && page.saveOffer === offer) this.dropSaveOffer(page);
-      if (!ok) this.callbacks.onToast('Şifre bilgisi kaydedilemedi. Disk alanını ve izinleri kontrol edin.');
-      else if (answer === 'save') this.callbacks.onToast('Şifre kaydedildi.');
+      const lang = this.callbacks.getLanguage?.() ?? DEFAULT_UI_LANGUAGE;
+      if (!ok) this.callbacks.onToast(t(lang, 'pw.saveOfferFailed'));
+      else if (answer === 'save') this.callbacks.onToast(t(lang, 'pw.savedToast'));
     }
     this.callbacks.onOffersChanged();
   }
@@ -309,7 +312,8 @@ export class PasswordManager {
     if (!page || !entry || !targetOrigin || !matchOriginKind(entry.origin, targetOrigin)) return false;
     const password = await this.store.reveal(entryId);
     if (password === null) {
-      this.callbacks.onToast('Bu şifre çözülemedi. Elle girip yeniden kaydedin.');
+      const lang = this.callbacks.getLanguage?.() ?? DEFAULT_UI_LANGUAGE;
+      this.callbacks.onToast(t(lang, 'pw.decryptFailedToast'));
       return false;
     }
     // The page may have changed while decrypting; the preload checks targetOrigin once more

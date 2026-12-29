@@ -1,6 +1,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import crypto from 'node:crypto';
+import { DEFAULT_UI_LANGUAGE, localeTag, resolveUiLanguage, t as translate } from '../shared/i18n';
 import type {
   BookmarkItem,
   BrowserSettings,
@@ -12,6 +13,7 @@ import type {
   SearchEngineId,
   SnapshotMeta,
   TabFolder,
+  UiLanguage,
   Workspace,
   WorkspaceShortcut,
 } from '../shared/types';
@@ -79,6 +81,7 @@ const DEFAULT_MIGRATION_ICONS = ['home', 'briefcase', 'book-open', 'compass', 'l
 const LUCIDE_ICON_SET = new Set<string>(LUCIDE_WORKSPACE_ICONS.map((i) => i.id));
 
 export const DEFAULT_SETTINGS: BrowserSettings = {
+  language: DEFAULT_UI_LANGUAGE,
   startupMode: 'restore',
   sidebarWidth: 248,
   sidebarCollapsed: false,
@@ -155,7 +158,7 @@ function sanitizeShortcuts(raw: unknown, report?: SanitizeReport): WorkspaceShor
     if (!cleanUrl) continue;
     out.push({
       id: typeof s.id === 'string' && SAFE_ID_RE.test(s.id) ? s.id : createId('sc'),
-      title: typeof s.title === 'string' && s.title.trim() ? s.title.trim().slice(0, 32) : 'Bağlantı',
+      title: typeof s.title === 'string' && s.title.trim() ? s.title.trim().slice(0, 32) : translate(DEFAULT_UI_LANGUAGE, 'common.link'),
       url: cleanUrl,
     });
   }
@@ -327,6 +330,7 @@ export function sanitizeSettings(raw: unknown): BrowserSettings {
     : [];
 
   return {
+    language: resolveUiLanguage(s.language),
     startupMode: s.startupMode === 'new-tab' ? 'new-tab' : 'restore',
     sidebarWidth: Math.round(clampNum(s.sidebarWidth, 200, 420, DEFAULT_SETTINGS.sidebarWidth)),
     sidebarCollapsed: typeof s.sidebarCollapsed === 'boolean' ? s.sidebarCollapsed : DEFAULT_SETTINGS.sidebarCollapsed,
@@ -361,7 +365,7 @@ export function sanitizeSettings(raw: unknown): BrowserSettings {
   };
 }
 
-export function createInitialState(): PersistedBrowserState {
+export function createInitialState(lang: UiLanguage = DEFAULT_UI_LANGUAGE): PersistedBrowserState {
   const now = Date.now();
   const ws1Id = createId('ws');
   const ws2Id = createId('ws');
@@ -374,7 +378,7 @@ export function createInitialState(): PersistedBrowserState {
   const workspaces: Workspace[] = [
     {
       id: ws1Id,
-      name: 'Kişisel',
+      name: translate(lang, 'workspace.default.personal'),
       iconType: 'lucide',
       icon: 'home',
       isolated: true,
@@ -385,7 +389,7 @@ export function createInitialState(): PersistedBrowserState {
     },
     {
       id: ws2Id,
-      name: 'İş & Projeler',
+      name: translate(lang, 'workspace.default.work'),
       iconType: 'lucide',
       icon: 'briefcase',
       isolated: true,
@@ -400,13 +404,13 @@ export function createInitialState(): PersistedBrowserState {
     },
     {
       id: ws3Id,
-      name: 'Araştırma',
+      name: translate(lang, 'workspace.default.research'),
       iconType: 'lucide',
       icon: 'book-open',
       isolated: true,
       appearance: createDefaultAppearance('ocean', 'dark'),
       shortcuts: [
-        { id: 'sc-wk-3', title: 'Wikipedia', url: 'https://tr.wikipedia.org' },
+        { id: 'sc-wk-3', title: 'Wikipedia', url: 'https://en.wikipedia.org' },
         { id: 'sc-sc-3', title: 'Google Scholar', url: 'https://scholar.google.com' },
         { id: 'sc-mdn-3', title: 'MDN Docs', url: 'https://developer.mozilla.org' },
       ],
@@ -415,11 +419,12 @@ export function createInitialState(): PersistedBrowserState {
     },
   ];
 
+  const newTabTitle = translate(lang, 'common.newTab');
   const tabs: PersistedTab[] = [
     {
       id: t1Id,
       workspaceId: ws1Id,
-      title: 'Yeni Sekme',
+      title: newTabTitle,
       url: '',
       pinned: false,
       muted: false,
@@ -428,7 +433,7 @@ export function createInitialState(): PersistedBrowserState {
     {
       id: t2Id,
       workspaceId: ws2Id,
-      title: 'Yeni Sekme',
+      title: newTabTitle,
       url: '',
       pinned: false,
       muted: false,
@@ -437,7 +442,7 @@ export function createInitialState(): PersistedBrowserState {
     {
       id: t3Id,
       workspaceId: ws3Id,
-      title: 'Yeni Sekme',
+      title: newTabTitle,
       url: '',
       pinned: false,
       muted: false,
@@ -455,7 +460,7 @@ export function createInitialState(): PersistedBrowserState {
     bookmarks: [],
     closedTabs: [],
     themeTemplates: [],
-    settings: sanitizeSettings(DEFAULT_SETTINGS),
+    settings: sanitizeSettings({ ...DEFAULT_SETTINGS, language: lang }),
   };
 }
 
@@ -499,6 +504,7 @@ export function sanitizeState(raw: unknown, opts: SanitizeOptions = {}): Persist
   const obj = raw as Record<string, unknown>;
   if (!Array.isArray(obj.workspaces) || obj.workspaces.length === 0) return null;
 
+  const settings = sanitizeSettings(obj.settings);
   const usedWsIds = new Set<string>();
   const wsIdRemap = new Map<string, string>();
   const ephemeralWsIds = new Set<unknown>();
@@ -526,7 +532,9 @@ export function sanitizeState(raw: unknown, opts: SanitizeOptions = {}): Persist
     }
 
     const name =
-      typeof w.name === 'string' && w.name.trim() ? w.name.trim().slice(0, 48) : `Alan ${idx + 1}`;
+      typeof w.name === 'string' && w.name.trim()
+        ? w.name.trim().slice(0, 48)
+        : translate(settings.language, 'common.workspaceN', { n: idx + 1 });
     const isolated = typeof w.isolated === 'boolean' ? w.isolated : true;
 
     let iconType: 'lucide' | 'emoji' = 'lucide';
@@ -602,7 +610,7 @@ export function sanitizeState(raw: unknown, opts: SanitizeOptions = {}): Persist
     folders.push({
       id: safeFId,
       workspaceId: mappedWsId,
-      name: typeof f.name === 'string' && f.name.trim() ? f.name.trim().slice(0, 36) : 'Klasör',
+      name: typeof f.name === 'string' && f.name.trim() ? f.name.trim().slice(0, 36) : translate(settings.language, 'common.folder'),
       collapsed: Boolean(f.collapsed),
     });
   }
@@ -641,7 +649,7 @@ export function sanitizeState(raw: unknown, opts: SanitizeOptions = {}): Persist
     if (!cleanUrl && typeof t.url === 'string' && t.url.trim() && !UNRESTORABLE_URL_RE.test(t.url.trim())) {
       noteDropped(report);
     }
-    const title = cleanTitle || cleanUrl || 'Yeni Sekme';
+    const title = cleanTitle || cleanUrl || translate(settings.language, 'common.newTab');
 
     const isEssential = Boolean(t.essential);
     const rawFolderId = typeof t.folderId === 'string' ? t.folderId : null;
@@ -681,7 +689,7 @@ export function sanitizeState(raw: unknown, opts: SanitizeOptions = {}): Persist
       tabs.push({
         id: freshId,
         workspaceId: ws.id,
-        title: 'Yeni Sekme',
+        title: translate(settings.language, 'common.newTab'),
         url: '',
         pinned: false,
         essential: false,
@@ -719,7 +727,7 @@ export function sanitizeState(raw: unknown, opts: SanitizeOptions = {}): Persist
     bookmarks: sanitizeBookmarks(obj.bookmarks, wsIdSet, wsIdRemap, report),
     closedTabs: sanitizeClosedTabs(obj.closedTabs, allowFile, report),
     themeTemplates: sanitizeThemeTemplates(obj.themeTemplates, report),
-    settings: sanitizeSettings(obj.settings),
+    settings,
   };
 }
 
@@ -894,9 +902,10 @@ export class StorageEngine {
       if (!quarantineCorruptFile(filePath)) this.unpreserved.add(filePath);
     } else if (result.status === 'ok' && (result.lossy || result.newerVersion)) {
       this.keepPreSanitizeCopy(filePath, result.raw);
+      const lang = result.state.settings.language;
       this.startupNotice = result.newerVersion
-        ? 'Kayıtlar daha yeni bir Orbit sürümüne ait. Orijinal dosyanın kopyası veri klasöründe saklandı.'
-        : 'Bazı kayıtlar okunamadı ve atlandı. Orijinal dosyanın kopyası veri klasöründe saklandı.';
+        ? translate(lang, 'storage.newerVersion')
+        : translate(lang, 'storage.someUnreadable');
     }
     if (result.status === 'ok' && result.hadCredentials) this.backupSyncPending = true;
     return result;
@@ -922,20 +931,23 @@ export class StorageEngine {
     // While state.json is only locked it may hold newer data than any fallback, so recover in
     // memory and leave the file alone; the first real save sets it aside (preserveBeforeOverwrite).
     const isLocked = primary.status === 'unreadable';
-    const lockedPrefix = 'Kayıt dosyası şu anda okunamıyor (başka bir program kilitlemiş olabilir). ';
-    const lockedSuffix = ' Orijinal dosya korunuyor.';
     const recover = (state: PersistedBrowserState, source: string): PersistedBrowserState => {
+      const lang = state.settings.language;
       if (!isLocked) this.saveStateImmediate(state, false);
       this.startupNotice = isLocked
-        ? `${lockedPrefix}Düzeniniz ${source} açıldı.${lockedSuffix}`
-        : `Kayıt dosyası okunamadı. Düzeniniz ${source} geri yüklendi.`;
+        ? translate(lang, 'storage.recoveredLocked', {
+            prefix: translate(lang, 'storage.lockedPrefix'),
+            source,
+            suffix: translate(lang, 'storage.lockedSuffix'),
+          })
+        : translate(lang, 'storage.recovered', { source });
       return state;
     };
 
     // 2. Fallback to state.json.bak
     const backup = this.loadOwnFile(this.backupPath);
     if (backup.status === 'ok') {
-      return recover(backup.state, 'son yedekten');
+      return recover(backup.state, translate(backup.state.settings.language, 'storage.sourceLastBackup'));
     }
 
     // 3. Fallback to newest valid snapshot
@@ -943,20 +955,24 @@ export class StorageEngine {
     for (const snap of snapshots) {
       const recovered = this.readSnapshot(snap.filename);
       if (recovered) {
-        const date = new Date(snap.timestamp).toLocaleString('tr-TR');
-        return recover(recovered, `${date} tarihli anlık yedekten`);
+        const lang = recovered.settings.language;
+        const date = new Date(snap.timestamp).toLocaleString(localeTag(lang));
+        return recover(recovered, translate(lang, 'storage.sourceSnapshot', { date }));
       }
     }
 
     // 4. Brand new installation, or nothing usable is left
     const initial = createInitialState();
+    const lang = initial.settings.language;
     if (isLocked) {
-      this.startupNotice = `${lockedPrefix}Orbit varsayılan düzenle açıldı.${lockedSuffix}`;
+      this.startupNotice = translate(lang, 'storage.lockedDefault', {
+        prefix: translate(lang, 'storage.lockedPrefix'),
+        suffix: translate(lang, 'storage.lockedSuffix'),
+      });
       return initial;
     }
     if (primary.status !== 'missing' || backup.status !== 'missing' || snapshots.length > 0) {
-      this.startupNotice =
-        'Kayıtlar ve yedekler okunamadı. Orbit varsayılan düzenle açıldı; eski dosyalar silinmedi.';
+      this.startupNotice = translate(lang, 'storage.allUnreadable');
     }
     this.saveStateImmediate(initial, false);
     this.createSnapshot(initial, 'initial');
@@ -1110,8 +1126,9 @@ export class StorageEngine {
       this.retryTimer = setTimeout(() => this.flushPendingSave(), delay);
 
       const isNewStreak = this.lastError === null;
-      this.setLastError(`Kaydetme hatası: ${msg}`);
-      if (isNewStreak) this.onSaveError?.(`Kaydetme hatası: ${msg}`);
+      const saveErrText = translate(state.settings.language, 'storage.saveError', { msg });
+      this.setLastError(saveErrText);
+      if (isNewStreak) this.onSaveError?.(saveErrText);
       return false;
     }
   }
@@ -1174,7 +1191,7 @@ export class StorageEngine {
     } catch (err) {
       const msg = err instanceof Error ? err.message : String(err);
       console.error('[StorageEngine] Failed to create snapshot:', err);
-      this.onSaveError?.(`Yedek oluşturulamadı: ${msg}`);
+      this.onSaveError?.(translate(state.settings.language, 'storage.backupCreateError', { msg }));
       return null;
     }
   }

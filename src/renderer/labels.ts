@@ -1,4 +1,5 @@
-import type { BookmarkImportResult, PasswordImportResult } from '../shared/types';
+import { DEFAULT_UI_LANGUAGE, t } from '../shared/i18n';
+import type { BookmarkImportResult, PasswordImportResult, UiLanguage } from '../shared/types';
 
 /** Host as people know it (`www.` left out), or the text itself when it is not an address. */
 export function hostLabel(url: string | undefined): string {
@@ -10,21 +11,27 @@ export function hostLabel(url: string | undefined): string {
   }
 }
 
-export function bookmarkImportText({ added, skipped, limitReached }: BookmarkImportResult): string {
+export function bookmarkImportText(
+  { added, skipped, limitReached }: BookmarkImportResult,
+  lang: UiLanguage = DEFAULT_UI_LANGUAGE
+): string {
   return limitReached
-    ? `${added} yer imi içe aktarıldı, ${skipped} atlandı (maksimum yer imi sınırına ulaşıldı).`
-    : `${added} yer imi içe aktarıldı (${skipped} atlandı).`;
+    ? t(lang, 'labels.bmImportedLimit', { added, skipped })
+    : t(lang, 'labels.bmImported', { added, skipped });
 }
 
-export function passwordImportText({ added, updated, skipped, limitReached }: PasswordImportResult): string {
+export function passwordImportText(
+  { added, updated, skipped, limitReached }: PasswordImportResult,
+  lang: UiLanguage = DEFAULT_UI_LANGUAGE
+): string {
   const base =
     added > 0 && updated > 0
-      ? `${added} şifre eklendi, ${updated} güncellendi`
+      ? t(lang, 'labels.pwAddedUpdated', { added, updated })
       : added > 0
-        ? `${added} şifre içe aktarıldı`
+        ? t(lang, 'labels.pwAdded', { added })
         : updated > 0
-          ? `${updated} kayıtlı şifre güncellendi`
-          : 'Yeni şifre eklenmedi';
-  if (limitReached) return `${base}, ${skipped} atlandı (maksimum şifre sınırına ulaşıldı).`;
-  return skipped > 0 ? `${base} (${skipped} atlandı).` : `${base}.`;
+          ? t(lang, 'labels.pwUpdated', { updated })
+          : t(lang, 'labels.pwNoneAdded');
+  if (limitReached) return t(lang, 'labels.pwLimitSuffix', { base, skipped });
+  return skipped > 0 ? t(lang, 'labels.pwSkippedSuffix', { base, skipped }) : `${base}.`;
 }
