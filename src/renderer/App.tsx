@@ -39,6 +39,7 @@ import { ScreenShareDialog } from './components/ScreenShareDialog';
 import { AuthDialog, visibleAuthRequests } from './components/AuthDialog';
 import { ErrorScreen } from './components/ErrorScreen';
 import { Sidebar, SIDEBAR_MAX_WIDTH, SIDEBAR_MIN_WIDTH } from './components/Sidebar';
+import { DownloadStripPill, useDownloadIndicator } from './components/DownloadIndicator';
 import { MediaAccessButton } from './components/TabRow';
 import { TopNotices } from './components/TopNotices';
 import { NewTabPage } from './components/NewTabPage';
@@ -82,8 +83,11 @@ export const App: React.FC = () => {
   const [folderCreateTrigger, setFolderCreateTrigger] = useState(0);
   const [drawerCommand, setDrawerCommand] = useState<{
     target: 'history' | 'downloads' | 'bookmarks';
+    mode?: 'toggle' | 'open';
     seq: number;
   } | null>(null);
+  const [downloadsDrawerOpen, setDownloadsDrawerOpen] = useState(false);
+  const downloadIndicator = useDownloadIndicator(state?.downloads, downloadsDrawerOpen);
   const [authQueue, setAuthQueue] = useState<AuthPromptRequest[]>([]);
   const visibleAuth = visibleAuthRequests(authQueue, state);
   // Typing in the omnibar must never leak into a sign-in form, so the prompt waits until it closes
@@ -192,12 +196,20 @@ export const App: React.FC = () => {
   }, [revealSidebar]);
 
   const openDrawer = useCallback(
-    (target: 'history' | 'downloads' | 'bookmarks') => {
+    (target: 'history' | 'downloads' | 'bookmarks', mode: 'toggle' | 'open' = 'toggle') => {
       revealSidebar();
-      setDrawerCommand((prev) => ({ target, seq: (prev?.seq ?? 0) + 1 }));
+      setDrawerCommand((prev) => ({ target, mode, seq: (prev?.seq ?? 0) + 1 }));
     },
     [revealSidebar]
   );
+
+  const handleStripDownloadsClick = useCallback(() => {
+    const settings = stateRef.current?.settings;
+    const sidebarHidden = Boolean(
+      settings?.sidebarCollapsed || (settings?.sidebarAutoHide && !autoHideRevealed)
+    );
+    openDrawer('downloads', sidebarHidden ? 'open' : 'toggle');
+  }, [autoHideRevealed, openDrawer]);
 
   const handleShortcut = useStableCallback((action: string) => {
     const cur = stateRef.current;
@@ -1014,6 +1026,7 @@ export const App: React.FC = () => {
             </div>
 
             <div className="win-strip-right no-drag">
+              <DownloadStripPill indicator={downloadIndicator} onClick={handleStripDownloadsClick} />
               {activeTab?.url && zoomPercent !== homeZoomPercent && (
                 <button
                   className="zoom-pill"
@@ -1101,6 +1114,7 @@ export const App: React.FC = () => {
                 adBlockAllowlist={state.settings.adBlockAllowlist}
                 activeTabPasswordCount={state.activeTabPasswordCount}
                 downloads={state.downloads}
+                downloadIndicator={downloadIndicator}
                 memory={memory}
                 toast={toastInStrip ? null : toast}
                 findOpen={findOpen}
@@ -1109,6 +1123,7 @@ export const App: React.FC = () => {
                 findResult={findResult}
                 folderCreateTrigger={folderCreateTrigger}
                 drawerCommand={drawerCommand}
+                onDownloadsDrawerChange={setDownloadsDrawerOpen}
                 onOpenOmnibar={handleOpenAddress}
                 onRequestNewTab={handleRequestNewTab}
                 onFindQueryChange={handleFindQueryChange}

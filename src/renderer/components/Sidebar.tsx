@@ -1,6 +1,7 @@
 import React, { memo, useEffect, useMemo, useRef, useState } from 'react';
 import {
   Bookmark,
+  Check,
   ChevronDown,
   ChevronUp,
   Clock,
@@ -35,6 +36,7 @@ import { useStableCallback } from '../hooks';
 import { useI18n } from '../i18n';
 import { handleTabListKeys } from '../tabListKeys';
 import { FolderRow } from './FolderRow';
+import { DownloadProgressRing, type DownloadIndicatorState } from './DownloadIndicator';
 import { MediaAccessButton, TabRow } from './TabRow';
 import { BookmarksDrawer, DownloadsDrawer, HistoryDrawer, type HistoryView } from './SidebarDrawers';
 import { WorkspaceIcon } from './WorkspaceIcon';
@@ -57,6 +59,7 @@ interface SidebarProps {
   adBlockAllowlist: string[];
   activeTabPasswordCount: number;
   downloads: DownloadItemState[];
+  downloadIndicator: DownloadIndicatorState;
   memory: MemoryStats | null;
   toast: string | null;
   findOpen: boolean;
@@ -64,7 +67,8 @@ interface SidebarProps {
   findQuery: string;
   findResult: FindResultState | null;
   folderCreateTrigger: number;
-  drawerCommand?: { target: 'history' | 'downloads' | 'bookmarks'; seq: number } | null;
+  drawerCommand?: { target: 'history' | 'downloads' | 'bookmarks'; mode?: 'toggle' | 'open'; seq: number } | null;
+  onDownloadsDrawerChange?: (open: boolean) => void;
   onOpenOmnibar: () => void;
   onRequestNewTab: () => void;
   onFindQueryChange: (q: string) => void;
@@ -176,6 +180,7 @@ const SidebarImpl: React.FC<SidebarProps> = ({
   adBlockAllowlist,
   activeTabPasswordCount,
   downloads,
+  downloadIndicator,
   memory,
   toast,
   findOpen,
@@ -184,6 +189,7 @@ const SidebarImpl: React.FC<SidebarProps> = ({
   findResult,
   folderCreateTrigger,
   drawerCommand,
+  onDownloadsDrawerChange,
   onOpenOmnibar,
   onRequestNewTab,
   onFindQueryChange,
@@ -225,8 +231,18 @@ const SidebarImpl: React.FC<SidebarProps> = ({
 
   useEffect(() => {
     if (!drawerCommand) return;
-    setDrawer((prev) => (prev === drawerCommand.target ? 'none' : drawerCommand.target));
+    setDrawer((prev) =>
+      drawerCommand.mode === 'open'
+        ? drawerCommand.target
+        : prev === drawerCommand.target
+          ? 'none'
+          : drawerCommand.target
+    );
   }, [drawerCommand]);
+
+  useEffect(() => {
+    onDownloadsDrawerChange?.(!collapsed && drawer === 'downloads');
+  }, [collapsed, drawer, onDownloadsDrawerChange]);
 
   // Opened from the keyboard: Escape has to reach the drawer
   useEffect(() => {
@@ -269,7 +285,8 @@ const SidebarImpl: React.FC<SidebarProps> = ({
   const isHttps = (activeTab?.url || '').startsWith('https://');
   const currentHost = getHost(activeTab?.url);
   const isSiteAllowlisted = Boolean(currentHost && adBlockAllowlist.includes(currentHost));
-  const activeDownloadsCount = downloads.filter((d) => d.state === 'progressing').length;
+  const dlPhase = downloadIndicator.phase;
+  const dlUnread = downloadIndicator.unread;
   const activeUrl = activeTab?.url ?? '';
   const isActiveBookmarked = useMemo(() => {
     if (!activeUrl) return false;
@@ -837,15 +854,59 @@ const SidebarImpl: React.FC<SidebarProps> = ({
               </button>
               <button
                 ref={(el) => void (drawerToggleRefs.current.downloads = el)}
-                className={`micro-btn ${drawer === 'downloads' ? 'is-accent' : ''}`}
+                className={`micro-btn download-btn ${
+                  dlPhase === 'interrupted' || (dlPhase === 'idle' && dlUnread === 'interrupted')
+                    ? 'is-warn'
+                    : drawer === 'downloads' || dlPhase === 'progressing' || dlPhase === 'completed'
+                      ? 'is-accent'
+                      : ''
+                } ${dlPhase !== 'idle' ? `is-${dlPhase}` : ''}`}
                 onKeyDown={closeDrawerOnEscape}
                 aria-label={t('settings.shortcuts.downloads')}
                 aria-expanded={drawer === 'downloads'}
                 title={t('sidebar.downloadsTitle')}
                 onClick={() => setDrawer((d) => (d === 'downloads' ? 'none' : 'downloads'))}
               >
-                <Download size={14} />
-                {activeDownloadsCount > 0 && <span className="micro-dot" />}
+                {dlPhase === 'progressing' ? (
+                  <>
+                    <DownloadProgressRing
+                      size={22}
+                      strokeWidth={1.9}
+                      progress={downloadIndicator.summary.progress}
+                      state="progressing"
+                      className="download-btn-ring"
+                    />
+                    <Download size={12} className="download-glyph is-drop" aria-hidden="true" />
+                  </>
+                ) : dlPhase === 'completed' ? (
+                  <>
+                    <DownloadProgressRing
+                      size={22}
+                      strokeWidth={1.9}
+                      progress={1}
+                      state="completed"
+                      className="download-btn-ring"
+                    />
+                    <Check
+                      key={downloadIndicator.pulseKey}
+                      size={12.5}
+                      strokeWidth={2.5}
+                      className="download-glyph is-pop"
+                      aria-hidden="true"
+                    />
+                  </>
+                ) : (
+                  <>
+                    <Download size={14} />
+                    {(dlPhase === 'interrupted' || dlUnread !== 'none') && (
+                      <span
+                        className={`micro-dot ${
+                          dlPhase === 'interrupted' || dlUnread === 'interrupted' ? 'is-warn' : ''
+                        }`}
+                      />
+                    )}
+                  </>
+                )}
               </button>
             </>
           )}

@@ -16,6 +16,14 @@ import { isRunnableFile } from '../src/main/tabPolicy';
 import { resolveUserNavigation } from '../src/main/urlUtils';
 import { MAX_SHORTCUTS, MAX_THEME_TEMPLATES } from '../src/shared/themeModel';
 import { nextTabIndex } from '../src/renderer/tabListKeys';
+import {
+  FAST_DOWNLOAD_WINDOW_MS,
+  detectDownloadTransitions,
+  formatCompactBytes,
+  ringDashOffset,
+  summarizeActiveDownloads,
+} from '../src/renderer/downloadIndicator';
+import type { DownloadItemState } from '../src/shared/types';
 import { trimIcon } from '../src/shared/text';
 
 test('menu labels show & instead of underlining the next letter', () => {
@@ -299,4 +307,121 @@ test('a huge import file is refused before it is read', () => {
   } finally {
     cleanup();
   }
+});
+
+test('download indicator summarizes active progress and detects fresh completions without false triggers', () => {
+  const mk = (overrides: Partial<DownloadItemState>): DownloadItemState => ({
+    id: 'dl-1',
+    filename: 'report.pdf',
+    url: 'https://example.com/report.pdf',
+    savePath: 'C:\\Downloads\\report.pdf',
+    receivedBytes: 0,
+    totalBytes: 1000,
+    state: 'progressing',
+    startedAt: 100_000,
+    ...overrides,
+  });
+
+  // Idle when no active downloads
+  assert.deepEqual(summarizeActiveDownloads([mk({ state: 'completed', receivedBytes: 1000 })]), {
+    activeCount: 0,
+    progress: null,
+    percent: null,
+    receivedBytes: 0,
+    totalBytes: 0,
+    primaryFilename: null,
+  });
+
+  // Aggregate determinate progress across multiple downloads
+  const multi = summarizeActiveDownloads([
+    mk({ id: 'dl-2', filename: 'second.zip', receivedBytes: 500, totalBytes: 1000 }),
+    mk({ id: 'dl-1', filename: 'first.zip', receivedBytes: 1000, totalBytes: 3000 }),
+  ]);
+  assert.equal(multi.activeCount, 2);
+  assert.equal(multi.percent, 38);
+  assert.equal(multi.primaryFilename, 'second.zip');
+
+  // Unknown totalBytes turns aggregate progress indeterminate while keeping receivedBytes
+  const unknown = summarizeActiveDownloads([
+    mk({ id: 'dl-1', receivedBytes: 2048, totalBytes: 4096 }),
+    mk({ id: 'dl-2', receivedBytes: 1024, totalBytes: 0 }),
+  ]);
+  assert.equal(unknown.activeCount, 2);
+  assert.equal(unknown.progress, null);
+  assert.equal(unknown.percent, null);
+  assert.equal(unknown.receivedBytes, 3072);
+
+  // Initial mount never fires notifications for pre-existing completed items
+  const initial = detectDownloadTransitions(
+    [mk({ id: 'old', state: 'completed', startedAt: 99_500 })],
+    new Map(),
+    true,
+    100_000
+  );
+  assert.equal(initial.started.length, 0);
+  assert.equal(initial.completed.length, 0);
+
+  // Progressing -> completed transition and fast completion within window both notify
+  const step1 = detectDownloadTransitions(
+    [mk({ id: 'a', state: 'progressing', startedAt: 100_000 })],
+    initial.nextSeen,
+    false,
+    100_500
+  );
+  assert.deepEqual(step1.started.map((d) => d.id), ['a']);
+
+  const step2 = detectDownloadTransitions(
+    [
+      mk({ id: 'a', state: 'completed', startedAt: 100_000 }),
+      mk({ id: 'fast', filename: 'tiny.png', state: 'completed', startedAt: 101_000 }),
+      mk({ id: 'stale', state: 'completed', startedAt: 101_500 - FAST_DOWNLOAD_WINDOW_MS - 1 }),
+    ],
+    step1.nextSeen,
+    false,
+    101_500
+  );
+  assert.deepEqual(step2.completed.map((d) => d.id), ['a', 'fast']);
+
+  // Switching workspaces hides and then re-exposes an already-seen download without re-triggering
+  const away = detectDownloadTransitions([], step2.nextSeen, false, 102_000);
+  const back = detectDownloadTransitions(
+    [mk({ id: 'fast', filename: 'tiny.png', state: 'completed', startedAt: 101_000 })],
+    away.nextSeen,
+    false,
+    102_500
+  );
+  assert.equal(back.completed.length, 0);
+
+  // Interrupted emits once; cancelled does not emit
+  const failStart = detectDownloadTransitions(
+    [
+      mk({ id: 'err', state: 'progressing', startedAt: 103_000 }),
+      mk({ id: 'can', state: 'progressing', startedAt: 103_000 }),
+    ],
+    back.nextSeen,
+    false,
+    103_100
+  );
+  const failEnd = detectDownloadTransitions(
+    [
+      mk({ id: 'err', state: 'interrupted', startedAt: 103_000 }),
+      mk({ id: 'can', state: 'cancelled', startedAt: 103_000 }),
+    ],
+    failStart.nextSeen,
+    false,
+    103_500
+  );
+  assert.deepEqual(failEnd.interrupted.map((d) => d.id), ['err']);
+  assert.equal(failEnd.completed.length, 0);
+
+  // Ring geometry and compact byte formatting
+  const half = ringDashOffset(0.5, 10);
+  assert.ok(Math.abs(half.dashOffset - half.circumference / 2) < 1e-9);
+  assert.equal(ringDashOffset(1.5, 10).dashOffset, 0);
+  assert.equal(ringDashOffset(Number.NaN, 10).dashOffset, half.circumference);
+  assert.equal(formatCompactBytes(512), '512 B');
+  assert.equal(formatCompactBytes(2048), '2.0 KB');
+  assert.equal(formatCompactBytes(15 * 1024), '15 KB');
+  assert.equal(formatCompactBytes(2.5 * 1024 * 1024), '2.5 MB');
+  assert.equal(formatCompactBytes(1.5 * 1024 * 1024 * 1024), '1.5 GB');
 });

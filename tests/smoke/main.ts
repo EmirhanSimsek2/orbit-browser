@@ -323,15 +323,21 @@ test('the settings page opens, switches sections, finds settings and applies the
 });
 
 test('a download goes to the chosen folder without a question, never over an existing file', async () => {
+  const ui = <T>(js: string) => shell.executeJavaScript(js, true) as Promise<T>;
   await orbit('updateSettings({ askDownloadLocation: false })');
   const { wc } = await open('/plain?download');
   const save = () => wc.executeJavaScript(`{ const a = document.createElement('a'); a.href = '/file'; a.download = ''; document.body.append(a); a.click(); }`, true);
   const finished = async () => (await state()).downloads.filter((d) => d.state === 'completed');
   await save();
   await until('first download', async () => (await finished()).length === 1);
+  await until('download indicator pill', () => ui<boolean>(`Boolean(document.querySelector('.download-pill.is-completed'))`));
   await save();
   await until('second download', async () => (await finished()).length === 2);
   assert.deepEqual(fs.readdirSync(app.getPath('downloads')).sort(), ['rapor (1).txt', 'rapor.txt']);
+  await ui(`document.querySelector('.download-pill').click()`);
+  await until('downloads drawer opens from pill', () => ui<boolean>(`Boolean(document.querySelector('.downloads-drawer'))`));
+  await ui(`document.querySelector('.downloads-drawer [aria-label="Close panel"]').click()`);
+  await until('downloads drawer closes', () => ui<boolean>(`!document.querySelector('.downloads-drawer')`));
 });
 
 test('closing the window asks while a page holds typed text', async () => {

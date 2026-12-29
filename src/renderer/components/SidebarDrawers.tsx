@@ -164,9 +164,9 @@ export const DownloadsDrawer = forwardRef<HTMLDivElement, DownloadsDrawerProps>(
                       ? t('drawer.dlCancelled')
                       : t('drawer.dlInterrupted')}
               </div>
-              {dl.state === 'progressing' && dl.totalBytes > 0 && (
-                <div className="download-bar">
-                  <i style={{ width: `${pct}%` }} />
+              {dl.state === 'progressing' && (
+                <div className={`download-bar ${dl.totalBytes > 0 ? '' : 'is-indeterminate'}`}>
+                  <i style={dl.totalBytes > 0 ? { width: `${pct}%` } : undefined} />
                 </div>
               )}
             </div>
