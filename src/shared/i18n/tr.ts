@@ -583,6 +583,7 @@ export const TR_MESSAGES: Record<MessageKey, string> = {
   'suggest.history': 'Geçmiş',
   'suggest.shortcut': 'Kısayol',
   'suggest.url': 'Git',
+  'suggest.goToUrl': 'Adrese git',
   'suggest.ariaLabel': 'Öneriler',
 
   // New Tab page

@@ -72,6 +72,14 @@ test('default browser: a registration whose program or app folder is gone is ren
     assert.ok([...registry.values.values()].every((value) => !value.includes(ELSEWHERE.appPath)));
     assert.ok(registry.writes.every((e) => e.key.startsWith('HKCU\\Software\\') && !e.key.includes('UserChoice')));
   }
+
+  // Startup repair writes localized Windows descriptions when Turkish is active
+  const trRegistry = fakeRegistry(withoutDashes(buildOrbitRegistryEntries(ELSEWHERE)));
+  assert.equal(await repairStaleRegistration(HERE, trRegistry, onDisk(HERE), 'tr'), true);
+  assert.equal(
+    trRegistry.get('HKCU\\Software\\Clients\\StartMenuInternet\\OrbitBrowser\\Capabilities', 'ApplicationDescription'),
+    'Workspace ve sekme uyutma odaklı özelleştirilebilir masaüstü tarayıcısı'
+  );
 });
 
 test('default browser: Orbit never registers itself for the first time', async () => {

@@ -1924,7 +1924,7 @@ test('O2: changing a tab session with typed text asks first (move, essentials, w
     assert.match(stub.dialogs[4].detail ?? '', /form-1\.example/);
     assert.match(stub.dialogs[4].detail ?? '', /form-5\.example/);
     assert.doesNotMatch(stub.dialogs[4].detail ?? '', /form-6\.example/);
-    assert.match(stub.dialogs[4].detail ?? '', /and 1 more tabs/);
+    assert.match(stub.dialogs[4].detail ?? '', /and 1 more tab\b/);
     assert.equal(c.getState().workspaces.find((w) => w.id === shared1.id)?.isolated, false);
     assert.equal(editedWcs[0].destroyed, false);
 
@@ -1938,6 +1938,7 @@ test('O2: changing a tab session with typed text asks first (move, essentials, w
     markTyped(isoEdited, true);
     assert.equal(await c.updateWorkspaceWithPrompt({ id: shared1.id, isolated: false }), null);
     const isoDialog = stub.dialogs.at(-1)!;
+    assert.deepEqual(isoDialog.buttons, ['Delete & Switch', 'Keep & Switch', 'Stay']);
     assert.equal(isoDialog.defaultId, 2);
     assert.equal(isoDialog.cancelId, 2);
     assert.match(isoDialog.detail ?? '', /iso-draft\.example/);

@@ -428,15 +428,18 @@ const SidebarImpl: React.FC<SidebarProps> = ({
           >
             {essentialTabs.map((tab) => {
               const isActive = activeWorkspace.activeTabId === tab.id;
+              const displayTitle = !tab.url
+                ? t('common.newTab')
+                : tab.title || t('sidebar.essentialFallback');
               return (
                 <button
                   key={tab.id}
                   role="tab"
                   aria-selected={isActive}
-                  aria-label={tab.title || t('sidebar.essentialFallback')}
+                  aria-label={displayTitle}
                   tabIndex={tab.id === essentialTabStop ? 0 : -1}
                   className={`essential-tile ${isActive ? 'active' : ''}`}
-                  title={t('sidebar.essentialTitle', { title: tab.title || t('sidebar.essentialFallback') })}
+                  title={t('sidebar.essentialTitle', { title: displayTitle })}
                   onClick={() => void window.orbit.activateTab(tab.id)}
                   onAuxClick={(e) => {
                     if (e.button === 1) {
@@ -583,16 +586,19 @@ const SidebarImpl: React.FC<SidebarProps> = ({
               <div className={`pinned-grid ${collapsed ? 'collapsed-grid' : ''}`}>
                 {pinnedTabs.map((tab) => {
                   const isActive = activeWorkspace.activeTabId === tab.id;
+                  const displayTitle = !tab.url
+                    ? t('common.newTab')
+                    : tab.title || t('sidebar.pinnedFallback');
                   return (
                     <button
                       key={tab.id}
                       role="tab"
                       aria-selected={isActive}
-                      aria-label={tab.title || t('sidebar.pinnedFallback')}
+                      aria-label={displayTitle}
                       tabIndex={tab.id === listTabStop ? 0 : -1}
                       draggable
                       className={`pinned-tile ${isActive ? 'active' : ''} ${tab.sleeping ? 'sleeping' : ''}`}
-                      title={`${tab.title}${tab.sleeping ? t('sidebar.sleepingSuffix') : ''}`}
+                      title={`${displayTitle}${tab.sleeping ? t('sidebar.sleepingSuffix') : ''}`}
                       onDragStart={(e) => handleTabDragStart(tab, e)}
                       onDragOver={(e) => handleTabDragOver(tab, e)}
                       onDragLeave={() => handleTabDragLeave(tab)}

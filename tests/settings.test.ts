@@ -95,7 +95,8 @@ test('file names from a site cannot leave the folder or replace a file', () => {
   assert.equal(toSafeFilename('..\\..\\a/b.txt'), '.._.._a_b.txt');
   assert.equal(toSafeFilename('a.txt:gizli'), 'a.txt_gizli');
   assert.equal(toSafeFilename('program.exe. . '), 'program.exe');
-  assert.equal(toSafeFilename('  '), 'indirme');
+  assert.equal(toSafeFilename(''), 'download');
+  assert.equal(toSafeFilename('  '), 'download');
   assert.ok(toSafeFilename(`${'x'.repeat(400)}.pdf`).endsWith('x.pdf'));
   assert.ok(toSafeFilename(`${'x'.repeat(400)}.pdf`).length < 200);
 

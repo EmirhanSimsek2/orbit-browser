@@ -19,12 +19,13 @@ import { getPaletteLabel, getStudioPresetLabel, getWorkspaceIconLabel } from '..
 import { DEFAULT_SETTINGS, createInitialState, sanitizeSettings } from '../src/main/storage';
 import { getMediaPermissionLabel, formatAuthPopupWindowTitle } from '../src/main/tabPolicy';
 import { buildVerificationScript } from '../src/main/userVerification';
+import { buildMergedSuggestions } from '../src/main/suggestions';
 import { describeTabError } from '../src/renderer/netErrors';
 import { bookmarkImportText, passwordImportText } from '../src/renderer/labels';
 import { formatHistoryDayLabel } from '../src/renderer/components/SidebarDrawers';
 
 function extractPlaceholders(template: string): string[] {
-  return [...template.matchAll(/\{(\w+)\}/g)].map((m) => m[1]).sort();
+  return [...new Set([...template.matchAll(/\{(\w+)(?::[^|{}]+\|[^{}]+)?\}/g)].map((m) => m[1]))].sort();
 }
 
 test('i18n: EN and TR catalogs have identical keys, non-empty values, and matching placeholders', () => {
@@ -58,10 +59,20 @@ test('i18n: helpers, interpolation, and locale tags work for en and tr', () => {
   assert.equal(intlLang('en'), 'en');
   assert.equal(intlLang('tr'), 'tr');
 
+  assert.equal(t('en', 'sidebar.tabCount', { count: 1 }), '1 tab');
   assert.equal(t('en', 'sidebar.tabCount', { count: 4 }), '4 tabs');
+  assert.equal(t('tr', 'sidebar.tabCount', { count: 1 }), '1 sekme');
   assert.equal(t('tr', 'sidebar.tabCount', { count: 4 }), '4 sekme');
+  assert.equal(t('en', 'ctrl.quitDownloads', { count: 1 }), '1 active download will be cancelled.');
+  assert.equal(t('en', 'ctrl.quitDownloads', { count: 2 }), '2 active downloads will be cancelled.');
+  assert.equal(t('en', 'ctrl.unsavedListMore', { count: 1 }), '• and 1 more tab');
+  assert.equal(t('en', 'ctrl.unsavedListMore', { count: 2 }), '• and 2 more tabs');
+  assert.equal(passwordImportText({ ok: true, added: 1, updated: 0, skipped: 0 }, 'en'), 'Imported 1 password.');
+  assert.equal(passwordImportText({ ok: true, added: 2, updated: 0, skipped: 0 }, 'en'), 'Imported 2 passwords.');
+  assert.equal(t('en', 'ctrl.tabsSlept', { count: 1 }), '1 tab put to sleep.');
+  assert.equal(t('en', 'ctrl.tabsSlept', { count: 2 }), '2 tabs put to sleep.');
   // Missing parameter keeps the placeholder untouched
-  assert.equal(t('en', 'sidebar.tabCount', {}), '{count} tabs');
+  assert.equal(t('en', 'sidebar.tabCount', {}), '{count} {count:tab|tabs}');
 });
 
 test('i18n: storage settings default to English and sanitize language values safely', () => {
@@ -165,6 +176,42 @@ test('i18n: switching language live updates context menus and permission labels 
     assert.equal(stub.menu.some((i) => i.label === 'Alan && Tema Stüdyosu'), true);
     wc.emit('context-menu', {}, { mediaType: 'image', srcURL: 'https://site.example/a.png', editFlags: {}, x: 0, y: 0 });
     assert.equal(stub.menu.some((i) => i.label === 'Resmi Kaydet...'), true);
+  } finally {
+    cleanup();
+  }
+});
+
+test('i18n: direct-address suggestion subtitle follows active language', () => {
+  const ws = createInitialState().workspaces[0];
+  const base = {
+    query: 'github.com',
+    workspace: ws,
+    workspaceTabs: [],
+    activeTabId: null,
+    historyMatches: [],
+    remoteQueries: [],
+  };
+  const enDirect = buildMergedSuggestions({ ...base, lang: 'en' }).find((s) => s.id === 'direct-url');
+  const trDirect = buildMergedSuggestions({ ...base, lang: 'tr' }).find((s) => s.id === 'direct-url');
+  assert.equal(enDirect?.subtitle, 'Go to address');
+  assert.equal(trDirect?.subtitle, 'Adrese git');
+});
+
+test('i18n: restoring a backup and resetting settings preserve the chosen UI language', async () => {
+  const { c, cleanup } = setup();
+  try {
+    c.updateSettings({ language: 'tr' });
+    assert.equal(c.getState().settings.language, 'tr');
+
+    // Legacy backup without a language field (sanitized to 'en') must not overwrite the user's UI language
+    const legacyBackup = createInitialState('en');
+    c.replaceState(legacyBackup);
+    assert.equal(c.getState().settings.language, 'tr');
+
+    // Resetting settings keeps the user's chosen UI language
+    stub.dialogAnswers = [0];
+    assert.equal(await c.confirmAndResetSettings(), true);
+    assert.equal(c.getState().settings.language, 'tr');
   } finally {
     cleanup();
   }

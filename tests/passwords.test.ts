@@ -1374,7 +1374,7 @@ test('exports report undecryptable entries and TOTP secrets instead of silently 
     stub.dialogAnswers = [0]; // Dışa Aktar
     const csvRes = await c.exportPasswordsToCsv(csvOut);
     assert.deepEqual(csvRes, { ok: true, count: 1, skipped: 1, skippedTotp: 1 });
-    assert.match(stub.dialogs.at(-1)?.detail ?? '', /1 passwords could not be decrypted/);
+    assert.match(stub.dialogs.at(-1)?.detail ?? '', /1 password could not be decrypted/);
 
     const encOut = path.join(dir, 'partial.orbitpw');
     const encRes = await c.exportPasswordsToEncryptedFile(encOut, 'parola-1234');

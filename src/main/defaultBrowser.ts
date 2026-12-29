@@ -231,10 +231,11 @@ async function writeRegistration(
 export async function repairStaleRegistration(
   target: LaunchCommandTarget,
   registry: RegistryAccess = windowsRegistry,
-  exists: (target: string) => Promise<boolean> = pathExists
+  exists: (target: string) => Promise<boolean> = pathExists,
+  lang: UiLanguage = DEFAULT_UI_LANGUAGE
 ): Promise<boolean> {
   const { canAutoRepair } = await checkRegistration(target, registry, exists);
-  if (canAutoRepair) await writeRegistration(target, registry);
+  if (canAutoRepair) await writeRegistration(target, registry, lang);
   return canAutoRepair;
 }
 
@@ -249,10 +250,10 @@ function currentLaunchTarget(): LaunchCommandTarget {
 }
 
 /** Runs in the background after the window is up; a failure is only logged. */
-export async function repairRegistrationOnStartup(): Promise<void> {
+export async function repairRegistrationOnStartup(lang: UiLanguage = DEFAULT_UI_LANGUAGE): Promise<void> {
   if (process.platform !== 'win32') return;
   try {
-    await repairStaleRegistration(currentLaunchTarget());
+    await repairStaleRegistration(currentLaunchTarget(), windowsRegistry, pathExists, lang);
   } catch (err) {
     console.error('[DefaultBrowser] Could not repair the Windows registration:', err);
   }

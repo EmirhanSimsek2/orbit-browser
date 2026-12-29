@@ -290,15 +290,30 @@ test('the settings page opens, switches sections, finds settings and applies the
   await ui(`document.querySelector('[aria-label="Ask where to save each file before downloading"]').click()`);
   await until('setting applied', async () => !(await state()).settings.askDownloadLocation);
 
-  // Switching UI language live updates Settings labels and switches back to English
-  await orbit(`updateSettings({ language: 'tr' })`);
-  await until('switched to Turkish UI', async () =>
-    (await ui<string>(`document.querySelector('.settings-page h1')?.textContent ?? ''`)) === 'Ayarlar'
-  );
-  await orbit(`updateSettings({ language: 'en' })`);
-  await until('switched back to English UI', async () =>
-    (await ui<string>(`document.querySelector('.settings-page h1')?.textContent ?? ''`)) === 'Settings'
-  );
+  // Switching UI language live updates Settings labels and empty pinned tab tooltip, then switches back to English
+  const wsId = (await state()).activeWorkspaceId;
+  const emptyPinned = await orbit<Tab>(`createTab(${JSON.stringify(wsId)}, '', false)`);
+  try {
+    await orbit(`togglePinTab(${JSON.stringify(emptyPinned.id)})`);
+    await until('pinned empty tab in English', async () =>
+      (await ui<string>(`document.querySelector('.pinned-tile')?.getAttribute('aria-label') ?? ''`)) === 'New Tab' &&
+      (await ui<string>(`document.querySelector('.pinned-tile')?.getAttribute('title') ?? ''`)).startsWith('New Tab')
+    );
+    await orbit(`updateSettings({ language: 'tr' })`);
+    await until('switched to Turkish UI', async () =>
+      (await ui<string>(`document.querySelector('.settings-page h1')?.textContent ?? ''`)) === 'Ayarlar' &&
+      (await ui<string>(`document.querySelector('.pinned-tile')?.getAttribute('aria-label') ?? ''`)) === 'Yeni Sekme' &&
+      (await ui<string>(`document.querySelector('.pinned-tile')?.getAttribute('title') ?? ''`)).startsWith('Yeni Sekme')
+    );
+    await orbit(`updateSettings({ language: 'en' })`);
+    await until('switched back to English UI', async () =>
+      (await ui<string>(`document.querySelector('.settings-page h1')?.textContent ?? ''`)) === 'Settings' &&
+      (await ui<string>(`document.querySelector('.pinned-tile')?.getAttribute('aria-label') ?? ''`)) === 'New Tab' &&
+      (await ui<string>(`document.querySelector('.pinned-tile')?.getAttribute('title') ?? ''`)).startsWith('New Tab')
+    );
+  } finally {
+    await orbit(`closeTab(${JSON.stringify(emptyPinned.id)})`);
+  }
 
   for (const open of [true, false]) {
     shell.sendInputEvent({ type: 'keyDown', keyCode: 'Escape' });

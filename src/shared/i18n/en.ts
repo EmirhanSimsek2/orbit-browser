@@ -127,7 +127,7 @@ export const EN_MESSAGES = {
   'bookmarks.rootSynced': 'Synced',
 
   // URL utils
-  'url.hiddenChars': '({count} characters hidden)',
+  'url.hiddenChars': '({count} {count:character|characters} hidden)',
   'url.blockedProtocol': 'This protocol is blocked for security.',
   'url.invalidFormat': 'Invalid address format.',
   'url.cannotOpen': 'This address cannot be opened. For privacy, it was not sent to a search engine either.',
@@ -262,28 +262,35 @@ export const EN_MESSAGES = {
   'pw.helloUnavailable':
     'Windows Hello is not set up. Add a PIN in Windows Settings > Accounts > Sign-in options to export.',
   'pw.verifyFailed': 'Windows verification failed.',
-  'pw.noneExportableSkipped': '{skipped} saved passwords could not be decrypted by Windows and could not be exported.',
+  'pw.noneExportableSkipped':
+    '{skipped} saved {skipped:password|passwords} could not be decrypted by Windows and could not be exported.',
   'pw.noneToExport': 'There are no saved passwords to export.',
   'pw.csvWarning':
     'Passwords in this file will not be encrypted. Keep it only in a safe place and delete it when finished.',
-  'pw.csvSkippedPasswords': 'Warning: {count} passwords could not be decrypted by Windows and will not be included.',
-  'pw.csvSkippedTotp': 'Warning: 2FA (TOTP) keys for {count} entries could not be decrypted and will not be included.',
-  'pw.csvSkippedNotes': 'Warning: notes for {count} entries could not be decrypted and will not be included.',
+  'pw.csvSkippedPasswords':
+    'Warning: {count} {count:password|passwords} could not be decrypted by Windows and will not be included.',
+  'pw.csvSkippedTotp':
+    'Warning: 2FA (TOTP) {count:key|keys} for {count} {count:entry|entries} could not be decrypted and will not be included.',
+  'pw.csvSkippedNotes':
+    'Warning: {count:note|notes} for {count} {count:entry|entries} could not be decrypted and will not be included.',
   'pw.csvExportTitle': 'Export Passwords as CSV',
-  'pw.csvExportMessage': 'Export {count} passwords as plain-text CSV?',
+  'pw.csvExportMessage': 'Export {count} {count:password|passwords} as plain-text CSV?',
   'pw.csvWriteFailed': 'Could not write CSV file. Check folder permissions and disk space.',
   'pw.encWriteFailed': 'Could not write encrypted backup file.',
   'pw.auditFailed': 'Password health check could not be completed.',
   'pw.noneForSite': 'No saved passwords found for this site.',
   'pw.importEncryptNote': 'Passwords are encrypted and saved tied to this Windows account.',
-  'pw.importPreSkipped': '{count} rows (unsupported address, empty password, or duplicate) will be skipped.',
+  'pw.importPreSkipped':
+    '{count} {count:row|rows} (unsupported address, empty password, or duplicate) will be skipped.',
   'pw.importDeleteCsvHint': 'After importing, it is recommended to delete the unencrypted CSV file from your computer.',
   'pw.importTitle': 'Import Passwords',
-  'pw.importNewMessage': 'Import {count} passwords into Orbit?',
-  'pw.importMixedMessage': 'Found {newCount} new passwords and {conflictCount} already-saved accounts.',
+  'pw.importNewMessage': 'Import {count} {count:password|passwords} into Orbit?',
+  'pw.importMixedMessage':
+    'Found {newCount} new {newCount:password|passwords} and {conflictCount} already-saved {conflictCount:account|accounts}.',
   'pw.importOnlyNew': 'Import New Only',
   'pw.importOverwriteAndAdd': 'Overwrite & Import',
-  'pw.importConflictMessage': '{conflictCount} accounts in the file are already saved in Orbit.',
+  'pw.importConflictMessage':
+    '{conflictCount} {conflictCount:account|accounts} in the file {conflictCount:is|are} already saved in Orbit.',
   'pw.importOverwriteExisting': 'Overwrite Existing',
   'pw.importSaveFailed': 'Could not save passwords.',
   'pw.csvReadFailed': 'Could not read CSV file. Check file permissions.',
@@ -318,15 +325,15 @@ export const EN_MESSAGES = {
   'ctrl.sleepButton': 'Sleep',
   'ctrl.keepAwakeButton': 'Keep Open',
   'ctrl.unsavedListHeader': 'Text you typed may not be submitted:',
-  'ctrl.unsavedListMore': '• and {count} more tabs',
+  'ctrl.unsavedListMore': '• and {count} more {count:tab|tabs}',
   'ctrl.sessionChangeDetail': 'This changes the tab\'s session; the page will reload and unsaved text will be lost.',
-  'ctrl.quitDownloads': '{count} active downloads will be cancelled.',
+  'ctrl.quitDownloads': '{count} active {count:download|downloads} will be cancelled.',
   'ctrl.quitTitle': 'Close Orbit?',
   'ctrl.quitMessage': 'These will be lost if Orbit closes.',
   'ctrl.switchIsolatedTitle': 'Switch to Isolated Session',
   'ctrl.switchIsolatedMessage': '"{name}" will now use an isolated session. Open pages in this workspace will reload.',
   'ctrl.switchButton': 'Switch',
-  'ctrl.stayButton': 'Keep',
+  'ctrl.stayButton': 'Stay',
   'ctrl.switchSharedDetail':
     'Cookies, site permissions, and history were private to this workspace. If you keep them, they only return when you isolate this workspace again. Open pages in this workspace will reload.',
   'ctrl.switchSharedTitle': 'Switch to Shared Session',
@@ -381,7 +388,8 @@ export const EN_MESSAGES = {
   'ctrl.snapshotNotFound': 'Backup not found.',
   'ctrl.snapshotDeleteTitle': 'Delete Backup',
   'ctrl.snapshotDeleteMessage': 'Delete the backup from {date}?',
-  'ctrl.snapshotDeleteDetail': 'This backup contains {workspaces} workspaces and {tabs} tabs. A deleted backup cannot be recovered.',
+  'ctrl.snapshotDeleteDetail':
+    'This backup contains {workspaces} {workspaces:workspace|workspaces} and {tabs} {tabs:tab|tabs}. A deleted backup cannot be recovered.',
   'ctrl.snapshotDeleteFailed': 'Could not delete file. Another program may be using it.',
   'ctrl.resetSettingsTitle': 'Reset Settings',
   'ctrl.resetSettingsMessage': 'Reset settings to their defaults?',
@@ -404,7 +412,7 @@ export const EN_MESSAGES = {
   'ctrl.deleteWsPrivateDone': 'Private workspace closed.',
   'ctrl.deleteWsPurgedDone': 'Workspace and session data deleted (backed up first).',
   'ctrl.deleteWsDone': 'Workspace deleted (backed up first).',
-  'ctrl.tabsSlept': '{count} tabs put to sleep.',
+  'ctrl.tabsSlept': '{count} {count:tab|tabs} put to sleep.',
   'ctrl.privateWsOpened': 'Temporary private workspace opened (cookies and history are not written to disk).',
 
   // Main index dialogs & file pickers
@@ -438,7 +446,8 @@ export const EN_MESSAGES = {
   'main.importBackupTitle': 'Import Orbit Backup',
   'main.importBackupInvalid': 'Invalid or damaged backup file.',
   'main.importBackupConfirmTitle': 'Import Backup',
-  'main.importBackupConfirmMessage': 'Import {workspaces} workspaces and {tabs} tabs?',
+  'main.importBackupConfirmMessage':
+    'Import {workspaces} {workspaces:workspace|workspaces} and {tabs} {tabs:tab|tabs}?',
   'main.importBackupConfirmDetail': 'Your current layout is automatically backed up before importing.',
 
   // Chromium net errors
@@ -481,11 +490,12 @@ export const EN_MESSAGES = {
   'ipc.failed': 'Action could not be completed.',
   'ipc.stateLoadFailed': 'Could not read browser state.',
   'ipc.bookmarksLoadFailed': 'Could not read bookmarks.',
-  'labels.bmImported': 'Imported {added} bookmarks ({skipped} skipped).',
-  'labels.bmImportedLimit': 'Imported {added} bookmarks, skipped {skipped} (maximum bookmark limit reached).',
-  'labels.pwAddedUpdated': 'Added {added} passwords, updated {updated}',
-  'labels.pwAdded': 'Imported {added} passwords',
-  'labels.pwUpdated': 'Updated {updated} saved passwords',
+  'labels.bmImported': 'Imported {added} {added:bookmark|bookmarks} ({skipped} skipped).',
+  'labels.bmImportedLimit':
+    'Imported {added} {added:bookmark|bookmarks}, skipped {skipped} (maximum bookmark limit reached).',
+  'labels.pwAddedUpdated': 'Added {added} {added:password|passwords}, updated {updated}',
+  'labels.pwAdded': 'Imported {added} {added:password|passwords}',
+  'labels.pwUpdated': 'Updated {updated} saved {updated:password|passwords}',
   'labels.pwNoneAdded': 'No new passwords were added',
   'labels.pwLimitSuffix': '{base}, skipped {skipped} (maximum password limit reached).',
   'labels.pwSkippedSuffix': '{base} ({skipped} skipped).',
@@ -534,7 +544,7 @@ export const EN_MESSAGES = {
 
   // Folder row
   'folder.renameAria': 'New name for folder {name}',
-  'folder.toggleAria': 'Folder {name} ({count} tabs)',
+  'folder.toggleAria': 'Folder {name} ({count} {count:tab|tabs})',
   'folder.toggleTitle': '{name}\nDouble-click or press F2 to rename',
   'folder.renameBtnAria': 'Rename folder {name}',
   'folder.renameBtnTitle': 'Rename (F2)',
@@ -565,7 +575,7 @@ export const EN_MESSAGES = {
   'notice.dismissFailed': 'Could not dismiss notice.',
   'notice.pwFillFailed': 'Could not fill password.',
   'notice.pwHasSaved': 'has saved logins.',
-  'notice.pwMoreAccounts': '{count} more accounts: right-click the sign-in field.',
+  'notice.pwMoreAccounts': '{count} more {count:account|accounts}: right-click the sign-in field.',
   'notice.pwLoginFallback': 'Sign-in',
   'notice.pwFillBtn': 'Fill {label}',
   'notice.pwSavePrompt': 'Save password for',
@@ -581,6 +591,7 @@ export const EN_MESSAGES = {
   'suggest.history': 'History',
   'suggest.shortcut': 'Shortcut',
   'suggest.url': 'Go',
+  'suggest.goToUrl': 'Go to address',
   'suggest.ariaLabel': 'Suggestions',
 
   // New Tab page
@@ -670,7 +681,7 @@ export const EN_MESSAGES = {
   'sidebar.urlOpenAria': 'Address bar: {url}',
   'sidebar.urlPlaceholder': 'Search or enter address... (Ctrl+L)',
   'sidebar.showPwAria': 'Show saved passwords for this site',
-  'sidebar.showPwTitle': '{count} saved passwords for this site — show fill suggestion',
+  'sidebar.showPwTitle': '{count} saved {count:password|passwords} for this site — show fill suggestion',
   'sidebar.removeBmAria': 'Remove bookmark',
   'sidebar.addBmAria': 'Add to bookmarks',
   'sidebar.removeBmTitle': 'Remove bookmark (Ctrl+D)',
@@ -683,7 +694,7 @@ export const EN_MESSAGES = {
   'sidebar.privateBadge': 'Private · RAM',
   'sidebar.isolatedBadge': 'Isolated',
   'sidebar.sharedBadge': 'Shared',
-  'sidebar.tabCount': '{count} tabs',
+  'sidebar.tabCount': '{count} {count:tab|tabs}',
   'sidebar.studioAria': 'Workspace and Theme Studio',
   'sidebar.collapsedWsAria': '{name}: theme and settings',
   'sidebar.collapsedWsTitle': '{name} — Theme & Settings',
@@ -747,7 +758,7 @@ export const EN_MESSAGES = {
   'app.showSidebarTitle': 'Show sidebar',
   'app.splitDividerAria': 'Split view ratio',
   'app.splitDividerTitle': 'Drag or use arrow keys to adjust split ratio',
-  'app.tabsSleptToast': 'Put {count} inactive tabs to sleep.',
+  'app.tabsSleptToast': 'Put {count} inactive {count:tab|tabs} to sleep.',
   'app.noTabsToSleepToast': 'No inactive tabs to put to sleep.',
   'app.adblockEnabledToast': 'Ad blocker enabled.',
   'app.adblockDisabledToast': 'Ad blocker disabled.',
@@ -991,7 +1002,8 @@ export const EN_MESSAGES = {
   'settings.startup.newTabDesc': 'Your previous tabs wait asleep in the sidebar; none are closed.',
   'settings.perf.group': 'Performance',
   'settings.perf.memTitle': 'Memory usage',
-  'settings.perf.memDesc': 'Orbit is using about {mb} MB. {awake} tabs awake, {sleeping} tabs asleep.',
+  'settings.perf.memDesc':
+    'Orbit is using about {mb} MB. {awake} {awake:tab|tabs} awake, {sleeping} {sleeping:tab|tabs} asleep.',
   'settings.perf.memKw': 'ram memory sleep inactive tabs free',
   'settings.perf.sleepBtn': 'Sleep inactive tabs',
   'settings.perf.sleepErr': 'Could not sleep tabs.',
@@ -999,7 +1011,7 @@ export const EN_MESSAGES = {
   'settings.perf.autoSleepDesc': 'Pinned tabs, tabs playing audio, tabs using camera/mic, and pages with typed text are never slept.',
   'settings.perf.autoSleepAria': 'Unused tab sleep timeout',
   'settings.perf.autoSleepKw': 'ram auto sleep timeout minutes memory',
-  'settings.perf.afterMinutes': 'After {minutes} minutes',
+  'settings.perf.afterMinutes': 'After {minutes} {minutes:minute|minutes}',
   'settings.perf.never': 'Never',
   'settings.perf.sleepSwitchTitle': 'Sleep previous workspace when switching',
   'settings.perf.sleepSwitchDesc': 'Unpinned tabs in the workspace you leave are put to sleep right away.',
@@ -1147,7 +1159,8 @@ export const EN_MESSAGES = {
   'settings.backup.emptyDesc': 'No backups yet. Create the first one with “Back up now”.',
   'settings.backup.savedKw': 'restore snapshot delete',
   'settings.backup.protected': 'Protected',
-  'settings.backup.snapMeta': '{reason}, {workspaces} workspaces, {tabs} tabs',
+  'settings.backup.snapMeta':
+    '{reason}, {workspaces} {workspaces:workspace|workspaces}, {tabs} {tabs:tab|tabs}',
   'settings.backup.restoreBtn': 'Restore',
   'settings.backup.deleteAria': 'Delete backup from {date}',
   'settings.backup.deleteTitle': 'Delete backup',
@@ -1170,11 +1183,11 @@ export const EN_MESSAGES = {
   'settings.backup.openDirBtn': 'Open folder',
 
   // Password settings
-  'pwSettings.exportSkippedPw': '{count} undecryptable entries skipped',
-  'pwSettings.exportSkippedTotp': '{count} 2FA keys could not be decrypted',
-  'pwSettings.exportSkippedNotes': '{count} notes could not be decrypted',
-  'pwSettings.exportCsvDone': 'Exported {count} passwords as CSV',
-  'pwSettings.exportEncDone': 'Saved {count} passwords as an encrypted backup (.orbitpw)',
+  'pwSettings.exportSkippedPw': '{count} undecryptable {count:entry|entries} skipped',
+  'pwSettings.exportSkippedTotp': '{count} 2FA {count:key|keys} could not be decrypted',
+  'pwSettings.exportSkippedNotes': '{count} {count:note|notes} could not be decrypted',
+  'pwSettings.exportCsvDone': 'Exported {count} {count:password|passwords} as CSV',
+  'pwSettings.exportEncDone': 'Saved {count} {count:password|passwords} as an encrypted backup (.orbitpw)',
   'pwSettings.errHelloUnavailable':
     'Windows Hello is not set up. Add a PIN in Windows Settings > Accounts > Sign-in options.',
   'pwSettings.errVerifyFailed': 'Windows verification failed.',
@@ -1243,12 +1256,12 @@ export const EN_MESSAGES = {
     'Check Have I Been Pwned breaches (passwords are never sent; only the first 5 characters of the SHA-1 hash are queried)',
   'pwSettings.scanning': 'Scanning...',
   'pwSettings.scanNow': 'Scan Now',
-  'pwSettings.auditSummary': '{total} entries scanned · {weak} weak · {reused} reused',
+  'pwSettings.auditSummary': '{total} {total:entry|entries} scanned · {weak} weak · {reused} reused',
   'pwSettings.auditBreached': ' · {count} found in breaches',
   'pwSettings.auditBreachFailed': 'Some breach lookups could not complete due to a network error.',
   'pwSettings.auditClean': 'Great! No password issues found.',
   'pwSettings.tagWeak': 'Weak',
-  'pwSettings.tagReused': 'Reused on {count} sites',
+  'pwSettings.tagReused': 'Reused on {count} {count:site|sites}',
   'pwSettings.tagBreached': 'Breached ({count})',
   'pwSettings.editBtn': 'Edit',
   'pwSettings.transferPanelTitle': 'Import & Export Passwords',

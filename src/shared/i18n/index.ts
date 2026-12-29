@@ -42,8 +42,16 @@ export function t(
 ): string {
   const template = CATALOGS[lang]?.[key] ?? EN_MESSAGES[key];
   if (!params) return template;
-  return template.replace(/\{(\w+)\}/g, (match, name: string) =>
-    Object.prototype.hasOwnProperty.call(params, name) ? String(params[name]) : match
+  return template.replace(
+    /\{(\w+)(?::([^|{}]+)\|([^{}]+))?\}/g,
+    (match, name: string, singular?: string, plural?: string) => {
+      if (!Object.prototype.hasOwnProperty.call(params, name)) return match;
+      const value = params[name];
+      if (singular !== undefined && plural !== undefined) {
+        return Number(value) === 1 ? singular : plural;
+      }
+      return String(value);
+    }
   );
 }
 

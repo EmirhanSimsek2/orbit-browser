@@ -673,9 +673,9 @@ export class BrowserController {
     this.activeWorkspaceId = next.activeWorkspaceId;
     this.themeTemplates = next.themeTemplates;
     const adblockWasOn = this.settings.adBlockerEnabled;
-    // Where files go belongs to this computer: a file from elsewhere must not choose a folder or stop the question
-    const { downloadDirectory, askDownloadLocation } = this.settings;
-    this.settings = { ...next.settings, downloadDirectory, askDownloadLocation };
+    // Where files go and UI language belong to this computer: an older backup must not overwrite them
+    const { downloadDirectory, askDownloadLocation, language } = this.settings;
+    this.settings = { ...next.settings, downloadDirectory, askDownloadLocation, language };
     if (!adblockWasOn) this.sessionPolicy.updateAdblockLists();
     this.sessionPolicy.applySpellcheck();
     this.closedTabStack = (next.closedTabs ?? []).map((c) => ({
@@ -2386,6 +2386,7 @@ export class BrowserController {
       bookmarks: this.getHydratedBookmarks(),
       historyMatches,
       remoteQueries,
+      lang: this.settings.language,
     });
   }
 
@@ -3082,8 +3083,8 @@ export class BrowserController {
       noLink: true,
     });
     if (res.response !== 0) return false;
-    const { adBlockAllowlist, siteZoomFactors } = this.settings;
-    this.applySettings({ ...DEFAULT_SETTINGS, adBlockAllowlist, siteZoomFactors });
+    const { adBlockAllowlist, siteZoomFactors, language } = this.settings;
+    this.applySettings({ ...DEFAULT_SETTINGS, adBlockAllowlist, siteZoomFactors, language });
     return true;
   }
 

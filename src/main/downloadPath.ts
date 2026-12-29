@@ -8,7 +8,7 @@ export function toSafeFilename(name: string): string {
   const clean = name.replace(/[<>:"/\\|?*\u0000-\u001f]/g, '_').replace(/[. ]+$/, '').trim();
   const ext = path.extname(clean).slice(0, 20);
   const base = clean.slice(0, clean.length - path.extname(clean).length).slice(0, MAX_BASE_LENGTH);
-  return `${base}${ext}` || 'indirme';
+  return `${base}${ext}` || 'download';
 }
 
 /** Where to save without asking: never over an existing file, so `a.pdf` becomes `a (1).pdf`. */

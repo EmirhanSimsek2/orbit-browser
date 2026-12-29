@@ -1,4 +1,5 @@
-import type { BookmarkItem, SearchEngineId, SuggestionItem, Tab, Workspace } from '../shared/types';
+import { DEFAULT_UI_LANGUAGE, t } from '../shared/i18n';
+import type { BookmarkItem, SearchEngineId, SuggestionItem, Tab, UiLanguage, Workspace } from '../shared/types';
 import type { HistoryEntry } from './historyStore';
 import { bookmarkUrlKey, foldForSearch, resolveDirectNavigationUrl } from './urlUtils';
 
@@ -118,6 +119,7 @@ export function buildMergedSuggestions(params: {
   bookmarks?: BookmarkItem[];
   historyMatches: HistoryEntry[];
   remoteQueries: string[];
+  lang?: UiLanguage;
 }): SuggestionItem[] {
   const {
     query,
@@ -127,6 +129,7 @@ export function buildMergedSuggestions(params: {
     bookmarks = [],
     historyMatches,
     remoteQueries,
+    lang = DEFAULT_UI_LANGUAGE,
   } = params;
   const trimmed = query.trim();
   const needle = foldForSearch(trimmed);
@@ -144,7 +147,7 @@ export function buildMergedSuggestions(params: {
         id: 'direct-url',
         kind: 'url',
         title: trimmed,
-        subtitle: 'Adrese git',
+        subtitle: t(lang, 'suggest.goToUrl'),
         url: directUrl,
       });
       seenUrls.add(bookmarkUrlKey(directUrl));

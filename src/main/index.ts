@@ -950,7 +950,7 @@ if (gotLock) {
     registerIpc();
     createWindow();
     // Waits for the UI, so the registry check cannot delay the start
-    mainWindow?.webContents.once('did-finish-load', () => void repairRegistrationOnStartup());
+    mainWindow?.webContents.once('did-finish-load', () => void repairRegistrationOnStartup(currentLang()));
 
     // Flush state on Linux/macOS OS shutdown (Windows shutdown/logoff is handled via mainWindow 'session-end' and 'close')
     powerMonitor.on('shutdown', () => {
