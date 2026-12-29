@@ -30,6 +30,7 @@ State has **one owner**: the Electron main process. The React renderer is a pure
 ### `src/main/`
 - `index.ts` — App bootstrap, `requestSingleInstanceLock()`, clean Chrome `userAgentFallback`, locked `mainWindow`, `Menu.setApplicationMenu(null)`, Windows `session-end` / `before-quit` flush, and IPC registration through `handleSecure`.
 - `relaunch.ts` — Must stay the first import of `index.ts`: starts a real Electron when the app was started with `ELECTRON_RUN_AS_NODE`.
+- `windowState.ts` — Electron's `windowStatePersistence` keeps the main window's size, position and maximized state; this file only corrects a close in fullscreen (never starts in fullscreen, maximized again if it was before).
 - `errorLog.ts` — `ErrorLog`, a size-limited `logs/orbit.log` in the profile. Web addresses are removed from every line.
 - `fileUtils.ts` — Atomic writes, reads that wait for locks, `quarantineCorruptFile`, path comparison.
 - `ipcSecurity.ts` — `createHandleSecure`, the sender check (`isTrustedSender`, `isAllowedRendererUrl`) and IPC argument guards.

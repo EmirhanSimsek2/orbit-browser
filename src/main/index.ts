@@ -37,6 +37,7 @@ import { ErrorLog } from './errorLog';
 import { createClientCertificateHandler } from './clientCertificate';
 import { extractLaunchUrls } from './launchArgs';
 import { withStartupPage } from './startupPage';
+import { leaveRestoredFullscreen, rememberMaximizedBeforeFullscreen } from './windowState';
 import {
   getDefaultBrowserStatus,
   registerAndOpenDefaultBrowserSettings,
@@ -174,13 +175,8 @@ function createWindow(): void {
   });
 
   // Closing Orbit during a fullscreen video saves fullscreen=true; always leave fullscreen at start
-  const exitRestoredFullscreen = () => {
-    if (mainWindow && !mainWindow.isDestroyed() && mainWindow.isFullScreen()) {
-      mainWindow.setFullScreen(false);
-    }
-  };
-  exitRestoredFullscreen();
-  mainWindow.once('persisted-state-restored', exitRestoredFullscreen);
+  const maximizedMarker = path.join(app.getPath('userData'), 'maximized-before-fullscreen');
+  leaveRestoredFullscreen(mainWindow, maximizedMarker);
 
   // P0: Lock main UI window so external links/files can NEVER navigate it and gain window.orbit access
   mainWindow.webContents.on('will-navigate', (event, targetUrl) => {
@@ -302,6 +298,7 @@ function createWindow(): void {
       return;
     }
     controller?.flushAndSave();
+    if (mainWindow) rememberMaximizedBeforeFullscreen(mainWindow, maximizedMarker);
   });
 
   // Windows is shutting down: a question would only hold it up, and nobody may be there to answer
@@ -313,6 +310,7 @@ function createWindow(): void {
   // Windows-specific OS shutdown / logoff persistence hook
   mainWindow.on('session-end', () => {
     controller?.flushAndSave();
+    if (mainWindow) rememberMaximizedBeforeFullscreen(mainWindow, maximizedMarker);
   });
 
   mainWindow.on('closed', () => {
