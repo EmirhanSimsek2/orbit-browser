@@ -298,6 +298,30 @@ test('the settings page opens, switches sections, finds settings and applies the
   assert.notEqual(themeCheck.settingsBg, themeCheck.rootBg);
   assert.notEqual(themeCheck.settingsAccent, themeCheck.rootAccent);
 
+  // Clicking a workspace palette updates the live workspace preview immediately while keeping Settings' own theme
+  const previewBefore = await ui<{ palette: string; accent: string }>(`(() => {
+    const p = document.querySelector('.ws-theme-preview');
+    return { palette: p?.dataset.palette ?? '', accent: p ? getComputedStyle(p).getPropertyValue('--accent').trim() : '' };
+  })()`);
+  await ui(`([...document.querySelectorAll('.palette-card')].find((b) => b.textContent.includes('Ocean'))).click()`);
+  await until('workspace preview switches to ocean', async () =>
+    (await ui<string>(`document.querySelector('.ws-theme-preview')?.dataset.palette ?? ''`)) === 'ocean'
+  );
+  const previewAfter = await ui<{ accent: string; settingsAccent: string }>(`(() => {
+    const p = document.querySelector('.ws-theme-preview');
+    const page = document.querySelector('.settings-page');
+    return {
+      accent: p ? getComputedStyle(p).getPropertyValue('--accent').trim() : '',
+      settingsAccent: page ? getComputedStyle(page).getPropertyValue('--accent').trim() : '',
+    };
+  })()`);
+  assert.notEqual(previewAfter.accent, previewBefore.accent);
+  assert.equal(previewAfter.settingsAccent, themeCheck.settingsAccent);
+  await ui(`([...document.querySelectorAll('.palette-card')].find((b) => b.textContent.includes('Matte Neutral'))).click()`);
+  await until('workspace preview restored', async () =>
+    (await ui<string>(`document.querySelector('.ws-theme-preview')?.dataset.palette ?? ''`)) === (previewBefore.palette || 'youtube')
+  );
+
   const sections = await ui<number>(`document.querySelectorAll('.st-nav-item').length`);
   for (let i = 0; i < sections; i++) {
     const label = await ui<string>(`(() => { const b = document.querySelectorAll('.st-nav-item')[${i}]; b.click(); return b.textContent; })()`);

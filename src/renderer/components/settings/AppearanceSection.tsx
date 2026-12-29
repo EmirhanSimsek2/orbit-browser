@@ -1,12 +1,13 @@
-import React from 'react';
+import React, { useMemo } from 'react';
 import { Monitor, Moon, Palette, Sun } from 'lucide-react';
 import type { MessageKey } from '../../../shared/i18n';
 import type { ThemeMode, Workspace, WorkspaceAppearance } from '../../../shared/types';
-import { getPaletteLabel, RITIM_PALETTES } from '../../../shared/themeModel';
+import { computeCustomThemeVars, getPaletteLabel, RITIM_PALETTES } from '../../../shared/themeModel';
 import { ZOOM_STEPS } from '../../../shared/zoom';
 import { useResolvedThemeMode } from '../../hooks';
 import { useI18n } from '../../i18n';
 import { Switch } from '../Switch';
+import { WorkspaceIcon } from '../WorkspaceIcon';
 import { RemovableChips, SettingGroup, SettingRow, useSettings } from './parts';
 
 const MODES: ReadonlyArray<{ id: ThemeMode; labelKey: MessageKey; Icon: typeof Moon }> = [
@@ -26,6 +27,15 @@ export const AppearanceSection: React.FC<AppearanceSectionProps> = ({ workspace,
   const { appearance } = workspace;
   const { customTheme } = appearance;
   const resolvedMode = useResolvedThemeMode(appearance.mode);
+  const customVars = useMemo(
+    () => (customTheme.enabled ? computeCustomThemeVars(customTheme) : undefined),
+    [customTheme]
+  );
+  const themeLabel =
+    customTheme.enabled && (customTheme.bg || customTheme.paper)
+      ? t('settings.appearance.studioTitle')
+      : getPaletteLabel(appearance.palette, lang);
+  const modeLabel = t(resolvedMode === 'dark' ? 'wsModal.modeDark' : 'wsModal.modeLight');
 
   const percent = (zoom: number) => {
     const value = Math.round(zoom * 100);
@@ -49,6 +59,59 @@ export const AppearanceSection: React.FC<AppearanceSectionProps> = ({ workspace,
         title={t('settings.appearance.themeGroup')}
         desc={t('settings.appearance.themeGroupDesc', { name: workspace.name })}
       >
+        <div className="st-preview-wrap">
+          <div
+            className="ws-theme-preview"
+            data-palette={appearance.palette}
+            data-theme={resolvedMode}
+            data-custom-theme={customTheme.enabled ? '1' : undefined}
+            style={customVars as React.CSSProperties | undefined}
+            aria-hidden="true"
+          >
+            <div className="ws-preview-chrome">
+              <span className="ws-preview-dots">
+                <i />
+                <i />
+                <i />
+              </span>
+              <span className="ws-preview-badge">
+                {themeLabel} · {modeLabel}
+              </span>
+            </div>
+            <div className="ws-preview-body">
+              <div className="ws-preview-sidebar">
+                <div className="ws-preview-url" />
+                <div className="ws-preview-tab active">
+                  <span className="ws-preview-tab-dot" />
+                  <span className="ws-preview-bar" />
+                </div>
+                <div className="ws-preview-tab">
+                  <span className="ws-preview-bar short" />
+                </div>
+                <div className="ws-preview-ws">
+                  <WorkspaceIcon
+                    iconType={workspace.iconType}
+                    icon={workspace.icon}
+                    color={workspace.iconColor}
+                    size={12}
+                  />
+                  <span>{workspace.name}</span>
+                </div>
+              </div>
+              <div className="ws-preview-viewport">
+                <div className="ws-preview-search">
+                  <span className="ws-preview-bar" />
+                  <span className="ws-preview-pill" />
+                </div>
+                <div className="ws-preview-cards">
+                  <span className="ws-preview-tile" />
+                  <span className="ws-preview-tile" />
+                  <span className="ws-preview-tile" />
+                </div>
+              </div>
+            </div>
+          </div>
+        </div>
         <SettingRow title={t('settings.appearance.colorMode')} keywords={t('settings.appearance.colorModeKw')}>
           <div className="segmented" role="group" aria-label={t('settings.appearance.colorMode')}>
             {MODES.map(({ id, labelKey, Icon }) => (
