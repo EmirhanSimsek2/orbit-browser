@@ -520,6 +520,59 @@ test('middle click closes a pinned and a normal tab, also when the tab list scro
   }
 });
 
+test('corner close buttons close pinned, essential, and collapsed regular tabs without nesting inside role=tab', async () => {
+  const ui = <T>(js: string) => shell.executeJavaScript(js, true) as Promise<T>;
+  const clickClose = async (selector: string) => {
+    const { x, y } = await ui<{ x: number; y: number }>(`(() => {
+      const el = document.querySelector(${JSON.stringify(selector)});
+      el.scrollIntoView({ block: 'nearest', behavior: 'instant' });
+      const r = el.getBoundingClientRect();
+      return { x: Math.round(r.left + r.width / 2), y: Math.round(r.top + r.height / 2) };
+    })()`);
+    shell.focus();
+    shell.sendInputEvent({ type: 'mouseMove', x, y });
+    await until(`close button ready (${selector})`, () =>
+      ui<boolean>(`getComputedStyle(document.querySelector(${JSON.stringify(selector)})).pointerEvents === 'auto'`)
+    );
+    shell.sendInputEvent({ type: 'mouseDown', x, y, button: 'left', clickCount: 1 });
+    shell.sendInputEvent({ type: 'mouseUp', x, y, button: 'left', clickCount: 1 });
+  };
+  const prevCollapsed = (await state()).settings.sidebarCollapsed;
+  const known = new Set((await state()).tabs.map((t) => t.id));
+  try {
+    await orbit(`updateSettings({ sidebarCollapsed: false })`);
+
+    const { tab: pinned } = await open('/plain?corner-close-pinned');
+    await orbit(`togglePinTab(${JSON.stringify(pinned.id)})`);
+    await until('pinned corner close button', () =>
+      ui(`Boolean(document.querySelector('.pinned-grid .tab-tile-close'))`)
+    );
+    assert.equal(await ui<boolean>(`Boolean(document.querySelector('[role="tab"] button'))`), false);
+    await clickClose('.pinned-grid .tab-tile-close');
+    await until('pinned tab closed via corner button', async () => !(await state()).tabs.some((t) => t.id === pinned.id));
+
+    const { tab: essential } = await open('/plain?corner-close-essential');
+    await orbit(`toggleEssentialTab(${JSON.stringify(essential.id)})`);
+    await until('essential corner close button', () =>
+      ui(`Boolean(document.querySelector('.essentials-grid .tab-tile-close'))`)
+    );
+    assert.equal(await ui<boolean>(`Boolean(document.querySelector('[role="tab"] button'))`), false);
+    await clickClose('.essentials-grid .tab-tile-close');
+    await until('essential tab closed via corner button', async () => !(await state()).tabs.some((t) => t.id === essential.id));
+
+    const { tab: collapsedTab, url } = await open('/plain?corner-close-collapsed');
+    await orbit(`updateSettings({ sidebarCollapsed: true })`);
+    const sel = `.tab-row.collapsed-row[title*="${url}"] .tab-tile-close`;
+    await until('collapsed corner close button', () => ui(`Boolean(document.querySelector(${JSON.stringify(sel)}))`));
+    assert.equal(await ui<boolean>(`Boolean(document.querySelector('[role="tab"] button'))`), false);
+    await clickClose(sel);
+    await until('collapsed tab closed via corner button', async () => !(await state()).tabs.some((t) => t.id === collapsedTab.id));
+  } finally {
+    await orbit(`updateSettings({ sidebarCollapsed: ${JSON.stringify(prevCollapsed)} })`);
+    for (const t of (await state()).tabs) if (!known.has(t.id)) await orbit(`closeTab(${JSON.stringify(t.id)})`);
+  }
+});
+
 test('history and bookmark searches without a result show search-specific empty texts', async () => {
   const ui = <T>(js: string) => shell.executeJavaScript(js, true) as Promise<T>;
   const openDrawer = async (label: string) => {

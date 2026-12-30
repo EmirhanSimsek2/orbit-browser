@@ -449,33 +449,50 @@ const SidebarImpl: React.FC<SidebarProps> = ({
                 ? t('common.newTab')
                 : tab.title || t('sidebar.essentialFallback');
               return (
-                <button
-                  key={tab.id}
-                  role="tab"
-                  aria-selected={isActive}
-                  aria-label={displayTitle}
-                  tabIndex={tab.id === essentialTabStop ? 0 : -1}
-                  className={`essential-tile ${isActive ? 'active' : ''}`}
-                  title={t('sidebar.essentialTitle', { title: displayTitle })}
-                  onClick={() => void window.orbit.activateTab(tab.id)}
-                  onAuxClick={(e) => {
-                    if (e.button === 1) {
+                <div key={tab.id} className="tab-tile-wrap essential-tile-wrap">
+                  <button
+                    type="button"
+                    role="tab"
+                    aria-selected={isActive}
+                    aria-label={displayTitle}
+                    tabIndex={tab.id === essentialTabStop ? 0 : -1}
+                    className={`essential-tile ${isActive ? 'active' : ''}`}
+                    title={t('sidebar.essentialTitle', { title: displayTitle })}
+                    onClick={() => void window.orbit.activateTab(tab.id)}
+                    onAuxClick={(e) => {
+                      if (e.button === 1) {
+                        e.preventDefault();
+                        void window.orbit.closeTab(tab.id);
+                      }
+                    }}
+                    onContextMenu={(e) => {
                       e.preventDefault();
+                      void window.orbit.showTabContextMenu(tab.id);
+                    }}
+                  >
+                    {tab.favicon ? (
+                      <img className="tab-favicon" src={tab.favicon} alt="" />
+                    ) : (
+                      <Globe size={15} />
+                    )}
+                    {tab.audible && !tab.muted && <span className="micro-dot" />}
+                  </button>
+                  <button
+                    type="button"
+                    className="tab-tile-close"
+                    draggable={false}
+                    aria-label={t('tab.closeAria', { title: displayTitle })}
+                    tabIndex={tab.id === essentialTabStop ? 0 : -1}
+                    title={t('tab.closeTitle')}
+                    onDragStart={(e) => e.preventDefault()}
+                    onClick={(e) => {
+                      e.stopPropagation();
                       void window.orbit.closeTab(tab.id);
-                    }
-                  }}
-                  onContextMenu={(e) => {
-                    e.preventDefault();
-                    void window.orbit.showTabContextMenu(tab.id);
-                  }}
-                >
-                  {tab.favicon ? (
-                    <img className="tab-favicon" src={tab.favicon} alt="" />
-                  ) : (
-                    <Globe size={15} />
-                  )}
-                  {tab.audible && !tab.muted && <span className="micro-dot" />}
-                </button>
+                    }}
+                  >
+                    <X size={10} />
+                  </button>
+                </div>
               );
             })}
           </div>
@@ -607,38 +624,55 @@ const SidebarImpl: React.FC<SidebarProps> = ({
                     ? t('common.newTab')
                     : tab.title || t('sidebar.pinnedFallback');
                   return (
-                    <button
-                      key={tab.id}
-                      role="tab"
-                      aria-selected={isActive}
-                      aria-label={displayTitle}
-                      tabIndex={tab.id === listTabStop ? 0 : -1}
-                      draggable
-                      className={`pinned-tile ${isActive ? 'active' : ''} ${tab.sleeping ? 'sleeping' : ''}`}
-                      title={`${displayTitle}${tab.sleeping ? t('sidebar.sleepingSuffix') : ''}`}
-                      onDragStart={(e) => handleTabDragStart(tab, e)}
-                      onDragOver={(e) => handleTabDragOver(tab, e)}
-                      onDragLeave={() => handleTabDragLeave(tab)}
-                      onDrop={(e) => void handleTabDrop(tab, e)}
-                      onDragEnd={handleTabDragEnd}
-                      onClick={() => void window.orbit.activateTab(tab.id)}
-                      onAuxClick={(e) => {
-                        if (e.button === 1) {
+                    <div key={tab.id} className="tab-tile-wrap">
+                      <button
+                        type="button"
+                        role="tab"
+                        aria-selected={isActive}
+                        aria-label={displayTitle}
+                        tabIndex={tab.id === listTabStop ? 0 : -1}
+                        draggable
+                        className={`pinned-tile ${isActive ? 'active' : ''} ${tab.sleeping ? 'sleeping' : ''}`}
+                        title={`${displayTitle}${tab.sleeping ? t('sidebar.sleepingSuffix') : ''}`}
+                        onDragStart={(e) => handleTabDragStart(tab, e)}
+                        onDragOver={(e) => handleTabDragOver(tab, e)}
+                        onDragLeave={() => handleTabDragLeave(tab)}
+                        onDrop={(e) => void handleTabDrop(tab, e)}
+                        onDragEnd={handleTabDragEnd}
+                        onClick={() => void window.orbit.activateTab(tab.id)}
+                        onAuxClick={(e) => {
+                          if (e.button === 1) {
+                            e.preventDefault();
+                            void window.orbit.closeTab(tab.id);
+                          }
+                        }}
+                        onContextMenu={(e) => {
                           e.preventDefault();
+                          void window.orbit.showTabContextMenu(tab.id);
+                        }}
+                      >
+                        {tab.favicon ? (
+                          <img className="tab-favicon" src={tab.favicon} alt="" />
+                        ) : (
+                          <Globe size={14} />
+                        )}
+                      </button>
+                      <button
+                        type="button"
+                        className="tab-tile-close"
+                        draggable={false}
+                        aria-label={t('tab.closeAria', { title: displayTitle })}
+                        tabIndex={tab.id === listTabStop ? 0 : -1}
+                        title={t('tab.closeTitle')}
+                        onDragStart={(e) => e.preventDefault()}
+                        onClick={(e) => {
+                          e.stopPropagation();
                           void window.orbit.closeTab(tab.id);
-                        }
-                      }}
-                      onContextMenu={(e) => {
-                        e.preventDefault();
-                        void window.orbit.showTabContextMenu(tab.id);
-                      }}
-                    >
-                      {tab.favicon ? (
-                        <img className="tab-favicon" src={tab.favicon} alt="" />
-                      ) : (
-                        <Globe size={14} />
-                      )}
-                    </button>
+                        }}
+                      >
+                        <X size={10} />
+                      </button>
+                    </div>
                   );
                 })}
               </div>

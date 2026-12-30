@@ -112,7 +112,23 @@ export const TabRow = memo<TabRowProps>(function TabRow({
         {!collapsed && <span className="tab-label">{title}</span>}
       </div>
 
-      {!collapsed && (
+      {collapsed ? (
+        <button
+          type="button"
+          className="tab-tile-close"
+          draggable={false}
+          aria-label={t('tab.closeAria', { title })}
+          tabIndex={isTabStop ? 0 : -1}
+          title={t('tab.closeTitle')}
+          onDragStart={(e) => e.preventDefault()}
+          onClick={(e) => {
+            e.stopPropagation();
+            void window.orbit.closeTab(tab.id);
+          }}
+        >
+          <X size={10} />
+        </button>
+      ) : (
         <div className="tab-actions">
           {isInSplit && (
             <span title={t('tab.inSplitTitle')} style={{ color: 'var(--accent)', display: 'inline-flex' }}>
